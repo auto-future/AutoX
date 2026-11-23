@@ -1,0 +1,233 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g., 2.1.0)'
+        required: true
+        default: '2.0.0'
+
+env:
+  GO_VERSION: '1.26.5'
+  NODE_VERSION: '24'
+  WAILS_VERSION: 'v2.10.2'
+
+jobs:
+  # ── 1. 构建前端（所有下游 job 共用） ──
+  build-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+          run_install: false
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend
+        working-directory: frontend
+        run: pnpm run build
+
+      - name: Upload frontend dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 1
+
+  # ── 2. 构建服务端（多平台交叉编译） ──
+  build-server:
+    needs: build-frontend
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: windows-amd64
+            goos: windows
+            goarch: amd64
+            ext: .exe
+            archive: zip
+          - target: linux-amd64
+            goos: linux
+            goarch: amd64
+            ext: ''
+            archive: tar.gz
+          - target: linux-arm64
+            goos: linux
+            goarch: arm64
+            ext: ''
+            archive: tar.gz
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "VERSION=${{ github.event.inputs.version }}" >> $GITHUB_ENV
+          else
+            echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV
+          fi
+
+      - name: Build server binary
+        working-directory: go-server
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          ldflags="-s -w -X main.Version=${VERSION}"
+          output="dist/AutoX-server${{ matrix.ext }}"
+          go build -trimpath -ldflags "$ldflags" -o "$output" .
+
+      - name: Package server
+        shell: bash
+        run: |
+          mkdir -p release
+          # 把前端产物和可执行文件放一起再打包
+          cp -r frontend/dist go-server/dist/frontend
+          cd go-server/dist
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            zip -r ../../release/AutoX-server-${{ matrix.target }}.zip .
+          else
+            tar -czf ../../release/AutoX-server-${{ matrix.target }}.tar.gz .
+          fi
+
+      - name: Upload server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.target }}
+          path: release/AutoX-server-*
+          retention-days: 1
+
+  # ── 3. 构建 Windows 桌面端（Wails） ──
+  build-desktop:
+    needs: build-frontend
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Wails
+        shell: bash
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Copy frontend to desktop embed dir
+        shell: bash
+        run: |
+          rm -rf go-server/desktop/frontend/dist
+          mkdir -p go-server/desktop/frontend/dist
+          cp -r frontend/dist/* go-server/desktop/frontend/dist/
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "VERSION=${{ github.event.inputs.version }}" >> $GITHUB_ENV
+          else
+            echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV
+          fi
+
+      - name: Build desktop
+        working-directory: go-server/desktop
+        shell: bash
+        run: |
+          wails build -clean -platform windows/amd64 -ldflags "-s -w -X main.Version=${VERSION}"
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-amd64
+          path: go-server/desktop/build/bin/*.exe
+          retention-days: 1
+
+  # ── 4. 创建 Release 并上传产物 ──
+  release:
+    needs: [build-server, build-desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: '*'
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "VERSION=${{ github.event.inputs.version }}" >> $GITHUB_ENV
+            echo "TAG=v${{ github.event.inputs.version }}" >> $GITHUB_ENV
+          else
+            VERSION=${GITHUB_REF#refs/tags/v}
+            echo "VERSION=$VERSION" >> $GITHUB_ENV
+            echo "TAG=${GITHUB_REF#refs/tags/}" >> $GITHUB_ENV
+          fi
+
+      - name: Collect release assets
+        shell: bash
+        run: |
+          mkdir -p release
+          # Server packages
+          find artifacts -name "AutoX-server-*" -exec cp {} release/ \;
+          # Desktop exe (rename for clarity)
+          desktop_exe=$(find artifacts/desktop-windows-amd64 -name "*.exe" | head -n1)
+          if [ -n "$desktop_exe" ]; then
+            cp "$desktop_exe" "release/AutoX-desktop-windows-amd64-${VERSION}.exe"
+          fi
+          ls -la release/
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: AutoX ${{ env.VERSION }}
+          draft: false
+          prerelease: false
+          files: release/*
+          generate_release_notes: true
