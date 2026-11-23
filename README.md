@@ -20,6 +20,14 @@
 
 AutoX 是一款面向开发者的 **AI 自主代码管理平台**，将智能体（Agent）能力深度融入代码开发与运维工作流。项目采用前后端分离架构，支持 **Windows 桌面端**（Wails）、**Web 端** 及 **Linux 服务端** 三种部署形态。
 
+<p align="center">
+  <img src="assets/screenshots/setup.png" alt="AutoX 桌面端欢迎页" width="520">
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/chat.png" alt="AutoX AI 对话界面" width="720">
+</p>
+
 ### ✨ 核心特性
 
 | 模块 | 能力描述 |
@@ -188,6 +196,14 @@ go test ./...
 <h2 id="-english">🇺🇸 English</h2>
 
 AutoX is an **AI-powered autonomous code management platform** designed for developers, deeply integrating Agent capabilities into the code development and DevOps workflow. It features a decoupled frontend/backend architecture and supports three deployment modes: **Windows Desktop** (Wails), **Web**, and **Linux Server**.
+
+<p align="center">
+  <img src="assets/screenshots/setup.png" alt="AutoX Desktop Welcome" width="520">
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/chat.png" alt="AutoX AI Chat Interface" width="720">
+</p>
 
 ### ✨ Key Features
 
