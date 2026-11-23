@@ -58,7 +58,7 @@
         :selected-index="selectedUserIndex"
         :sidebar-ref="sidebarRef"
         :format-time="formatTime"
-        :running-id="runningUserMessageId"
+        :running-ids="runningUserMessageIds"
         @select="selectUserMessage"
         @stop="handleStopStreaming"
         @scroll="onSidebarScroll"
@@ -207,6 +207,7 @@ const {
   handleStopStreaming,
   removeQueueItem,
   runningUserMessageId,
+  runningUserMessageIds,
   formatAgentArgs,
   copyMessage,
   toolStatsVisible,

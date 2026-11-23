@@ -25,7 +25,7 @@
                     <template #icon><CopyOutlined /></template>
                   </a-button>
                   <a-button
-                    v-if="runningId !== item.id"
+                    v-if="!isRunning(item.id)"
                     type="text"
                     size="small"
                     class="copy-btn delete-btn"
@@ -38,11 +38,11 @@
               </template>
               <template #description>
                 <span class="user-message-time">{{ formatTime(item.createdAt) }}</span>
-                <a-tag v-if="runningId === item.id" color="processing" size="small">运行中</a-tag>
+                <a-tag v-if="isRunning(item.id)" color="processing" size="small">运行中</a-tag>
                 <a-tag v-else-if="item.hasStopped" color="default" size="small">已停止</a-tag>
                 <a-tag v-else-if="item.hasExecution" color="green" size="small">已执行</a-tag>
                 <a-button
-                  v-if="runningId === item.id"
+                  v-if="isRunning(item.id)"
                   type="link"
                   danger
                   size="small"
@@ -70,7 +70,7 @@
 import { BarChartOutlined, CopyOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import type { UserMessageItem } from '@/types/chat'
 
-defineProps<{
+const props = defineProps<{
   userMessages: UserMessageItem[]
   allUserMessages: UserMessageItem[]
   loading: boolean
@@ -79,8 +79,8 @@ defineProps<{
   selectedIndex: number | null
   sidebarRef: HTMLElement | undefined
   formatTime: (t: string) => string
-  /** 正在运行的用户消息 id，用于展示「运行中」状态与停止按钮 */
-  runningId?: number | null
+  /** 正在运行的用户消息 id 列表，用于展示「运行中」状态与停止按钮 */
+  runningIds?: number[]
 }>()
 
 const emit = defineEmits<{
@@ -92,6 +92,10 @@ const emit = defineEmits<{
   (e: 'stop'): void
   (e: 'delete', item: UserMessageItem): void
 }>()
+
+function isRunning(id: number): boolean {
+  return props.runningIds?.includes(id) ?? false
+}
 </script>
 
 <style scoped>
