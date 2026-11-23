@@ -425,12 +425,11 @@ export function useChatSession() {
   /**
    * 按 taskID 订阅后端活跃任务的实时事件（GET SSE，支持刷新后重连回放）。
    * 每个任务独立订阅，互不干扰；任务不存在（404）时退回轮询。
-   * @param skipReplayClear 若为 true，onOpen 时不清空已有事件缓冲（用于任务切换场景，避免丢失已接收的事件）
    */
-  function attachLiveTaskByTaskId(taskId: string, skipReplayClear = false) {
+  function attachLiveTaskByTaskId(taskId: string) {
     stopPolling()
     taskRunning.value = true
-    console.log('[Live] 按 taskID 订阅任务:', taskId, skipReplayClear ? '(跳过回放清空)' : '')
+    console.log('[Live] 按 taskID 订阅任务:', taskId)
 
     const ts = taskStreamStates.get(taskId)
     if (!ts) {
@@ -464,13 +463,9 @@ export function useChatSession() {
     liveSub = api.subscribeTaskLive(taskId, {
       onOpen: () => {
         if (currentSessionId.value !== sessionId) return
-        // 后端每次连接从头回放全部事件。
-        // 新任务首次订阅时清空缓冲避免重复；任务切换时保留已有缓冲（skipReplayClear=true）。
-        if (ts.streaming && !skipReplayClear) {
+        // 后端每次连接从头回放全部事件，清空缓冲避免重复
+        if (ts.streaming) {
           ts._eventsRaw = []
-          taskFlushState(ts, true)
-        } else if (ts.streaming && skipReplayClear) {
-          // 任务切换场景：回放的事件会追加到已有缓冲，flush 让 UI 更新
           taskFlushState(ts, true)
         } else {
           const aid = resolveAssistantId()
@@ -562,22 +557,6 @@ export function useChatSession() {
       attachLiveTaskByTaskId(taskId)
     }
     document.addEventListener('visibilitychange', visibilityHandler)
-  }
-
-  /**
-   * 切换活跃 SSE 订阅：从当前任务切换到目标任务。
-   * 用户在侧边栏点击不同运行中任务时调用，保证 SSE 事件流入正确任务的缓冲。
-   */
-  function switchActiveSseSubscription(targetTaskId: string) {
-    if (activeTaskId.value === targetTaskId) return
-    // 关闭旧订阅
-    if (liveSub) {
-      liveSub()
-      liveSub = null
-    }
-    removeVisibilityHandler()
-    // 建立新订阅（skipReplayClear=true，保留目标任务已有的事件缓冲）
-    attachLiveTaskByTaskId(targetTaskId, true)
   }
 
   /** 任务级别的节流刷新 */
@@ -949,30 +928,55 @@ export function useChatSession() {
 
   /**
    * 点击侧边栏用户输入：切换选中项，并动态加载该条输入对应的执行步骤历史。
-   * 如果该用户输入对应一个正在运行的任务，自动切换流式 UI 到该任务。
+   * 切换时先取消 SSE 订阅、保存当前任务状态；
+   * 如果切回正在运行的任务，先加载历史再重新建立 SSE 订阅。
    */
   async function selectUserMessage(index: number) {
     if (selectedUserIndex.value !== index) resetRowHeights()
+
+    // ── 1. 取消当前 SSE 订阅，保存活跃任务状态 ──
+    if (liveSub) {
+      liveSub()
+      liveSub = null
+    }
+    removeVisibilityHandler()
+    if (activeTaskId.value) {
+      saveActiveTaskState()
+    }
+
     selectedUserIndex.value = index
     scrollToBottom()
 
-    // 检查选中的用户输入是否对应一个正在流式运行的任务，自动切换
+    // ── 2. 检查选中的用户输入是否对应一个正在运行的任务 ──
     const selectedItem = userMessages.value[index]
+    let targetTaskId = ''
     if (selectedItem) {
       for (const [taskId, ts] of taskStreamStates) {
         if (ts.streaming && ts.userMessageId === selectedItem.id) {
-          if (activeTaskId.value !== taskId) {
-            saveActiveTaskState()
-            restoreTaskState(taskId)
-            // 切换 SSE 订阅到该任务，保证实时事件流入正确的缓冲
-            switchActiveSseSubscription(taskId)
-          }
+          targetTaskId = taskId
           break
         }
       }
     }
 
-    await loadSelectedSteps()
+    if (targetTaskId) {
+      // ── 3a. 切换到运行中的任务：先恢复状态 + 加载历史，再重新订阅 SSE ──
+      restoreTaskState(targetTaskId)
+      await loadSelectedSteps()
+      // 历史加载完毕，重新建立 SSE 订阅（服务端会回放已有事件，onOpen 清空缓冲后重新接收）
+      attachLiveTaskByTaskId(targetTaskId)
+    } else {
+      // ── 3b. 切换到非运行中的任务：清空流式 UI + 加载历史 ──
+      streaming.value = false
+      streamingText.value = ''
+      agentEvents.value = []
+      activeToolCalls.value = []
+      activeTaskId.value = ''
+      currentTaskId.value = ''
+      resetStreamBuffers()
+      setLiteMarkdownMode(false)
+      await loadSelectedSteps()
+    }
     scrollToBottom()
   }
 
