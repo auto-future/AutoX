@@ -51,11 +51,6 @@ jobs:
     strategy:
       matrix:
         include:
-          - target: windows-amd64
-            goos: windows
-            goarch: amd64
-            ext: .exe
-            archive: zip
           - target: linux-amd64
             goos: linux
             goarch: amd64
