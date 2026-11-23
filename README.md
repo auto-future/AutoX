@@ -7,7 +7,7 @@
     <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js&logoColor=white" alt="Vue">
     <img src="https://img.shields.io/badge/Wails-2.10-purple?logo=wails&logoColor=white" alt="Wails">
-    <img src="https://img.shields.io/badge/License-Internal-orange" alt="License">
+    <img src="https://img.shields.io/badge/License-Apache%202.0-blue" alt="License">
   </p>
   <p>
     <a href="#-中文介绍">中文</a> · <a href="#-english">English</a>
@@ -175,9 +175,13 @@ go test ./...
 
 环境变量优先级：命令行参数 > 环境变量 > 配置文件 > 默认值。
 
+### 📖 后端开发文档
+
+如需查看完整 API 接口、构建参数、智能体工具说明与排错指南，请参考 [go-server/README.md](go-server/README.md)。
+
 ### 🔒 许可证
 
-内部项目，仅供内部使用。
+本项目基于 [Apache License 2.0](LICENSE) 开源协议发布。
 
 ---
 
@@ -340,9 +344,13 @@ go test ./...
 
 Priority: CLI flags > Environment variables > Config file > Defaults.
 
+### 📖 Backend Documentation
+
+For the complete API reference, build parameters, agent tool specifications, and troubleshooting guide, see [go-server/README.md](go-server/README.md).
+
 ### 🔒 License
 
-Internal project. For internal use only.
+This project is licensed under the [Apache License 2.0](LICENSE).
 
 ---
 
