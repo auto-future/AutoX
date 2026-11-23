@@ -60,7 +60,7 @@
         :format-time="formatTime"
         :running-ids="runningUserMessageIds"
         @select="selectUserMessage"
-        @stop="handleStopStreaming"
+        @stop="handleStopTaskByUserMessage"
         @scroll="onSidebarScroll"
         @load-more="loadMoreUserMessages"
         @copy="copyMessage"
@@ -205,6 +205,7 @@ const {
   handleKeyDown,
   handleClear,
   handleStopStreaming,
+  handleStopTaskByUserMessage,
   removeQueueItem,
   runningUserMessageId,
   runningUserMessageIds,

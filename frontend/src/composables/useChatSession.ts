@@ -1710,9 +1710,7 @@ export function useChatSession() {
     }
     // 清理活跃任务的按任务状态
     if (stopTaskId) {
-      taskStreamStates.delete(stopTaskId)
-      taskToUserMsgId.delete(stopTaskId)
-      runningTasks.value = runningTasks.value.filter(t => t.taskId !== stopTaskId)
+      cleanupTaskState(stopTaskId, true)
     }
     activeTaskId.value = ''
     streaming.value = false
@@ -1725,6 +1723,91 @@ export function useChatSession() {
     scrollToBottom()
     message.info('已中断执行')
     clearMessageQueueLocalAndDb()
+  }
+
+  /**
+   * 按用户消息 id 查找对应的 taskId，停止该特定任务。
+   * 用于侧边栏每个运行中任务独立的停止按钮。
+   */
+  function handleStopTaskByUserMessage(item: UserMessageItem) {
+    // 查找该用户消息对应的 taskId
+    let targetTaskId = ''
+    for (const [taskId, ts] of taskStreamStates) {
+      if (ts.userMessageId === item.id) {
+        targetTaskId = taskId
+        break
+      }
+    }
+    if (!targetTaskId) {
+      for (const [taskId, uid] of taskToUserMsgId) {
+        if (uid === item.id) {
+          targetTaskId = taskId
+          break
+        }
+      }
+    }
+    if (!targetTaskId) {
+      // 找不到 taskID，回退到通用停止
+      handleStopStreaming()
+      return
+    }
+
+    const isActive = activeTaskId.value === targetTaskId
+
+    // 停止后端任务
+    api.stopTask(targetTaskId).catch((e) => {
+      console.warn('[Stop] 停止任务失败:', e)
+    })
+
+    if (isActive) {
+      // 停止的是当前活跃任务：需要清理流式 UI
+      if (streamController) {
+        streamController.abort()
+        streamController = null
+      }
+      stopPolling()
+      streamingSessionId = null
+      scheduleStreamFlush(true)
+      const partial = streamingTextRaw
+      const partialEvents = agentEventsRaw.slice()
+      if (partial || partialEvents.length > 0) {
+        const interruptedContent = partial ? partial + '\n\n⚠️ [执行已中断]' : '⚠️ [执行已中断]'
+        displayMessages.value.push({
+          role: 'assistant',
+          content: interruptedContent,
+          agentEvents: partialEvents.length > 0 ? partialEvents : undefined,
+        })
+        messages.value.push({ role: 'assistant', content: interruptedContent })
+        saveHistory(true)
+      }
+      activeTaskId.value = ''
+      streaming.value = false
+      setLiteMarkdownMode(false)
+      streamingText.value = ''
+      activeToolCalls.value = []
+      agentEvents.value = []
+      retrievalInfo.value = null
+      resetStreamBuffers()
+      clearMessageQueueLocalAndDb()
+    }
+
+    // 清理该任务的按任务状态
+    cleanupTaskState(targetTaskId, false)
+    scrollToBottom()
+    message.info('已中断执行')
+
+    // 刷新历史（让后端落库的 stopped 状态生效）
+    loadHistory().then(() => loadUserMessages())
+  }
+
+  /** 清理指定 taskID 的按任务状态 */
+  function cleanupTaskState(taskId: string, isFullReset: boolean) {
+    taskStreamStates.delete(taskId)
+    taskToUserMsgId.delete(taskId)
+    runningTasks.value = runningTasks.value.filter(t => t.taskId !== taskId)
+    if (isFullReset) {
+      taskToAssistantMsgId.delete(taskId)
+    }
   }
 
   // ====== 工具函数 ======
@@ -1913,6 +1996,7 @@ export function useChatSession() {
     handleKeyDown,
     handleClear,
     handleStopStreaming,
+    handleStopTaskByUserMessage,
     removeQueueItem,
     // 工具
     formatAgentArgs,

@@ -47,7 +47,7 @@
                   danger
                   size="small"
                   class="stop-btn"
-                  @click.stop="emit('stop')"
+                  @click.stop="emit('stop', item)"
                 >
                   停止
                 </a-button>
@@ -89,7 +89,7 @@ const emit = defineEmits<{
   (e: 'load-more'): void
   (e: 'copy', content: string): void
   (e: 'show-tool-stats', item: UserMessageItem): void
-  (e: 'stop'): void
+  (e: 'stop', item: UserMessageItem): void
   (e: 'delete', item: UserMessageItem): void
 }>()
 
