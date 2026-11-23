@@ -157,11 +157,16 @@
       <div class="step-line" id="line1"></div>
       <div class="step" id="step2">
         <span class="step-num">2</span>
-        <span>Embedding 模型</span>
+        <span>LLM 配置</span>
       </div>
       <div class="step-line" id="line2"></div>
       <div class="step" id="step3">
         <span class="step-num">3</span>
+        <span>Embedding 模型</span>
+      </div>
+      <div class="step-line" id="line3"></div>
+      <div class="step" id="step4">
+        <span class="step-num">4</span>
         <span>完成</span>
       </div>
     </div>
@@ -181,7 +186,33 @@
       </div>
     </div>
 
-    <!-- 2. Embedding 模型 -->
+    <!-- 2. LLM 配置 -->
+    <div class="card hidden" id="card-llm">
+      <div class="card-title"><span class="dot"></span>LLM 配置</div>
+      <div class="card-desc">配置 AI 对话提供商，用于智能体对话与代码分析。支持 OpenAI 兼容接口（DeepSeek、OpenAI、智谱等）。</div>
+      <div class="field">
+        <label>名称</label>
+        <input type="text" id="llmName" value="DeepSeek" placeholder="例如：DeepSeek" />
+      </div>
+      <div class="field">
+        <label>API 地址</label>
+        <input type="text" id="llmBaseUrl" value="https://api.deepseek.com/v1" placeholder="https://api.deepseek.com/v1" />
+      </div>
+      <div class="field">
+        <label>API Key</label>
+        <input type="password" id="llmApiKey" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx" />
+      </div>
+      <div class="field">
+        <label>模型</label>
+        <input type="text" id="llmModel" value="deepseek-chat" placeholder="例如：deepseek-chat" />
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" onclick="saveLLMConfig()">保存并继续</button>
+        <button class="btn btn-default" onclick="skipLLMConfig()">跳过（稍后在设置页配置）</button>
+      </div>
+    </div>
+
+    <!-- 3. Embedding 模型 -->
     <div class="card hidden" id="card-model">
       <div class="card-title"><span class="dot"></span>Embedding 模型</div>
       <div class="card-desc">
@@ -221,12 +252,12 @@
 
       <div id="modelDoneArea" class="hidden">
         <div class="btn-row">
-          <button class="btn btn-primary" onclick="completeSetup()">进入主界面</button>
+          <button class="btn btn-primary" onclick="goToComplete()">继续</button>
         </div>
       </div>
     </div>
 
-    <!-- 3. 完成 -->
+    <!-- 4. 完成 -->
     <div class="card hidden" id="card-complete">
       <div class="card-title"><span class="dot" style="background:#059669"></span>配置完成</div>
       <div class="card-desc">所有配置已就绪，点击按钮进入 AutoX 主界面。</div>
@@ -260,17 +291,14 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('dataDirInput').value = currentDataDir
   document.getElementById('modelsDir').textContent = modelsDir
 
-  if (hasModel) {
-    showModelDone()
-  } else {
-    showStep(1)
-  }
+  // 始终从 step 1 开始；若模型已下载，step 3 会自动显示“继续”按钮
+  showStep(1)
 })
 
 // ── 步骤切换 ──
 function showStep(n) {
-  const steps = ['step1','step2','step3']
-  const lines = ['line1','line2']
+  const steps = ['step1','step2','step3','step4']
+  const lines = ['line1','line2','line3']
   steps.forEach((id, i) => {
     const el = document.getElementById(id)
     el.classList.remove('active','done')
@@ -283,10 +311,11 @@ function showStep(n) {
   })
 
   document.getElementById('card-datadir').classList.toggle('hidden', n !== 1)
-  document.getElementById('card-model').classList.toggle('hidden', n !== 2)
-  document.getElementById('card-complete').classList.toggle('hidden', n !== 3)
+  document.getElementById('card-llm').classList.toggle('hidden', n !== 2)
+  document.getElementById('card-model').classList.toggle('hidden', n !== 3)
+  document.getElementById('card-complete').classList.toggle('hidden', n !== 4)
 
-  if (n === 2) refreshModelStatus()
+  if (n === 3) refreshModelStatus()
 }
 
 // ── 数据目录 ──
@@ -319,6 +348,47 @@ function skipDataDir() {
   showStep(2)
 }
 
+// ── LLM 配置 ──
+async function saveLLMConfig() {
+  const name = document.getElementById('llmName').value.trim()
+  const baseUrl = document.getElementById('llmBaseUrl').value.trim()
+  const apiKey = document.getElementById('llmApiKey').value.trim()
+  const model = document.getElementById('llmModel').value.trim()
+
+  if (!name || !baseUrl || !apiKey || !model) {
+    alert('请填写所有字段')
+    return
+  }
+
+  try {
+    const res = await fetch(ORIGIN + '/api/config/ai/providers', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ name, apiUrl: baseUrl, apiKey, model })
+    })
+    const data = await res.json()
+    if (data.id || data.ok) {
+      // 将新创建的提供商设为激活
+      if (data.id) {
+        await fetch(ORIGIN + '/api/config/ai/active', {
+          method: 'PUT',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ activeProviderId: data.id })
+        }).catch(() => {})
+      }
+      showStep(3)
+    } else {
+      alert('保存失败: ' + (data.error || '未知错误'))
+    }
+  } catch (e) {
+    alert('保存失败: ' + (e.message || e))
+  }
+}
+
+function skipLLMConfig() {
+  showStep(3)
+}
+
 // ── 模型状态 ──
 function refreshModelStatus() {
   const el = document.getElementById('modelStatus')
@@ -339,8 +409,8 @@ function showModelDone() {
   document.getElementById('modelStatus').innerHTML = '<span class="badge badge-ok">已下载</span>'
   document.getElementById('downloadArea').classList.add('hidden')
   document.getElementById('progressArea').classList.add('hidden')
-  // 直接进入完成步骤
-  showStep(3)
+  // 显示“继续”按钮，用户点击后进入 step 4
+  document.getElementById('modelDoneArea').classList.remove('hidden')
 }
 
 // ── 下载模型 ──
@@ -423,24 +493,28 @@ function showDownloadError(msg) {
 }
 
 function skipModel() {
-  showStep(3)
+  showStep(4)
+}
+
+// 模型步骤完成后进入最终确认
+function goToComplete() {
+  showStep(4)
 }
 
 // ── 完成配置 ──
 async function completeSetup() {
   const btn = document.getElementById('enterBtn')
   const spinner = document.getElementById('enterSpinner')
-  btn.disabled = true
-  spinner.classList.remove('hidden')
+  if (btn) btn.disabled = true
+  if (spinner) spinner.classList.remove('hidden')
 
   try {
     await fetch(ORIGIN + '/api/desktop/setup/complete', { method: 'POST' })
-    // 跳转到主界面
     window.location.replace(ORIGIN + '/?desktop=1')
   } catch (e) {
     alert('配置完成请求失败: ' + (e.message || e))
-    btn.disabled = false
-    spinner.classList.add('hidden')
+    if (btn) btn.disabled = false
+    if (spinner) spinner.classList.add('hidden')
   }
 }
 
