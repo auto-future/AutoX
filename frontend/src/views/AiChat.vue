@@ -111,6 +111,7 @@
       @provider-change="setActiveProvider"
       @clear="handleClear"
       @file-select="handleFileSelect"
+      @paste-file="handlePasteFile"
       @remove-file="removePendingFile"
       @remove-queue-item="removeQueueItem"
     />
@@ -223,6 +224,11 @@ void displayMessages
 /** 子组件把消息滚动容器回传，供 scrollToBottom 使用 */
 function onMessagesRef(el: HTMLElement | null) {
   messagesRef.value = el as any
+}
+
+/** 处理粘贴图片事件：将图片加入待发送附件列表 */
+function handlePasteFile(file: File) {
+  handleFileSelect(file)
 }
 
 // ====== 初始化：加载会话列表 + 历史消息（修复首页进入不加载历史会话的问题）======
