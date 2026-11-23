@@ -1,0 +1,351 @@
+<div align="center">
+  <img src="https://via.placeholder.com/120x120/4f46e5/ffffff?text=A" alt="AutoX Logo" width="80" style="border-radius: 16px;">
+  <h1>AutoX</h1>
+  <p><strong>自主代码管理平台 · AI 驱动的开发者助手</strong></p>
+  <p>
+    <img src="https://img.shields.io/badge/version-2.0.0--desktop-blue" alt="Version">
+    <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go">
+    <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js&logoColor=white" alt="Vue">
+    <img src="https://img.shields.io/badge/Wails-2.10-purple?logo=wails&logoColor=white" alt="Wails">
+    <img src="https://img.shields.io/badge/License-Internal-orange" alt="License">
+  </p>
+  <p>
+    <a href="#-中文介绍">中文</a> · <a href="#-english">English</a>
+  </p>
+</div>
+
+---
+
+<h2 id="-中文介绍">🇨🇳 中文介绍</h2>
+
+AutoX 是一款面向开发者的 **AI 自主代码管理平台**，将智能体（Agent）能力深度融入代码开发与运维工作流。项目采用前后端分离架构，支持 **Windows 桌面端**（Wails）、**Web 端** 及 **Linux 服务端** 三种部署形态。
+
+### ✨ 核心特性
+
+| 模块 | 能力描述 |
+|------|---------|
+| 🤖 **AI 智能体对话** | ReAct 决策循环，Function Calling 工具调用，SSE 流式输出，支持上下文自动归档 |
+| 📁 **工作区管理** | 本地项目目录浏览、文件读写、代码编辑（Monaco Editor）、语义搜索 |
+| 🔍 **代码语义检索** | 基于 BGE 向量模型，支持代码块、对话历史、变更记录的多维度语义检索 |
+| 🗄️ **数据库管理** | 可视化管理 MySQL、PostgreSQL、SQLite、达梦等数据库 |
+| 🖥️ **服务器 & SSH** | 服务器资产管理、Web SSH 终端、远程命令执行与历史追踪 |
+| 🔌 **MCP Server** | 接入 Model Context Protocol 生态，扩展 AI 工具能力边界 |
+| ⚙️ **进程管理** | 本地及远程进程监控、启动、停止、日志追踪 |
+| 📝 **变更追踪** | 自动记录代码变更（新增/修改/删除），支持 diff 对比与回溯 |
+| 🧩 **Skills 技能** | 自定义 AI 技能（Skills），打造专属智能工作流 |
+| 📊 **日志与审计** | 执行日志全记录、工具调用统计、异常分析 |
+
+### 🏗️ 技术架构
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        前端 (Frontend)                       │
+│  Vue 3 · TypeScript · Vite · Ant Design Vue · Pinia · G6   │
+│        Monaco Editor · XTerm.js · Mermaid                   │
+└──────────────────────────┬──────────────────────────────────┘
+                           │ HTTP / WebSocket
+┌──────────────────────────▼──────────────────────────────────┐
+│                        后端 (Go Server)                      │
+│  net/http · SQLite · WebSocket · SSH · BGE Embedding        │
+│        MCP SDK · Wails Runtime (Desktop Mode)               │
+└─────────────────────────────────────────────────────────────┘
+```
+
+| 层级 | 技术选型 | 说明 |
+|------|---------|------|
+| 前端框架 | Vue 3 + Vite | 组合式 API，极速热更新 |
+| UI 组件 | Ant Design Vue 4 | 企业级设计体系 |
+| 代码编辑 | Monaco Editor | VS Code 同款编辑器内核 |
+| 终端模拟 | XTerm.js | Web 端 SSH 终端 |
+| 后端语言 | Go 1.26+ | 纯 Go 实现，零 CGO 依赖 |
+| 数据库 | SQLite (modernc.org/sqlite) | 嵌入式，交叉编译友好 |
+| 桌面框架 | Wails v2 | Go + Web 技术构建原生桌面应用 |
+| 向量检索 | BGE (multilingual-e5-small / bge-m3) | ONNX 本地推理或 HTTP 服务调用 |
+| 协议支持 | MCP (Model Context Protocol) | 标准化 AI 工具扩展协议 |
+
+### 🚀 快速开始
+
+#### 一、Windows 桌面端（推荐）
+
+```powershell
+# 1. 进入后端目录
+cd go-server
+
+# 2. 构建桌面端（包含前端资源）
+.\build-desktop.ps1
+
+# 3. 运行
+cd dist
+desktop.exe
+```
+
+#### 二、Web 服务端
+
+```powershell
+# 1. 构建前端
+cd frontend
+npm install
+npm run build
+
+# 2. 构建并运行后端
+cd ../go-server
+go run . -port 3200
+```
+
+浏览器访问 http://localhost:3200
+
+#### 三、Linux 服务部署
+
+```bash
+# 构建后上传服务器，一键安装为 systemd 服务
+cd acm-linux-amd64
+chmod +x install-linux.sh
+sudo ./install-linux.sh
+```
+
+### ⚙️ 配置 AI 提供商
+
+首次启动后，在「设置 → AI 配置」中添加：
+
+| 字段 | 示例 |
+|------|------|
+| 名称 | DeepSeek |
+| API 地址 | `https://api.deepseek.com/v1` |
+| API Key | `sk-xxxxxxxx` |
+| 模型 | `deepseek-chat` |
+
+或通过环境变量兜底：
+
+```bash
+OPENAI_API_KEY=sk-xxx
+OPENAI_API_BASE=https://api.deepseek.com/v1
+OPENAI_MODEL=deepseek-chat
+```
+
+### 📂 项目结构
+
+```
+AutoX/
+├── frontend/                 # Vue 3 前端
+│   ├── src/
+│   │   ├── components/       # 业务组件
+│   │   ├── views/            # 页面视图
+│   │   ├── api/              # API 客户端
+│   │   ├── composables/      # 组合式逻辑
+│   │   └── stores/           # Pinia 状态管理
+│   └── dist/                 # 构建产物
+├── go-server/                # Go 后端
+│   ├── internal/
+│   │   ├── api/              # HTTP 路由与处理器
+│   │   ├── service/          # 业务逻辑层
+│   │   ├── dao/              # 数据访问层
+│   │   ├── tools/            # Agent 工具实现
+│   │   └── db/               # 数据库连接
+│   ├── desktop/              # Wails 桌面端入口
+│   └── main.go               # 服务端入口
+├── bge-models/               # 本地 Embedding 模型
+└── acm-config.json           # 全局配置文件
+```
+
+### 🛠️ 开发指南
+
+```bash
+# 前端开发
+cd frontend
+npm install
+npm run dev-ui
+
+# 后端开发
+cd go-server
+go run . -port 3200 -data ./.data
+
+# 运行测试
+cd go-server
+go test ./...
+```
+
+### 📋 命令行参数
+
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| `-port` | HTTP 监听端口 | `3200` |
+| `-host` | 监听地址 | `0.0.0.0` |
+| `-data` | 数据目录 | `<程序目录>/.data` |
+| `-version` | 显示版本号 | — |
+
+环境变量优先级：命令行参数 > 环境变量 > 配置文件 > 默认值。
+
+### 🔒 许可证
+
+内部项目，仅供内部使用。
+
+---
+
+<h2 id="-english">🇺🇸 English</h2>
+
+AutoX is an **AI-powered autonomous code management platform** designed for developers, deeply integrating Agent capabilities into the code development and DevOps workflow. It features a decoupled frontend/backend architecture and supports three deployment modes: **Windows Desktop** (Wails), **Web**, and **Linux Server**.
+
+### ✨ Key Features
+
+| Module | Description |
+|--------|-------------|
+| 🤖 **AI Agent Chat** | ReAct decision loop, Function Calling tool invocation, SSE streaming output, with automatic context archival |
+| 📁 **Workspace Management** | Local project directory browsing, file read/write, code editing (Monaco Editor), semantic search |
+| 🔍 **Code Semantic Search** | BGE vector model powered multi-dimensional search across code blocks, chat history, and change records |
+| 🗄️ **Database Management** | Visual management of MySQL, PostgreSQL, SQLite, Dameng, and more |
+| 🖥️ **Server & SSH** | Server asset management, Web SSH terminal, remote command execution with history tracking |
+| 🔌 **MCP Server** | Integrate with the Model Context Protocol ecosystem to extend AI tool capabilities |
+| ⚙️ **Process Management** | Local and remote process monitoring, start/stop, and log tracing |
+| 📝 **Change Tracking** | Auto-record code changes (add/modify/delete) with diff comparison and rollback support |
+| 🧩 **Skills** | Define custom AI Skills to build personalized intelligent workflows |
+| 📊 **Logging & Audit** | Full execution log recording, tool usage statistics, and anomaly analysis |
+
+### 🏗️ Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        Frontend                             │
+│  Vue 3 · TypeScript · Vite · Ant Design Vue · Pinia · G6   │
+│        Monaco Editor · XTerm.js · Mermaid                   │
+└──────────────────────────┬──────────────────────────────────┘
+                           │ HTTP / WebSocket
+┌──────────────────────────▼──────────────────────────────────┐
+│                        Backend (Go)                          │
+│  net/http · SQLite · WebSocket · SSH · BGE Embedding        │
+│        MCP SDK · Wails Runtime (Desktop Mode)               │
+└─────────────────────────────────────────────────────────────┘
+```
+
+| Layer | Technology | Notes |
+|-------|-----------|-------|
+| Frontend Framework | Vue 3 + Vite | Composition API, ultra-fast HMR |
+| UI Components | Ant Design Vue 4 | Enterprise-grade design system |
+| Code Editor | Monaco Editor | Same core as VS Code |
+| Terminal | XTerm.js | Web-based SSH terminal |
+| Backend | Go 1.26+ | Pure Go implementation, zero CGO dependency |
+| Database | SQLite (modernc.org/sqlite) | Embedded, cross-compile friendly |
+| Desktop | Wails v2 | Build native desktop apps with Go + Web tech |
+| Vector Search | BGE (multilingual-e5-small / bge-m3) | Local ONNX inference or HTTP service |
+| Protocol | MCP (Model Context Protocol) | Standardized AI tool extension protocol |
+
+### 🚀 Quick Start
+
+#### Option 1: Windows Desktop (Recommended)
+
+```powershell
+# 1. Enter backend directory
+cd go-server
+
+# 2. Build desktop app (includes frontend assets)
+.\build-desktop.ps1
+
+# 3. Run
+cd dist
+desktop.exe
+```
+
+#### Option 2: Web Server
+
+```powershell
+# 1. Build frontend
+cd frontend
+npm install
+npm run build
+
+# 2. Build and run backend
+cd ../go-server
+go run . -port 3200
+```
+
+Open http://localhost:3200 in your browser.
+
+#### Option 3: Linux Server Deployment
+
+```bash
+# After building, upload to server and install as systemd service
+cd acm-linux-amd64
+chmod +x install-linux.sh
+sudo ./install-linux.sh
+```
+
+### ⚙️ Configure AI Provider
+
+After first launch, go to **Settings → AI Config** and add:
+
+| Field | Example |
+|-------|---------|
+| Name | DeepSeek |
+| API URL | `https://api.deepseek.com/v1` |
+| API Key | `sk-xxxxxxxx` |
+| Model | `deepseek-chat` |
+
+Or use environment variables as fallback:
+
+```bash
+OPENAI_API_KEY=sk-xxx
+OPENAI_API_BASE=https://api.deepseek.com/v1
+OPENAI_MODEL=deepseek-chat
+```
+
+### 📂 Project Structure
+
+```
+AutoX/
+├── frontend/                 # Vue 3 Frontend
+│   ├── src/
+│   │   ├── components/       # Business components
+│   │   ├── views/            # Page views
+│   │   ├── api/              # API client
+│   │   ├── composables/      # Composition logic
+│   │   └── stores/           # Pinia state management
+│   └── dist/                 # Build artifacts
+├── go-server/                # Go Backend
+│   ├── internal/
+│   │   ├── api/              # HTTP routes & handlers
+│   │   ├── service/          # Business logic layer
+│   │   ├── dao/              # Data access layer
+│   │   ├── tools/            # Agent tool implementations
+│   │   └── db/               # Database connection
+│   ├── desktop/              # Wails desktop entry
+│   └── main.go               # Server entry point
+├── bge-models/               # Local Embedding models
+└── acm-config.json           # Global configuration
+```
+
+### 🛠️ Development
+
+```bash
+# Frontend development
+cd frontend
+npm install
+npm run dev-ui
+
+# Backend development
+cd go-server
+go run . -port 3200 -data ./.data
+
+# Run tests
+cd go-server
+go test ./...
+```
+
+### 📋 CLI Flags
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `-port` | HTTP listen port | `3200` |
+| `-host` | Listen address | `0.0.0.0` |
+| `-data` | Data directory | `<exe-dir>/.data` |
+| `-version` | Show version | — |
+
+Priority: CLI flags > Environment variables > Config file > Defaults.
+
+### 🔒 License
+
+Internal project. For internal use only.
+
+---
+
+<div align="center">
+  <sub>Built with ❤️ by the AutoX Team</sub>
+</div>
