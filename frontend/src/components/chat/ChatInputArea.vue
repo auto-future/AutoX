@@ -13,21 +13,10 @@
       </a-tag>
     </div>
 
-    <!-- 消息队列（含 LLM 评估的任务信息） -->
-    <div v-if="messageQueue.length > 0 || runningTasks.length > 0" class="message-queue">
-      <!-- 运行中的任务 -->
-      <div v-if="runningTasks.length > 0" class="queue-section">
-        <div class="queue-header">
-          <span class="queue-title running-title">运行中任务 ({{ runningTasks.length }})</span>
-        </div>
-        <div v-for="task in runningTasks" :key="task.taskId" class="queue-item running-item">
-          <span class="running-indicator">▶</span>
-          <span class="queue-item-text" :title="task.userInput">{{ task.userInput }}</span>
-          <span v-if="task.evaluation" class="queue-item-eval">{{ task.evaluation }}</span>
-        </div>
-      </div>
+    <!-- 消息队列（排队等待的任务） -->
+    <div v-if="messageQueue.length > 0" class="message-queue">
       <!-- 排队中的任务 -->
-      <div v-if="messageQueue.length > 0" class="queue-section">
+      <div class="queue-section">
         <div class="queue-header">
           <span class="queue-title">排队等待 ({{ messageQueue.length }})</span>
         </div>
@@ -167,7 +156,6 @@ defineProps<{
   activeProviderId: string
   providers: Array<{ id: string; name: string; model: string }>
   messageQueue: Array<{ id?: number; text: string; files: File[]; taskId?: string; dependsOnTask?: string; evaluation?: string }>
-  runningTasks: Array<{ taskId: string; userInput: string; state: string; dependsOnTask?: string; evaluation?: string }>
   currentTaskId: string
   isImage: (f: File) => boolean
   formatSize: (n: number) => string
@@ -237,27 +225,6 @@ function onBeforeUpload(file: File): boolean {
   font-size: 12px;
   color: #8c6d1f;
   font-weight: 500;
-}
-
-.running-title {
-  color: #1890ff;
-}
-
-.running-item {
-  background: rgba(24, 144, 255, 0.06);
-  border-radius: 4px;
-}
-
-.running-indicator {
-  color: #1890ff;
-  font-size: 10px;
-  flex-shrink: 0;
-  animation: pulse 1.5s infinite;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
 }
 
 .queue-item-eval {

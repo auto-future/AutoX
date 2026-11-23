@@ -99,7 +99,6 @@
       :active-provider-id="aiConfig.activeProviderId"
       :providers="aiConfig.providers"
       :message-queue="messageQueue"
-      :running-tasks="runningTasks"
       :current-task-id="currentTaskId"
       :is-image="isImage"
       :format-size="formatSize"
