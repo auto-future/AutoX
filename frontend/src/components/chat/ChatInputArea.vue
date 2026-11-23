@@ -114,12 +114,14 @@
           </a-upload>
         </div>
         <a-textarea
+          ref="textareaRef"
           :value="inputText"
-          placeholder="输入你的问题... (Enter 发送, Shift+Enter 换行)"
+          placeholder="输入你的问题... (Enter 发送, Shift+Enter 换行, Ctrl+V 粘贴图片)"
           :auto-size="{ minRows: 2, maxRows: 8 }"
           class="chat-input"
           @update:value="(v: string) => emit('update:inputText', v)"
           @keydown="(e: KeyboardEvent) => emit('keydown', e)"
+          @paste="handlePaste"
         />
         <a-button
           type="primary"
@@ -136,6 +138,7 @@
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue'
 import {
   ClearOutlined,
   CloseOutlined,
@@ -146,6 +149,8 @@ import {
   SendOutlined,
 } from '@ant-design/icons-vue'
 import type { SessionListItem } from '@/types/chat'
+
+const textareaRef = ref<any>(null)
 
 defineProps<{
   inputText: string
@@ -171,6 +176,7 @@ const emit = defineEmits<{
   (e: 'provider-change', id: string): void
   (e: 'clear'): void
   (e: 'file-select', f: File): boolean | void
+  (e: 'paste-file', f: File): void
   (e: 'remove-file', idx: number): void
   (e: 'remove-queue-item', idx: number): void
 }>()
@@ -182,6 +188,31 @@ const emit = defineEmits<{
 function onBeforeUpload(file: File): boolean {
   emit('file-select', file)
   return false
+}
+
+/**
+ * 处理粘贴事件：支持 Ctrl+V 粘贴图片到输入框。
+ * 从剪贴板提取图片文件，通过 paste-file 事件交给父组件处理。
+ */
+function handlePaste(e: ClipboardEvent) {
+  const items = e.clipboardData?.items
+  if (!items) return
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    if (item.type.startsWith('image/')) {
+      e.preventDefault()
+      const file = item.getAsFile()
+      if (file) {
+        // 为粘贴的图片生成一个有意义的文件名
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+        const ext = file.type.split('/')[1] || 'png'
+        const namedFile = new File([file], `paste-${timestamp}.${ext}`, { type: file.type })
+        emit('paste-file', namedFile)
+      }
+      break // 只处理第一张图片
+    }
+  }
 }
 </script>
 
