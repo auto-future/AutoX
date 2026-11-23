@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/AutoX/go-server/internal/dao"
 	"github.com/AutoX/go-server/internal/service"
 )
 
@@ -95,6 +96,15 @@ func handleTaskByID(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			// 同时尝试停止 live task（兼容 sessionID 维度）
 			ok = service.StopLiveTaskByID(taskID)
+		}
+		// 写入「已停止」标记到执行日志，前端据此展示「已停止」状态
+		// 停止后任务仍在 TaskManager 中（不会被删除），可以取到 sessionID/messageID
+		if ok {
+			if task := tm.GetTask(taskID); task != nil && task.SessionID != "" && task.MessageID > 0 {
+				if err := dao.AppendStoppedLog(task.SessionID, task.MessageID, 0); err != nil {
+					fmt.Printf("[Stop] 写入已停止标记失败: %v\n", err)
+				}
+			}
 		}
 		writeOK(w, map[string]any{"ok": ok})
 
