@@ -1,0 +1,20 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "AutoX",
+  "outputfilename": "AutoX",
+  "frontend:install": "",
+  "frontend:build": "",
+  "frontend:dev:watcher": "",
+  "frontend:dev:serverUrl": "",
+  "author": {
+    "name": "AutoX",
+    "email": ""
+  },
+  "info": {
+    "companyName": "AutoX",
+    "productName": "自主代码管理平台",
+    "productVersion": "2.0.0",
+    "copyright": "",
+    "comments": "自主代码管理平台桌面版"
+  }
+}

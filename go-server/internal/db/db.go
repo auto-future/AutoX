@@ -1,0 +1,534 @@
+// Package db 提供 SQLite 数据库初始化与连接管理。
+//
+// 使用纯 Go 驱动 modernc.org/sqlite（无 CGO），保证 Windows / Linux 交叉编译。
+package db
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/AutoX/go-server/internal/config"
+)
+
+var (
+	once sync.Once
+	conn *sql.DB
+	err  error
+)
+
+// Get 返回数据库单例（首次调用时初始化表结构）。
+func Get() (*sql.DB, error) {
+	once.Do(func() {
+		conn, err = open()
+	})
+	return conn, err
+}
+
+// MustGet 返回数据库单例，失败时 panic。
+func MustGet() *sql.DB {
+	d, e := Get()
+	if e != nil {
+		panic(e)
+	}
+	return d
+}
+
+func open() (*sql.DB, error) {
+	path := config.DBPath()
+	if e := os.MkdirAll(filepath.Dir(path), 0o755); e != nil {
+		return nil, fmt.Errorf("创建数据目录失败: %w", e)
+	}
+
+	// _pragma 参数在连接建立时执行，等价于 better-sqlite3 的 pragma()
+	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)"
+	d, e := sql.Open("sqlite", dsn)
+	if e != nil {
+		return nil, fmt.Errorf("打开数据库失败: %w", e)
+	}
+	// SQLite 单写多读，限制连接数避免锁竞争
+	d.SetMaxOpenConns(8)
+	d.SetMaxIdleConns(4)
+
+	if e := d.Ping(); e != nil {
+		return nil, fmt.Errorf("连接数据库失败: %w", e)
+	}
+	if e := initTables(d); e != nil {
+		return nil, fmt.Errorf("初始化表结构失败: %w", e)
+	}
+	fmt.Printf("[DB] 数据库已连接: %s\n", path)
+	return d, nil
+}
+
+// Close 关闭数据库连接。
+func Close() {
+	if conn != nil {
+		_ = conn.Close()
+		conn = nil
+	}
+}
+
+const schema = `
+-- 通用配置表（key-value 存储）
+CREATE TABLE IF NOT EXISTS config (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+-- AI 提供商表
+CREATE TABLE IF NOT EXISTS ai_providers (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  api_url    TEXT NOT NULL DEFAULT '',
+  api_key    TEXT NOT NULL DEFAULT '',
+  model      TEXT NOT NULL DEFAULT 'gpt-4o',
+  sort_order INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+-- 对话历史会话表
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  id         TEXT PRIMARY KEY,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+-- 对话消息主表
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  role       TEXT NOT NULL,
+  content    TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+-- 消息附件表
+CREATE TABLE IF NOT EXISTS message_attachments (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id  INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  file_name   TEXT NOT NULL,
+  file_type   TEXT NOT NULL,
+  mime_type   TEXT NOT NULL,
+  file_size   INTEGER NOT NULL,
+  storage_url TEXT
+);
+
+-- 执行日志表（合并工具调用和 Agent 事件）
+CREATE TABLE IF NOT EXISTS execution_logs (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id   TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  message_id   INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  event_type   TEXT NOT NULL,
+  round        INTEGER NOT NULL,
+  content      TEXT,
+  tool_name    TEXT,
+  tool_args    TEXT,
+  description  TEXT,
+  status       TEXT,
+  result       TEXT,
+  error        TEXT,
+  total_rounds INTEGER,
+  started_at   TEXT,
+  completed_at TEXT,
+  created_at   TEXT DEFAULT (datetime('now'))
+);
+
+-- 变更日志主表
+CREATE TABLE IF NOT EXISTS change_logs (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_path        TEXT NOT NULL,
+  file_name        TEXT NOT NULL,
+  file_type        TEXT NOT NULL,
+  relative_path    TEXT NOT NULL,
+  change_type      TEXT NOT NULL,
+  description      TEXT NOT NULL,
+  session_id       TEXT,
+  message_id       INTEGER,
+  execution_log_id INTEGER,
+  operator         TEXT DEFAULT 'ai',
+  operator_name    TEXT,
+  created_at       TEXT DEFAULT (datetime('now')),
+  FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE SET NULL,
+  FOREIGN KEY (message_id) REFERENCES chat_messages(id) ON DELETE SET NULL
+);
+
+-- 变更日志内容表
+CREATE TABLE IF NOT EXISTS change_log_contents (
+  change_log_id INTEGER PRIMARY KEY,
+  old_code      TEXT,
+  new_code      TEXT,
+  FOREIGN KEY (change_log_id) REFERENCES change_logs(id) ON DELETE CASCADE
+);
+
+-- 服务器管理表
+CREATE TABLE IF NOT EXISTS servers (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL,
+  host        TEXT NOT NULL,
+  port        INTEGER NOT NULL DEFAULT 22,
+  username    TEXT NOT NULL,
+  auth_type   TEXT NOT NULL DEFAULT 'password',
+  password    TEXT,
+  private_key TEXT,
+  passphrase  TEXT,
+  description TEXT,
+  created_at  TEXT DEFAULT (datetime('now')),
+  updated_at  TEXT DEFAULT (datetime('now'))
+);
+
+-- SSH 执行历史表
+CREATE TABLE IF NOT EXISTS ssh_executions (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id   INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+  session_id  TEXT,
+  command     TEXT NOT NULL,
+  output      TEXT,
+  error       TEXT,
+  exit_code   INTEGER,
+  executed_at TEXT DEFAULT (datetime('now'))
+);
+
+-- MCP 工具调用统计表
+CREATE TABLE IF NOT EXISTS tool_call_stats (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  tool_name     TEXT NOT NULL,
+  success       INTEGER NOT NULL DEFAULT 1,
+  duration_ms   INTEGER,
+  error_message TEXT,
+  session_id    TEXT,
+  message_id    INTEGER,
+  created_at    TEXT DEFAULT (datetime('now'))
+);
+
+-- 项目进程管理表（记录项目启动命令、工作目录与运行状态）
+CREATE TABLE IF NOT EXISTS project_processes (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL,
+  command     TEXT NOT NULL,
+  work_dir    TEXT NOT NULL DEFAULT '',
+  description TEXT,
+  pid         INTEGER,
+  status      TEXT NOT NULL DEFAULT 'stopped',
+  started_at  TEXT,
+  stopped_at  TEXT,
+  created_at  TEXT DEFAULT (datetime('now')),
+  updated_at  TEXT DEFAULT (datetime('now'))
+);
+
+-- 数据库连接管理表（MySQL / PostgreSQL / 达梦）
+CREATE TABLE IF NOT EXISTS db_connections (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL,
+  type        TEXT NOT NULL,
+  host        TEXT NOT NULL,
+  port        INTEGER NOT NULL,
+  username    TEXT NOT NULL DEFAULT '',
+  password    TEXT NOT NULL DEFAULT '',
+  database    TEXT NOT NULL DEFAULT '',
+  schema_name TEXT NOT NULL DEFAULT '',
+  description TEXT,
+  created_at  TEXT DEFAULT (datetime('now')),
+  updated_at  TEXT DEFAULT (datetime('now'))
+);
+
+-- 进程运行日志表（持久化项目进程的 stdout/stderr 输出）
+CREATE TABLE IF NOT EXISTS process_logs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  process_id INTEGER NOT NULL,
+  stream     TEXT NOT NULL DEFAULT 'stdout',
+  line       TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+-- MCP Server 注册表（外部工具服务器，支持 Streamable HTTP / SSE 传输）
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  transport   TEXT NOT NULL DEFAULT 'streamable',
+  url         TEXT NOT NULL,
+  headers     TEXT NOT NULL DEFAULT '{}',
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  description TEXT,
+  created_at  TEXT DEFAULT (datetime('now')),
+  updated_at  TEXT DEFAULT (datetime('now'))
+);
+
+-- 消息队列表（流式对话期间暂存待发送的消息，持久化到数据库以支持刷新恢复）
+CREATE TABLE IF NOT EXISTS message_queue (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id  TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  text        TEXT NOT NULL,
+  attachments TEXT NOT NULL DEFAULT '[]',
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT DEFAULT (datetime('now'))
+);
+
+-- 智能体任务记录表（追踪每个任务的生命周期、依赖关系和运行参数）
+CREATE TABLE IF NOT EXISTS task_records (
+  id              TEXT PRIMARY KEY,
+  session_id      TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  user_input      TEXT NOT NULL,
+  state           TEXT NOT NULL DEFAULT 'pending',
+  depends_on_task TEXT,
+  project_group   TEXT DEFAULT '',
+  message_id      INTEGER,
+  total_rounds    INTEGER DEFAULT 0,
+  created_at      TEXT DEFAULT (datetime('now')),
+  started_at      TEXT,
+  finished_at     TEXT
+);
+
+-- 任务 Token 统计表（按任务 ID 和调用类别维度记录 LLM 用量）
+CREATE TABLE IF NOT EXISTS token_stats (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id             TEXT NOT NULL REFERENCES task_records(id) ON DELETE CASCADE,
+  category            TEXT NOT NULL DEFAULT 'agent',
+  prompt_tokens       INTEGER NOT NULL DEFAULT 0,
+  completion_tokens   INTEGER NOT NULL DEFAULT 0,
+  total_tokens        INTEGER NOT NULL DEFAULT 0,
+  created_at          TEXT DEFAULT (datetime('now'))
+);
+
+
+CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages(session_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_message ON message_attachments(message_id);
+CREATE INDEX IF NOT EXISTS idx_exec_logs_session ON execution_logs(session_id);
+CREATE INDEX IF NOT EXISTS idx_exec_logs_message ON execution_logs(message_id);
+CREATE INDEX IF NOT EXISTS idx_project_processes_status ON project_processes(status);
+CREATE INDEX IF NOT EXISTS idx_project_processes_name ON project_processes(name);
+CREATE INDEX IF NOT EXISTS idx_db_connections_type ON db_connections(type);
+CREATE INDEX IF NOT EXISTS idx_db_connections_name ON db_connections(name);
+
+CREATE INDEX IF NOT EXISTS idx_change_logs_file ON change_logs(file_path);
+CREATE INDEX IF NOT EXISTS idx_change_logs_type ON change_logs(file_type);
+CREATE INDEX IF NOT EXISTS idx_change_logs_session ON change_logs(session_id);
+CREATE INDEX IF NOT EXISTS idx_change_logs_created ON change_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ssh_executions_server ON ssh_executions(server_id);
+CREATE INDEX IF NOT EXISTS idx_ssh_executions_session ON ssh_executions(session_id);
+CREATE INDEX IF NOT EXISTS idx_tool_call_stats_tool ON tool_call_stats(tool_name);
+CREATE INDEX IF NOT EXISTS idx_tool_call_stats_created ON tool_call_stats(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_mcp_servers_enabled ON mcp_servers(enabled);
+CREATE INDEX IF NOT EXISTS idx_message_queue_session ON message_queue(session_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_task_records_session ON task_records(session_id);
+CREATE INDEX IF NOT EXISTS idx_task_records_state ON task_records(state);
+CREATE INDEX IF NOT EXISTS idx_token_stats_task ON token_stats(task_id);
+CREATE INDEX IF NOT EXISTS idx_token_stats_category ON token_stats(task_id, category);
+`
+
+func initTables(d *sql.DB) error {
+	if _, e := d.Exec(schema); e != nil {
+		return e
+	}
+	// 迁移：旧库的 execution_logs 可能缺少 description 列，补上。
+	if e := ensureColumn(d, "execution_logs", "description", "TEXT"); e != nil {
+		return e
+	}
+	// 迁移：旧库的 process_logs 可能缺少 process_name 列，补上。
+	if e := ensureColumn(d, "process_logs", "process_name", "TEXT"); e != nil {
+		return e
+	}
+	// 迁移：旧版 project_processes 表的 id 列可能是 TEXT 类型（proc_xxx 格式），
+	// 需要重建为 INTEGER PRIMARY KEY AUTOINCREMENT。
+	if e := migrateProjectProcessesID(d); e != nil {
+		return e
+	}
+	// 迁移：旧版 db_connections 表可能 id 为 TEXT 或缺少 schema_name 列，重建。
+	if e := migrateDbConnections(d); e != nil {
+		return e
+	}
+
+	return nil
+}
+
+// migrateProjectProcessesID 检测 project_processes.id 是否为 TEXT 类型，
+// 如果是则重建表（保留数据），使其匹配 INTEGER PRIMARY KEY AUTOINCREMENT。
+func migrateProjectProcessesID(d *sql.DB) error {
+	rows, e := d.Query("PRAGMA table_info(project_processes)")
+	if e != nil {
+		return nil // 表不存在，无需迁移
+	}
+	defer rows.Close()
+
+	idType := ""
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if e := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); e != nil {
+			return e
+		}
+		if name == "id" {
+			idType = ctype
+		}
+	}
+	if e := rows.Err(); e != nil {
+		return e
+	}
+
+	// id 列已经是 INTEGER，无需迁移
+	if idType != "TEXT" {
+		return nil
+	}
+
+	// 重建表：旧 TEXT id → 新 INTEGER AUTOINCREMENT
+	tx, e := d.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+
+	stmts := []string{
+		`CREATE TABLE project_processes_new (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			name        TEXT NOT NULL,
+			command     TEXT NOT NULL,
+			work_dir    TEXT NOT NULL DEFAULT '',
+			description TEXT,
+			pid         INTEGER,
+			status      TEXT NOT NULL DEFAULT 'stopped',
+			started_at  TEXT,
+			stopped_at  TEXT,
+			created_at  TEXT DEFAULT (datetime('now')),
+			updated_at  TEXT DEFAULT (datetime('now'))
+		)`,
+		`INSERT INTO project_processes_new (name, command, work_dir, description, pid, status, started_at, stopped_at, created_at, updated_at)
+			SELECT name, command, work_dir, description, pid, status, started_at, stopped_at, created_at, updated_at FROM project_processes`,
+		`DROP TABLE project_processes`,
+		`ALTER TABLE project_processes_new RENAME TO project_processes`,
+		`CREATE INDEX IF NOT EXISTS idx_project_processes_status ON project_processes(status)`,
+		`CREATE INDEX IF NOT EXISTS idx_project_processes_name ON project_processes(name)`,
+	}
+	for _, s := range stmts {
+		if _, e := tx.Exec(s); e != nil {
+			return fmt.Errorf("migrate project_processes: %w", e)
+		}
+	}
+	return tx.Commit()
+}
+
+// migrateDbConnections 检测 db_connections 表是否需要迁移（id 为 TEXT 或缺少 schema_name 列），
+// 如果需要则重建表（保留数据）。
+func migrateDbConnections(d *sql.DB) error {
+	rows, e := d.Query("PRAGMA table_info(db_connections)")
+	if e != nil {
+		return nil // 表不存在
+	}
+	defer rows.Close()
+
+	idType := ""
+	hasSchemaName := false
+	hasSchema := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if e := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); e != nil {
+			return e
+		}
+		if name == "id" {
+			idType = ctype
+		}
+		if name == "schema_name" {
+			hasSchemaName = true
+		}
+		if name == "schema" {
+			hasSchema = true
+		}
+	}
+	if e := rows.Err(); e != nil {
+		return e
+	}
+
+	// 已是正确 schema，无需迁移
+	if idType == "INTEGER" && hasSchemaName {
+		return nil
+	}
+
+	tx, e := d.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+
+	stmts := []string{
+		`CREATE TABLE db_connections_new (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			name        TEXT NOT NULL,
+			type        TEXT NOT NULL,
+			host        TEXT NOT NULL,
+			port        INTEGER NOT NULL,
+			username    TEXT NOT NULL DEFAULT '',
+			password    TEXT NOT NULL DEFAULT '',
+			database    TEXT NOT NULL DEFAULT '',
+			schema_name TEXT NOT NULL DEFAULT '',
+			description TEXT,
+			created_at  TEXT DEFAULT (datetime('now')),
+			updated_at  TEXT DEFAULT (datetime('now'))
+		)`,
+	}
+
+	// 构造 INSERT 语句：旧表有 schema 列则映射到 schema_name，否则用默认值
+	if hasSchema {
+		stmts = append(stmts, `INSERT INTO db_connections_new (name, type, host, port, username, password, database, schema_name, description, created_at, updated_at)
+			SELECT name, type, host, port, username, password, database, COALESCE(schema, ''), COALESCE(description, ''), created_at, updated_at FROM db_connections`)
+	} else if hasSchemaName {
+		stmts = append(stmts, `INSERT INTO db_connections_new (name, type, host, port, username, password, database, schema_name, description, created_at, updated_at)
+			SELECT name, type, host, port, username, password, database, COALESCE(schema_name, ''), COALESCE(description, ''), created_at, updated_at FROM db_connections`)
+	} else {
+		stmts = append(stmts, `INSERT INTO db_connections_new (name, type, host, port, username, password, database, description, created_at, updated_at)
+			SELECT name, type, host, port, username, password, database, COALESCE(description, ''), created_at, updated_at FROM db_connections`)
+	}
+
+	stmts = append(stmts,
+		`DROP TABLE db_connections`,
+		`ALTER TABLE db_connections_new RENAME TO db_connections`,
+		`CREATE INDEX IF NOT EXISTS idx_db_connections_type ON db_connections(type)`,
+		`CREATE INDEX IF NOT EXISTS idx_db_connections_name ON db_connections(name)`,
+	)
+
+	for _, s := range stmts {
+		if _, e := tx.Exec(s); e != nil {
+			return fmt.Errorf("migrate db_connections: %w", e)
+		}
+	}
+	return tx.Commit()
+}
+
+// ensureColumn 检查表中是否存在某列，不存在则 ALTER TABLE ADD COLUMN。
+func ensureColumn(d *sql.DB, table, column, colType string) error {
+	rows, e := d.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+
+	exists := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if e := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); e != nil {
+			return e
+		}
+		if name == column {
+			exists = true
+		}
+	}
+	if e := rows.Err(); e != nil {
+		return e
+	}
+	if exists {
+		return nil
+	}
+	_, e = d.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colType))
+	return e
+}

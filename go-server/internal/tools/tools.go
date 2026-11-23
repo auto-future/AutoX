@@ -1,0 +1,302 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/AutoX/go-server/internal/dao"
+	"github.com/AutoX/go-server/internal/service"
+)
+
+// ======================== 工具定义 ========================
+
+var regexpCache = map[string]*regexp.Regexp{}
+
+func matchRegexp(pattern, s string) bool {
+	re, ok := regexpCache[pattern]
+	if !ok {
+		var err error
+		re, err = regexp.Compile(pattern)
+		if err != nil {
+			return false
+		}
+		regexpCache[pattern] = re
+	}
+	return re.MatchString(s)
+}
+
+// ToolSpecs 返回所有工具定义（OpenAI function calling 格式）
+func ToolSpecs() []service.ToolSpec {
+	specs := []service.ToolSpec{
+		{
+			Type: "function",
+			Function: service.FunctionDef{
+				Name:        "think",
+				Description: "记录你当前的思考和推理过程。在每次决策时调用此工具，明确阐述你的分析、计划和反思。",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"thought": map[string]any{
+							"type":        "string",
+							"description": "你当前的思考和推理内容，包括：分析用户意图、规划行动步骤、评估工具结果等",
+						},
+					},
+					"required": []string{"thought"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: service.FunctionDef{
+				Name:        "searchMemory",
+				Description: "多维度搜索工具，支持搜索对话与步骤、可用工具、服务器列表。通过 scope 参数指定搜索范围，默认搜索全部。",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query": map[string]any{
+							"type":        "string",
+							"description": "搜索关键词或自然语言描述（如：\"Redis 配置\"、\"用户登录功能\"、\"上次部署修改\"、\"生产环境服务器\"）",
+						},
+						"scope": map[string]any{
+							"type":        "string",
+							"enum":        []string{"all", "chat", "tools", "servers"},
+							"description": "搜索范围：all=全部, chat=对话消息与执行步骤, tools=可用工具列表, servers=服务器列表",
+						},
+						"limit": map[string]any{
+							"type":        "number",
+							"description": "返回结果数量上限（默认 5）",
+						},
+						"current": map[string]any{
+							"type":        "boolean",
+							"description": "是否同时搜索当前用户输入的执行步骤（默认 false，仅搜索历史用户输入的步骤）。当需要回顾当前任务已执行的步骤时设为 true",
+						},
+					},
+					"required": []string{"query"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: service.FunctionDef{
+				Name:        "wait_for",
+				Description: "通用等待工具。调用后智能体会暂停执行，直到收到异步通知（外部事件、后台任务完成、其他智能体消息等）或超时后才继续。适用于任何需要「等待某个异步结果」的场景，可避免反复轮询导致上下文膨胀。",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"reason": map[string]any{
+							"type":        "string",
+							"description": "等待原因（用于日志与展示），如 \"等待后台任务完成\"、\"等待外部系统回调\"、\"等待命令执行结果\"",
+						},
+						"timeout": map[string]any{
+							"type":        "number",
+							"description": "等待时间（秒，默认 120，最大 300）",
+						},
+					},
+					"required": []string{"reason"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: service.FunctionDef{
+				Name:        "finish_task",
+				Description: "结束当前任务。调用此工具后，智能体循环将立即终止，你随后输出的内容会作为最终回答展示给用户。请在确认任务已完成、或无法继续执行时调用。",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"output": map[string]any{
+							"type":        "string",
+							"description": "最终产出，即任务完成后的最终结果内容（不是总结，而是最终交付物）",
+						},
+					},
+					"required": []string{"output"},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: service.FunctionDef{
+				Name:        "executeTool",
+				Description: "执行工具的统一入口。除核心工具外，其他所有工具都通过本工具调用。调用前先用 searchMemory(scope: tools) 搜索工具名和参数。",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"mcp_tool_name": map[string]any{
+							"type":        "string",
+							"description": "工具名称（从 searchMemory 结果获取）",
+						},
+						"mcp_inputs": map[string]any{
+							"type":        "object",
+							"description": "工具参数对象",
+						},
+						"description": map[string]any{
+							"type":        "string",
+							"description": "本次调用的目的说明（一句话，展示给用户）",
+						},
+					},
+					"required": []string{"mcp_tool_name", "mcp_inputs"},
+				},
+			},
+		},
+	}
+	return specs
+}
+
+// ======================== 工具调用 ========================
+
+// knownTools 已知的顶层工具名（用于工具名校验）
+var knownTools = []string{
+	"think", "searchMemory", "wait_for", "executeTool", "finish_task",
+}
+
+// isKnownTool 判断工具名是否存在
+func isKnownTool(name string) bool {
+	for _, t := range knownTools {
+		if t == name {
+			return true
+		}
+	}
+	return false
+}
+
+// CallTool 调用工具（含统计记录）
+func CallTool(name string, args map[string]any, sessionID string, messageID *int64) (string, error) {
+	if name == "think" {
+		if s, ok := args["thought"].(string); ok {
+			return s, nil
+		}
+		return "", nil
+	}
+
+	// ── 工具名称校验：传入的工具名不存在时，直接返回"该工具不存在" ──
+	if !isKnownTool(name) {
+		fmt.Printf("[Tools] ✗ 工具不存在: %s\n", name)
+		return fmt.Sprintf("工具不存在: %s\n\n可用工具：%s\n请检查工具名称拼写，或改用 executeTool(mcp_tool_name: \"<工具名>\", mcp_inputs: {...})。",
+			name, strings.Join(knownTools, ", ")), nil
+	}
+
+	effectiveName := name
+	if name == "executeTool" {
+		if n, ok := args["mcp_tool_name"].(string); ok && n != "" {
+			effectiveName = n
+		}
+	}
+
+	start := time.Now()
+	result, err := callToolInner(name, args, sessionID)
+	duration := time.Since(start).Milliseconds()
+
+	success := err == nil
+	errMsg := ""
+	if err != nil {
+		errMsg = err.Error()
+	} else if isFailureResult(result) {
+		success = false
+		errMsg = truncateRunes(result, 200)
+	}
+
+	_, _ = dao.RecordToolCall(dao.RecordToolCallParams{
+		ToolName: effectiveName, Success: success, DurationMs: duration,
+		ErrorMessage: errMsg, SessionID: sessionID, MessageID: messageID,
+	})
+
+	return result, err
+}
+
+func isFailureResult(result string) bool {
+	for _, marker := range []string{"失败", "缺少必填参数", "缺少 path 参数", "工具不存在"} {
+		if strings.Contains(result, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
+func callToolInner(name string, args map[string]any, sessionID string) (string, error) {
+	switch name {
+	case "searchMemory":
+		return handleSearchMemory(args, sessionID)
+	case "wait_for":
+		return "wait_for 已由智能体内部处理", nil
+	case "executeTool":
+		return handleExecuteTool(args)
+	}
+	return fmt.Sprintf("工具不存在: %s\n\n可用工具：%s", name, strings.Join(knownTools, ", ")), nil
+}
+
+// handleExecuteTool 通过 MCP Pool 分发工具调用到 builtin / 远程 MCP Server
+func handleExecuteTool(args map[string]any) (string, error) {
+	toolName, _ := args["mcp_tool_name"].(string)
+	if toolName == "" {
+		return "缺少必填参数: mcp_tool_name（工具名称）", nil
+	}
+	inputs, _ := args["mcp_inputs"].(map[string]any)
+	if inputs == nil {
+		inputs = make(map[string]any)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	result, serverName, err := service.McpGetPool().CallTool(ctx, toolName, inputs)
+	if err != nil {
+		return fmt.Sprintf("工具 %s 调用失败 (%s): %v", toolName, serverName, err), nil
+	}
+	return result, nil
+}
+
+// ======================== 参数辅助 ========================
+
+func str(args map[string]any, key string) string {
+	if v, ok := args[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func intVal(args map[string]any, key string) int {
+	switch v := args[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case json.Number:
+		n, _ := v.Int64()
+		return int(n)
+	}
+	return 0
+}
+
+func boolVal(args map[string]any, key string) bool {
+	switch v := args[key].(type) {
+	case bool:
+		return v
+	case string:
+		return v == "true" || v == "1" || v == "yes"
+	case float64:
+		return v != 0
+	case int:
+		return v != 0
+	}
+	return false
+}
+
+func intPtr(args map[string]any, key string) *int {
+	if _, ok := args[key]; !ok {
+		return nil
+	}
+	v := intVal(args, key)
+	return &v
+}

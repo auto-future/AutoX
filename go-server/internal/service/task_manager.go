@@ -1,0 +1,677 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/AutoX/go-server/internal/dao"
+)
+
+// ======================== 任务管理器 ========================
+//
+// 管理智能体任务的生命周期：创建 → 评估 → 运行/排队 → 完成。
+//
+// 核心能力：
+//  1. LLM 评估：新任务提交时，调用 LLM 判断是否与当前运行中的任务属于同一项目。
+//     同项目 → 排队等待（依赖运行中任务的 ID）；不同项目 → 立即并行运行。
+//  2. 统一 LLM 调用：评估调用与智能体循环的 LLM 调用走同一方法，
+//     按任务 ID 维度统计 token 用量（评估 / 智能体 分别独立统计）。
+//  3. 依赖解析：被依赖任务完成后，自动启动排队中的后续任务。
+
+// TaskState 任务状态
+type TaskState string
+
+const (
+	TaskStatePending    TaskState = "pending"     // 刚创建，待评估
+	TaskStateEvaluating TaskState = "evaluating"  // 正在 LLM 评估
+	TaskStateReady      TaskState = "ready"       // 评估完成，可以运行
+	TaskStateRunning    TaskState = "running"     // 正在运行
+	TaskStateQueued     TaskState = "queued"      // 排队中（等待依赖任务完成）
+	TaskStateCompleted  TaskState = "completed"   // 已完成
+	TaskStateFailed     TaskState = "failed"      // 失败
+	TaskStateStopped    TaskState = "stopped"      // 已停止
+)
+
+// Task 智能体任务
+type Task struct {
+	ID             string    `json:"id"`
+	SessionID      string    `json:"sessionId"`
+	UserInput      string    `json:"userInput"`
+	State          TaskState `json:"state"`
+	DependsOnTask  string    `json:"dependsOnTask,omitempty"`  // 依赖的任务 ID
+	ProjectGroup   string    `json:"projectGroup,omitempty"`   // 项目分组标识
+	EvalNote       string    `json:"evalNote,omitempty"`       // 评估备注：注入给智能体的先验上下文
+	MessageID      int64     `json:"messageId,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	StartedAt      time.Time `json:"startedAt,omitempty"`
+	FinishedAt     time.Time `json:"finishedAt,omitempty"`
+	TotalRounds    int       `json:"totalRounds"`
+
+	// Token 统计（分维度）
+	EvalPromptTokens     int `json:"evalPromptTokens"`
+	EvalCompletionTokens int `json:"evalCompletionTokens"`
+	AgentPromptTokens    int `json:"agentPromptTokens"`
+	AgentCompletionTokens int `json:"agentCompletionTokens"`
+
+	// 内部字段（不序列化）
+	cancel context.CancelFunc `json:"-"`
+	// 任务启动回调（由 ChatStream 注入，依赖解析后自动调用）
+	startFn func() `json:"-"`
+}
+
+// TaskInfo 对外暴露的任务信息（安全子集）
+type TaskInfo struct {
+	ID                    string    `json:"id"`
+	SessionID             string    `json:"sessionId"`
+	UserInput             string    `json:"userInput"`
+	State                 TaskState `json:"state"`
+	DependsOnTask         string    `json:"dependsOnTask,omitempty"`
+	ProjectGroup          string    `json:"projectGroup,omitempty"`
+	EvalNote              string    `json:"evalNote,omitempty"`
+	MessageID             int64     `json:"messageId,omitempty"`
+	CreatedAt             string    `json:"createdAt"`
+	StartedAt             string    `json:"startedAt,omitempty"`
+	FinishedAt            string    `json:"finishedAt,omitempty"`
+	TotalRounds           int       `json:"totalRounds"`
+	EvalPromptTokens      int       `json:"evalPromptTokens"`
+	EvalCompletionTokens  int       `json:"evalCompletionTokens"`
+	AgentPromptTokens     int       `json:"agentPromptTokens"`
+	AgentCompletionTokens int       `json:"agentCompletionTokens"`
+	TotalTokens           int       `json:"totalTokens"`
+}
+
+// TaskSubmitResult 任务提交结果
+type TaskSubmitResult struct {
+	TaskID        string    `json:"taskId"`
+	State         TaskState `json:"state"`
+	DependsOnTask string    `json:"dependsOnTask,omitempty"`
+	Evaluation    string    `json:"evaluation,omitempty"`
+	EvalNote      string    `json:"evalNote,omitempty"` // 评估备注：注入给智能体的先验上下文
+}
+
+// TaskTokenStats 任务 token 统计
+type TaskTokenStats struct {
+	TaskID           string `json:"taskId"`
+	EvalTokens       int    `json:"evalTokens"`
+	EvalPrompt       int    `json:"evalPrompt"`
+	EvalCompletion   int    `json:"evalCompletion"`
+	AgentTokens      int    `json:"agentTokens"`
+	AgentPrompt      int    `json:"agentPrompt"`
+	AgentCompletion  int    `json:"agentCompletion"`
+	TotalTokens      int    `json:"totalTokens"`
+}
+
+// EvalResult LLM 评估结果
+type EvalResult struct {
+	SameProject   bool   `json:"sameProject"`
+	RunningTaskID string `json:"runningTaskId,omitempty"`
+	Reason        string `json:"reason"`
+	EvalNote      string `json:"evalNote,omitempty"` // 评估备注：给智能体的先验上下文摘要
+}
+
+// TaskManager 管理所有智能体任务
+type TaskManager struct {
+	mu    sync.RWMutex
+	tasks map[string]*Task
+}
+
+var taskManager = &TaskManager{
+	tasks: make(map[string]*Task),
+}
+
+// GetTaskManager 返回全局任务管理器
+func GetTaskManager() *TaskManager { return taskManager }
+
+// Submit 提交新任务：创建 → LLM 评估 → 排队或就绪
+func (tm *TaskManager) Submit(sessionID, userInput string) *TaskSubmitResult {
+	taskID := fmt.Sprintf("task_%d", time.Now().UnixMilli())
+
+	task := &Task{
+		ID:        taskID,
+		SessionID: sessionID,
+		UserInput: userInput,
+		State:     TaskStatePending,
+		CreatedAt: time.Now(),
+	}
+
+	tm.mu.Lock()
+	tm.tasks[taskID] = task
+	tm.mu.Unlock()
+
+	fmt.Printf("[TaskManager] 创建任务: %s (session=%s, input=%.50s...)\n", taskID, sessionID, userInput)
+
+	// LLM 评估：是否与当前运行中的任务属于同一项目
+	eval, err := tm.evaluate(task)
+	if err != nil {
+		// 评估失败，默认进入队列排队（不并行），等前面的任务完成后再评估
+		fmt.Printf("[TaskManager] 任务 %s 评估失败: %v，默认排队\n", taskID, err)
+		runningTasks := tm.GetRunningTasks()
+		depTaskID := ""
+		if len(runningTasks) > 0 {
+			depTaskID = runningTasks[0].ID
+		}
+		tm.mu.Lock()
+		task.State = TaskStateQueued
+		task.DependsOnTask = depTaskID
+		tm.mu.Unlock()
+		return &TaskSubmitResult{
+			TaskID:        taskID,
+			State:         TaskStateQueued,
+			DependsOnTask: depTaskID,
+			Evaluation:    fmt.Sprintf("评估失败，默认排队: %s", err),
+		}
+	}
+
+	if eval.SameProject && eval.RunningTaskID != "" {
+		// 同项目 → 排队，依赖运行中的任务
+		tm.mu.Lock()
+		task.State = TaskStateQueued
+		task.DependsOnTask = eval.RunningTaskID
+		task.EvalNote = eval.EvalNote
+		tm.mu.Unlock()
+
+		fmt.Printf("[TaskManager] 任务 %s 排队等待 %s（%s）\n", taskID, eval.RunningTaskID, eval.Reason)
+
+		return &TaskSubmitResult{
+			TaskID:        taskID,
+			State:         TaskStateQueued,
+			DependsOnTask: eval.RunningTaskID,
+			Evaluation:    eval.Reason,
+			EvalNote:      eval.EvalNote,
+		}
+	}
+
+	// 不同项目 → 可以运行
+	tm.mu.Lock()
+	task.State = TaskStateReady
+	task.EvalNote = eval.EvalNote
+	tm.mu.Unlock()
+
+	fmt.Printf("[TaskManager] 任务 %s 就绪（%s）\n", taskID, eval.Reason)
+
+	return &TaskSubmitResult{
+		TaskID:     taskID,
+		State:      TaskStateReady,
+		Evaluation: eval.Reason,
+		EvalNote:   eval.EvalNote,
+	}
+}
+
+// evaluate 调用 LLM 评估新任务是否与当前运行的任务属于同一项目。
+//
+// 检索每个运行中任务的对话历史和执行日志（操作的文件/工具），
+// 构建丰富上下文后让 LLM 同时完成两件事：
+//  1. 判定是否同项目（sameProject）
+//  2. 生成评估备注（evalNote）：摘要当前环境状态，作为新任务智能体的先验上下文
+func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
+	runningTasks := tm.GetRunningTasks()
+	if len(runningTasks) == 0 {
+		return &EvalResult{
+			SameProject: false,
+			Reason:      "没有正在运行的任务，可以直接执行",
+		}, nil
+	}
+
+	// ── 构建运行中任务的丰富上下文 ──
+	var taskList strings.Builder
+	for i, rt := range runningTasks {
+		fmt.Fprintf(&taskList, "### 运行中的任务 %d\n", i+1)
+		fmt.Fprintf(&taskList, "- 任务ID: %s\n", rt.ID)
+		fmt.Fprintf(&taskList, "- 用户输入: %s\n", truncateRunes(rt.UserInput, 200))
+
+		// 检索该任务的对话历史（最近 3 轮）
+		entries := dao.GetRecentHistory(rt.SessionID, 3)
+		if len(entries) > 0 {
+			taskList.WriteString("- 对话上下文:\n")
+			for _, e := range entries {
+				fmt.Fprintf(&taskList, "  · 用户: %s\n", truncateRunes(e.UserContent, 100))
+				fmt.Fprintf(&taskList, "    结果: %s\n", truncateRunes(e.Result, 150))
+			}
+		}
+
+		// 检索该任务的执行日志，提取操作的文件和工具
+		if rt.MessageID > 0 {
+			logs, err := dao.GetExecutionLogsByMessage(rt.SessionID, rt.MessageID)
+			if err == nil && len(logs) > 0 {
+				files := extractFilesFromLogs(logs)
+				tools := extractToolsFromLogs(logs)
+				if len(files) > 0 {
+					fmt.Fprintf(&taskList, "- 操作的文件: %s\n", strings.Join(files, ", "))
+				}
+				if len(tools) > 0 {
+					fmt.Fprintf(&taskList, "- 使用的工具: %s\n", strings.Join(tools, ", "))
+				}
+			}
+		}
+		taskList.WriteString("\n")
+	}
+
+	// ── 构建新任务的上下文 ──
+	var newTaskContext strings.Builder
+	fmt.Fprintf(&newTaskContext, "用户请求: %s\n", truncateRunes(task.UserInput, 200))
+	newEntries := dao.GetRecentHistory(task.SessionID, 3)
+	if len(newEntries) > 0 {
+		newTaskContext.WriteString("对话上下文:\n")
+		for _, e := range newEntries {
+			fmt.Fprintf(&newTaskContext, "  · 用户: %s\n", truncateRunes(e.UserContent, 100))
+		}
+	}
+
+	prompt := fmt.Sprintf(`你是一个任务分类助手。请判断以下新的用户请求是否与当前正在运行的任务属于同一个项目或密切相关的需求。
+同时，请为新任务生成一段简短的「评估备注」，摘要当前运行中任务的环境状态（涉及的文件、模块、进展），以便新任务的智能体启动时能快速了解上下文。
+
+## 当前正在运行的任务：
+%s
+
+## 新的用户请求：
+%s
+
+请判断新的请求是否与某个正在运行的任务属于同一个项目（涉及相同的代码库、功能模块、或密切相关的开发需求）。
+仅返回 JSON 对象，格式如下（不要包含其他内容）：
+{"sameProject": true/false, "runningTaskId": "匹配的任务ID或空字符串", "reason": "简要说明原因（20字以内）", "evalNote": "给新任务智能体的上下文备注，包含相关文件/模块/进展等关键信息（50字以内，无关联时留空）"}`,
+		taskList.String(), newTaskContext.String())
+
+	// 通过统一 LLM 调用方法进行评估（token 记到该任务的 eval 维度）
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	resp, err := tm.CallLLMForTask(ctx, task, "evaluation", prompt)
+	if err != nil {
+		return nil, fmt.Errorf("LLM 评估调用失败: %w", err)
+	}
+
+	// 解析 JSON 响应
+	resp = strings.TrimSpace(resp)
+	resp = strings.TrimPrefix(resp, "```json")
+	resp = strings.TrimPrefix(resp, "```")
+	resp = strings.TrimSuffix(resp, "```")
+	resp = strings.TrimSpace(resp)
+
+	var result EvalResult
+	if err := json.Unmarshal([]byte(resp), &result); err != nil {
+		return nil, fmt.Errorf("评估结果解析失败: %w", err)
+	}
+
+	fmt.Printf("[TaskManager] 评估完成: sameProject=%v, note=%s\n", result.SameProject, result.EvalNote)
+	return &result, nil
+}
+
+// CallLLMForTask 统一 LLM 调用方法（所有 LLM 调用都走此方法）
+//
+// category 标识调用类别：
+//   - "evaluation" → token 计入 EvalPromptTokens / EvalCompletionTokens
+//   - "agent"      → token 计入 AgentPromptTokens / AgentCompletionTokens
+//
+// 此方法封装：构建消息 → 调用 LLM → 追踪 token → 返回内容。
+func (tm *TaskManager) CallLLMForTask(ctx context.Context, task *Task, category string, prompt string) (string, error) {
+	cfg := GetAIConfig()
+	if cfg.APIKey == "" {
+		return "", fmt.Errorf("未配置 API Key")
+	}
+	client := NewLLMClient(cfg)
+
+	messages := []ChatMessage{
+		{Role: "user", Content: prompt},
+	}
+
+	var resp *ChatResponse
+	err := WithRetry(fmt.Sprintf("Task-%s-%s", task.ID, category), func() error {
+		var e error
+		resp, e = client.Chat(ctx, messages)
+		return e
+	})
+	if err != nil {
+		return "", err
+	}
+
+	// Token 追踪
+	if resp.Usage != nil {
+		tm.addTokenUsage(task.ID, category, resp.Usage)
+	}
+
+	return resp.Content, nil
+}
+
+// CallLLMWithMessages 统一 LLM 调用（多消息版本，供 agentLoop 使用）
+func (tm *TaskManager) CallLLMWithMessages(ctx context.Context, task *Task, category string, messages []ChatMessage) (*ChatResponse, error) {
+	cfg := GetAIConfig()
+	if cfg.APIKey == "" {
+		return nil, fmt.Errorf("未配置 API Key")
+	}
+	client := NewLLMClient(cfg)
+
+	var resp *ChatResponse
+	err := WithRetry(fmt.Sprintf("Task-%s-%s", task.ID, category), func() error {
+		var e error
+		resp, e = client.Chat(ctx, messages)
+		return e
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Token 追踪
+	if resp.Usage != nil {
+		tm.addTokenUsage(task.ID, category, resp.Usage)
+	}
+
+	return resp, nil
+}
+
+// addTokenUsage 累加 token 用量
+func (tm *TaskManager) addTokenUsage(taskID string, category string, usage *Usage) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+
+	task, ok := tm.tasks[taskID]
+	if !ok {
+		return
+	}
+
+	switch category {
+	case "evaluation":
+		task.EvalPromptTokens += usage.PromptTokens
+		task.EvalCompletionTokens += usage.CompletionTokens
+	case "agent":
+		task.AgentPromptTokens += usage.PromptTokens
+		task.AgentCompletionTokens += usage.CompletionTokens
+	}
+}
+
+// StartTask 将任务标记为运行中
+func (tm *TaskManager) StartTask(taskID string, messageID int64, cancel context.CancelFunc) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+
+	task, ok := tm.tasks[taskID]
+	if !ok {
+		return
+	}
+	task.State = TaskStateRunning
+	task.MessageID = messageID
+	task.StartedAt = time.Now()
+	task.cancel = cancel
+
+	fmt.Printf("[TaskManager] 任务 %s 开始运行 (msgID=%d)\n", taskID, messageID)
+}
+
+// SetStartFn 设置任务的启动回调（依赖解析后自动调用）
+func (tm *TaskManager) SetStartFn(taskID string, fn func()) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+
+	task, ok := tm.tasks[taskID]
+	if !ok {
+		return
+	}
+	task.startFn = fn
+}
+
+// CompleteTask 标记任务完成，并检查依赖链启动排队任务
+func (tm *TaskManager) CompleteTask(taskID string, totalRounds int) {
+	tm.mu.Lock()
+	task, ok := tm.tasks[taskID]
+	if !ok {
+		tm.mu.Unlock()
+		return
+	}
+	task.State = TaskStateCompleted
+	task.FinishedAt = time.Now()
+	task.TotalRounds = totalRounds
+	tm.mu.Unlock()
+
+	fmt.Printf("[TaskManager] 任务 %s 完成 (%d 轮, eval=%d+%d, agent=%d+%d tokens)\n",
+		taskID, totalRounds,
+		task.EvalPromptTokens, task.EvalCompletionTokens,
+		task.AgentPromptTokens, task.AgentCompletionTokens)
+
+	// 检查并启动依赖此任务的排队任务
+	tm.startDependentTasks(taskID)
+}
+
+// FailTask 标记任务失败
+func (tm *TaskManager) FailTask(taskID string, reason string) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+
+	task, ok := tm.tasks[taskID]
+	if !ok {
+		return
+	}
+	task.State = TaskStateFailed
+	task.FinishedAt = time.Now()
+
+	fmt.Printf("[TaskManager] 任务 %s 失败: %s\n", taskID, reason)
+}
+
+// StopTask 停止运行中的任务
+func (tm *TaskManager) StopTask(taskID string) bool {
+	tm.mu.Lock()
+	task, ok := tm.tasks[taskID]
+	if !ok || task.State != TaskStateRunning || task.cancel == nil {
+		tm.mu.Unlock()
+		return false
+	}
+	cancel := task.cancel
+	task.State = TaskStateStopped
+	task.FinishedAt = time.Now()
+	tm.mu.Unlock()
+
+	cancel()
+	fmt.Printf("[TaskManager] 任务 %s 已停止\n", taskID)
+
+	// 停止后也检查依赖链（排队任务可能需要转而依赖已完成的其他任务）
+	tm.startDependentTasks(taskID)
+	return true
+}
+
+// startDependentTasks 查找并启动依赖指定任务的排队任务
+func (tm *TaskManager) startDependentTasks(completedTaskID string) {
+	tm.mu.RLock()
+	var toStart []*Task
+	for _, task := range tm.tasks {
+		if task.State == TaskStateQueued && task.DependsOnTask == completedTaskID {
+			toStart = append(toStart, task)
+		}
+	}
+	tm.mu.RUnlock()
+
+	for _, task := range toStart {
+		tm.mu.Lock()
+		task.State = TaskStateReady
+		task.DependsOnTask = "" // 依赖已解除
+		startFn := task.startFn
+		tm.mu.Unlock()
+
+		fmt.Printf("[TaskManager] 依赖解除，任务 %s 就绪\n", task.ID)
+
+		// 调用启动回调
+		if startFn != nil {
+			go startFn()
+		}
+	}
+}
+
+// GetTask 获取单个任务
+func (tm *TaskManager) GetTask(taskID string) *Task {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+	return tm.tasks[taskID]
+}
+
+// GetRunningTasks 获取所有运行中的任务
+func (tm *TaskManager) GetRunningTasks() []*Task {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+
+	var result []*Task
+	for _, t := range tm.tasks {
+		if t.State == TaskStateRunning {
+			result = append(result, t)
+		}
+	}
+	return result
+}
+
+// GetAllTasks 获取所有任务（最近 N 个）
+func (tm *TaskManager) GetAllTasks(limit int) []TaskInfo {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+
+	tasks := make([]*Task, 0, len(tm.tasks))
+	for _, t := range tm.tasks {
+		tasks = append(tasks, t)
+	}
+
+	// 按创建时间倒序
+	for i := 0; i < len(tasks)-1; i++ {
+		for j := i + 1; j < len(tasks); j++ {
+			if tasks[j].CreatedAt.After(tasks[i].CreatedAt) {
+				tasks[i], tasks[j] = tasks[j], tasks[i]
+			}
+		}
+	}
+
+	if limit > 0 && len(tasks) > limit {
+		tasks = tasks[:limit]
+	}
+
+	result := make([]TaskInfo, len(tasks))
+	for i, t := range tasks {
+		result[i] = tm.toTaskInfo(t)
+	}
+	return result
+}
+
+// GetTokenStats 获取任务的 token 统计
+func (tm *TaskManager) GetTokenStats(taskID string) *TaskTokenStats {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+
+	task, ok := tm.tasks[taskID]
+	if !ok {
+		return nil
+	}
+
+	return &TaskTokenStats{
+		TaskID:          taskID,
+		EvalTokens:      task.EvalPromptTokens + task.EvalCompletionTokens,
+		EvalPrompt:      task.EvalPromptTokens,
+		EvalCompletion:  task.EvalCompletionTokens,
+		AgentTokens:     task.AgentPromptTokens + task.AgentCompletionTokens,
+		AgentPrompt:     task.AgentPromptTokens,
+		AgentCompletion: task.AgentCompletionTokens,
+		TotalTokens:     task.EvalPromptTokens + task.EvalCompletionTokens + task.AgentPromptTokens + task.AgentCompletionTokens,
+	}
+}
+
+// CleanupOldTasks 清理已完成且超过指定时间的任务
+func (tm *TaskManager) CleanupOldTasks(maxAge time.Duration) int {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+
+	now := time.Now()
+	count := 0
+	for id, t := range tm.tasks {
+		if t.State == TaskStateCompleted || t.State == TaskStateFailed || t.State == TaskStateStopped {
+			if !t.FinishedAt.IsZero() && now.Sub(t.FinishedAt) > maxAge {
+				delete(tm.tasks, id)
+				count++
+			}
+		}
+	}
+	if count > 0 {
+		fmt.Printf("[TaskManager] 清理 %d 个过期任务\n", count)
+	}
+	return count
+}
+
+// toTaskInfo 转换为对外暴露的任务信息
+func (tm *TaskManager) toTaskInfo(t *Task) TaskInfo {
+	info := TaskInfo{
+		ID:                    t.ID,
+		SessionID:             t.SessionID,
+		UserInput:             t.UserInput,
+		State:                 t.State,
+		DependsOnTask:         t.DependsOnTask,
+		ProjectGroup:          t.ProjectGroup,
+		EvalNote:              t.EvalNote,
+		MessageID:             t.MessageID,
+		TotalRounds:           t.TotalRounds,
+		EvalPromptTokens:      t.EvalPromptTokens,
+		EvalCompletionTokens:  t.EvalCompletionTokens,
+		AgentPromptTokens:     t.AgentPromptTokens,
+		AgentCompletionTokens: t.AgentCompletionTokens,
+		TotalTokens:           t.EvalPromptTokens + t.EvalCompletionTokens + t.AgentPromptTokens + t.AgentCompletionTokens,
+		CreatedAt:             t.CreatedAt.Format(time.RFC3339),
+	}
+	if !t.StartedAt.IsZero() {
+		info.StartedAt = t.StartedAt.Format(time.RFC3339)
+	}
+	if !t.FinishedAt.IsZero() {
+		info.FinishedAt = t.FinishedAt.Format(time.RFC3339)
+	}
+	return info
+}
+
+// ======================== 评估辅助函数 ========================
+
+// extractFilesFromLogs 从执行日志中提取操作的文件路径。
+// 查找 action 事件（工具调用）的 ToolArgs 中常见的文件路径参数。
+func extractFilesFromLogs(logs []dao.ExecutionLog) []string {
+	seen := map[string]bool{}
+	var files []string
+
+	for _, l := range logs {
+		if l.EventType != "action" {
+			continue
+		}
+		args, ok := l.ToolArgs.(string)
+		if !ok || args == "" {
+			continue
+		}
+		// 尝试解析 JSON 参数，提取常见路径字段
+		var argsMap map[string]any
+		if err := json.Unmarshal([]byte(args), &argsMap); err != nil {
+			continue
+		}
+		// 常见的文件路径参数名
+		pathKeys := []string{"path", "file", "filePath", "file_path", "filepath", "source", "target", "output"}
+		for _, key := range pathKeys {
+			if v, ok := argsMap[key]; ok {
+				if s, ok := v.(string); ok && s != "" && !seen[s] {
+					seen[s] = true
+					files = append(files, s)
+				}
+			}
+		}
+		// 限制返回数量，避免提示词过长
+		if len(files) >= 10 {
+			break
+		}
+	}
+	return files
+}
+
+// extractToolsFromLogs 从执行日志中提取使用的工具名称（去重）。
+func extractToolsFromLogs(logs []dao.ExecutionLog) []string {
+	seen := map[string]bool{}
+	var tools []string
+
+	for _, l := range logs {
+		if l.EventType != "action" {
+			continue
+		}
+		name, ok := l.ToolName.(string)
+		if !ok || name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		tools = append(tools, name)
+	}
+	return tools
+}
