@@ -30,8 +30,33 @@ AutoX 是一款面向开发者的 **AI 自主代码管理平台**，将智能体
 
 ### ✨ 核心特性
 
+#### 🚀 多任务并行调度 — 告别排队，同时推进多个项目
+
+| 能力 | 说明 |
+|------|------|
+| 🔄 **多项目并行执行** | 不同项目的任务同时运行，互不干扰，大幅提升开发效率 |
+| 🧠 **LLM 智能评估** | 新任务提交时，AI 自动分析是否与运行中的任务属于同一项目 |
+| 🚦 **冲突避免排队** | 同项目任务自动排队，避免多智能体同时修改相同文件导致冲突 |
+| 🔗 **依赖自动解析** | 被依赖任务完成后，排队中的后续任务自动启动，无需人工干预 |
+| 📝 **上下文传递** | 评估阶段生成的摘要自动注入新任务，智能体启动即可了解当前项目状态 |
+
+```
+用户连续发送 3 条指令：
+  ① "帮我重构项目 A 的登录模块"
+  ② "给项目 B 加一个支付功能"
+  ③ "把项目 A 的登录接口加上单元测试"
+
+AutoX 调度结果：
+  ├─ 任务 ① → 立即运行（项目 A）
+  ├─ 任务 ② → 立即并行运行（项目 B，与 ① 无冲突）
+  └─ 任务 ③ → 排队等待 ① 完成（同属项目 A，避免文件冲突）
+       └─ ① 完成 → ③ 自动启动，并继承 ① 的上下文
+```
+
+#### 🛠️ 全栈开发能力
+
 | 模块 | 能力描述 |
-|------|---------|
+|------|--------|
 | 🤖 **AI 智能体对话** | ReAct 决策循环，Function Calling 工具调用，SSE 流式输出，支持上下文自动归档 |
 | 📁 **工作区管理** | 本地项目目录浏览、文件读写、代码编辑（Monaco Editor）、语义搜索 |
 | 🔍 **代码语义检索** | 基于 BGE 向量模型，支持代码块、对话历史、变更记录的多维度语义检索 |
@@ -206,6 +231,31 @@ AutoX is an **AI-powered autonomous code management platform** designed for deve
 </p>
 
 ### ✨ Key Features
+
+#### 🚀 Multi-Task Parallel Scheduling — No More Waiting, Run Multiple Projects Simultaneously
+
+| Capability | Description |
+|-----------|-------------|
+| 🔄 **Multi-Project Parallelism** | Tasks for different projects run simultaneously without interference |
+| 🧠 **LLM-Powered Evaluation** | AI automatically analyzes whether a new task conflicts with running tasks |
+| 🚦 **Conflict-Avoidance Queuing** | Same-project tasks are automatically queued to prevent file conflicts |
+| 🔗 **Auto Dependency Resolution** | Queued tasks start automatically when their dependencies complete |
+| 📝 **Context Passing** | Evaluation summaries are injected into new tasks for immediate context awareness |
+
+```
+User sends 3 commands in sequence:
+  ① "Refactor the login module in Project A"
+  ② "Add payment functionality to Project B"
+  ③ "Write unit tests for Project A's login API"
+
+AutoX scheduling result:
+  ├─ Task ① → Runs immediately (Project A)
+  ├─ Task ② → Runs in parallel (Project B, no conflict with ①)
+  └─ Task ③ → Queued behind ① (same Project A, avoids file conflicts)
+       └─ ① completes → ③ auto-starts with inherited context
+```
+
+#### 🛠️ Full-Stack Development Capabilities
 
 | Module | Description |
 |--------|-------------|
