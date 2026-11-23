@@ -1,0 +1,48 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.exe
+*.tsbuildinfo
+frontend/dist/
+go-server/dist/
+go-server/desktop/frontend/dist/
+go-server/desktop/build/
+
+# Local config
+acm-config.json
+go-server/acm-config.json
+
+# Data & databases
+.data/
+
+# Models (too large for GitHub)
+models/
+bge-models/
+
+# Logs
+*.log
+*.txt
+_build_*.log
+_devserver.log
+_dev_server*.log
+_cdp_*.mjs
+
+# Desktop
+go-server/desktop/embedding_server.py
+go-server/desktop/models/
+
+# Launcher
+launcher/node_modules/
+launcher/*.exe
+launcher/*.blob
+launcher/config.json
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+Thumbs.db
+.DS_Store
