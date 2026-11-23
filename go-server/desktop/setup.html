@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>AutoX — 初始配置</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      height: 100%;
+      background: #f5f6f8;
+      color: #1f2937;
+      font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      overflow-y: auto;
+      user-select: none;
+    }
+    /* ── 桌面版标题栏占位 ── */
+    .titlebar-spacer { display: none; height: 40px; }
+    html.acm-desktop .titlebar-spacer { display: block; }
+
+    .page { max-width: 560px; margin: 60px auto 40px; padding: 0 24px; }
+    html.acm-desktop .page { margin-top: 20px; }
+
+    .header { text-align: center; margin-bottom: 40px; }
+    .logo {
+      width: 72px; height: 72px; border-radius: 20px;
+      background: linear-gradient(135deg, #4f7cff, #8b5cf6);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 34px; font-weight: 700; color: #fff;
+      box-shadow: 0 12px 32px rgba(79,124,255,.35);
+      margin: 0 auto 18px;
+    }
+    .header h1 { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
+    .header p { font-size: 14px; color: #6b7280; }
+
+    .card {
+      background: #fff; border: 1px solid #e3e8e5; border-radius: 12px;
+      padding: 24px; margin-bottom: 20px;
+      box-shadow: 0 1px 3px rgba(16,24,40,.04);
+    }
+    .card-title {
+      font-size: 15px; font-weight: 600; margin-bottom: 4px; color: #1f2937;
+      display: flex; align-items: center; gap: 8px;
+    }
+    .card-title .dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: #4f46e5; flex-shrink: 0;
+    }
+    .card-desc { font-size: 13px; color: #6b7280; margin-bottom: 16px; line-height: 1.6; }
+
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 13px; font-weight: 500; color: #374151; margin-bottom: 6px; }
+    .field input {
+      width: 100%; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 8px;
+      font-size: 13px; font-family: 'SFMono-Regular', Consolas, monospace;
+      background: #fafbfa; outline: none; transition: border-color .15s;
+    }
+    .field input:focus { border-color: #4f46e5; background: #fff; }
+    .field .hint { font-size: 12px; color: #9ca3af; margin-top: 5px; }
+
+    /* 模型状态 */
+    .model-status {
+      display: flex; align-items: center; gap: 10px;
+      padding: 10px 14px; border-radius: 8px; background: #fafbfa;
+      border: 1px solid #eef1ef; margin-bottom: 14px; font-size: 13px;
+    }
+    .model-status .label { flex: 0 0 auto; color: #6b7280; }
+    .model-status .value { flex: 1; color: #1f2937; font-family: 'SFMono-Regular', Consolas, monospace; font-size: 12px; }
+    .badge {
+      display: inline-block; padding: 2px 10px; border-radius: 10px;
+      font-size: 12px; font-weight: 500;
+    }
+    .badge-ok { background: #ecfdf5; color: #059669; }
+    .badge-warn { background: #fffbeb; color: #d97706; }
+
+    /* 进度条 */
+    .progress-wrap { margin: 14px 0; }
+    .progress-file { font-size: 12px; color: #6b7280; margin-bottom: 6px; word-break: break-all; }
+    .progress-bar {
+      height: 8px; border-radius: 4px; background: #e5e7eb; overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%; border-radius: 4px;
+      background: linear-gradient(90deg, #4f7cff, #8b5cf6);
+      transition: width .3s ease;
+    }
+    .progress-fill.error { background: #ef4444; }
+    .progress-info {
+      display: flex; justify-content: space-between;
+      font-size: 11px; color: #9ca3af; margin-top: 4px;
+    }
+    .progress-error { color: #ef4444; font-size: 12px; margin-top: 6px; }
+
+    /* 按钮 */
+    .btn-row { display: flex; gap: 12px; margin-top: 12px; }
+    .btn {
+      padding: 10px 24px; border-radius: 8px; border: 1px solid #d1d5db;
+      font-size: 14px; font-weight: 500; cursor: pointer;
+      transition: all .15s; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .btn-primary {
+      background: #4f46e5; color: #fff; border-color: #4f46e5;
+      box-shadow: 0 1px 2px rgba(79,70,229,.2);
+    }
+    .btn-primary:hover:not(:disabled) { background: #4338ca; border-color: #4338ca; }
+    .btn-default { background: #fff; color: #374151; }
+    .btn-default:hover:not(:disabled) { background: #f3f4f6; }
+    .btn-sm { padding: 6px 16px; font-size: 13px; }
+
+    .footer { text-align: center; margin-top: 32px; font-size: 12px; color: #9ca3af; }
+    .footer a { color: #4f46e5; text-decoration: none; }
+
+    /* 步骤指示器 */
+    .steps { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 32px; }
+    .step {
+      display: flex; align-items: center; gap: 6px;
+      font-size: 13px; color: #9ca3af;
+    }
+    .step.active { color: #4f46e5; font-weight: 500; }
+    .step.done { color: #059669; }
+    .step-num {
+      width: 24px; height: 24px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 12px; font-weight: 600;
+      border: 2px solid #d1d5db; color: #9ca3af;
+    }
+    .step.active .step-num { border-color: #4f46e5; color: #4f46e5; background: #eef2ff; }
+    .step.done .step-num { border-color: #059669; color: #fff; background: #059669; }
+    .step-line { width: 40px; height: 2px; background: #e5e7eb; border-radius: 1px; }
+    .step-line.done { background: #059669; }
+
+    .hidden { display: none !important; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinner {
+      width: 16px; height: 16px; border: 2px solid #e5e7eb;
+      border-top-color: #4f46e5; border-radius: 50%;
+      animation: spin .6s linear infinite; display: inline-block;
+    }
+  </style>
+</head>
+<body>
+  <div class="titlebar-spacer"></div>
+
+  <div class="page">
+    <div class="header">
+      <div class="logo">A</div>
+      <h1>欢迎使用 AutoX</h1>
+      <p>完成以下配置后即可开始使用 · <span id="version">V2.0.0</span></p>
+    </div>
+
+    <div class="steps">
+      <div class="step active" id="step1">
+        <span class="step-num">1</span>
+        <span>数据目录</span>
+      </div>
+      <div class="step-line" id="line1"></div>
+      <div class="step" id="step2">
+        <span class="step-num">2</span>
+        <span>Embedding 模型</span>
+      </div>
+      <div class="step-line" id="line2"></div>
+      <div class="step" id="step3">
+        <span class="step-num">3</span>
+        <span>完成</span>
+      </div>
+    </div>
+
+    <!-- 1. 数据目录 -->
+    <div class="card" id="card-datadir">
+      <div class="card-title"><span class="dot"></span>数据目录</div>
+      <div class="card-desc">数据库、向量索引、对话历史等用户数据的存放位置。修改后需重启生效。</div>
+      <div class="field">
+        <label>数据存储路径</label>
+        <input type="text" id="dataDirInput" placeholder="留空使用默认位置" />
+        <div class="hint" id="dataDirHint">当前：<span id="currentDataDir"></span></div>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" onclick="saveDataDir()">保存并继续</button>
+        <button class="btn btn-default" onclick="skipDataDir()">使用默认路径</button>
+      </div>
+    </div>
+
+    <!-- 2. Embedding 模型 -->
+    <div class="card hidden" id="card-model">
+      <div class="card-title"><span class="dot"></span>Embedding 模型</div>
+      <div class="card-desc">
+        内置模型 <strong>multilingual-e5-small</strong>（384 维，支持中英文），
+        用于工具语义搜索与知识库检索，约 470 MB。
+      </div>
+
+      <div class="model-status">
+        <span class="label">状态</span>
+        <span class="value" id="modelStatus">检测中…</span>
+      </div>
+      <div class="model-status">
+        <span class="label">模型目录</span>
+        <span class="value" id="modelsDir"></span>
+      </div>
+
+      <div id="downloadArea" class="hidden">
+        <div class="btn-row">
+          <button class="btn btn-primary" id="downloadBtn" onclick="startDownload()">
+            下载模型
+          </button>
+          <button class="btn btn-default btn-sm" onclick="skipModel()">跳过（稍后在设置页下载）</button>
+        </div>
+      </div>
+
+      <div id="progressArea" class="hidden">
+        <div class="progress-wrap">
+          <div class="progress-file" id="progressFile"></div>
+          <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+          <div class="progress-info">
+            <span id="progressBytes">0 B / 0 B</span>
+            <span id="progressPercent">0%</span>
+          </div>
+        </div>
+        <div class="progress-error hidden" id="progressError"></div>
+      </div>
+
+      <div id="modelDoneArea" class="hidden">
+        <div class="btn-row">
+          <button class="btn btn-primary" onclick="completeSetup()">进入主界面</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. 完成 -->
+    <div class="card hidden" id="card-complete">
+      <div class="card-title"><span class="dot" style="background:#059669"></span>配置完成</div>
+      <div class="card-desc">所有配置已就绪，点击按钮进入 AutoX 主界面。</div>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="enterBtn" onclick="completeSetup()">
+          <span class="spinner hidden" id="enterSpinner"></span>
+          进入主界面
+        </button>
+      </div>
+    </div>
+
+    <div class="footer">
+      AutoX 自主代码管理平台
+    </div>
+  </div>
+
+<script>
+const ORIGIN = '{{SERVER_ADDR}}' || window.location.origin
+let hasModel = {{HAS_MODEL}}
+let currentDataDir = '{{DATA_DIR}}'
+let modelsDir = '{{MODELS_DIR}}'
+let downloadTimer = null
+
+// ── 初始化 ──
+document.addEventListener('DOMContentLoaded', () => {
+  if (window.chrome?.webview || new URLSearchParams(location.search).has('desktop')) {
+    document.documentElement.classList.add('acm-desktop')
+  }
+  document.getElementById('version').textContent = '{{APP_VERSION}}'
+  document.getElementById('currentDataDir').textContent = currentDataDir || '（默认）'
+  document.getElementById('dataDirInput').value = currentDataDir
+  document.getElementById('modelsDir').textContent = modelsDir
+
+  if (hasModel) {
+    showModelDone()
+  } else {
+    showStep(1)
+  }
+})
+
+// ── 步骤切换 ──
+function showStep(n) {
+  const steps = ['step1','step2','step3']
+  const lines = ['line1','line2']
+  steps.forEach((id, i) => {
+    const el = document.getElementById(id)
+    el.classList.remove('active','done')
+    if (i + 1 < n) el.classList.add('done')
+    else if (i + 1 === n) el.classList.add('active')
+  })
+  lines.forEach((id, i) => {
+    const el = document.getElementById(id)
+    el.classList.toggle('done', i + 1 < n)
+  })
+
+  document.getElementById('card-datadir').classList.toggle('hidden', n !== 1)
+  document.getElementById('card-model').classList.toggle('hidden', n !== 2)
+  document.getElementById('card-complete').classList.toggle('hidden', n !== 3)
+
+  if (n === 2) refreshModelStatus()
+}
+
+// ── 数据目录 ──
+async function saveDataDir() {
+  const val = document.getElementById('dataDirInput').value.trim()
+  if (!val || val === currentDataDir) {
+    showStep(2)
+    return
+  }
+  try {
+    const res = await fetch(ORIGIN + '/api/config/system', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ dataDir: val })
+    })
+    const data = await res.json()
+    if (data.needRestart) {
+      alert('数据目录已修改，重启后生效。\n请关闭应用后重新打开。')
+      return
+    }
+    currentDataDir = data.config?.dataDir || val
+    document.getElementById('currentDataDir').textContent = currentDataDir
+    showStep(2)
+  } catch (e) {
+    alert('保存失败: ' + (e.message || e))
+  }
+}
+
+function skipDataDir() {
+  showStep(2)
+}
+
+// ── 模型状态 ──
+function refreshModelStatus() {
+  const el = document.getElementById('modelStatus')
+  if (hasModel) {
+    el.innerHTML = '<span class="badge badge-ok">已下载</span>'
+    document.getElementById('downloadArea').classList.add('hidden')
+    document.getElementById('modelDoneArea').classList.remove('hidden')
+  } else {
+    el.innerHTML = '<span class="badge badge-warn">未下载</span>'
+    document.getElementById('downloadArea').classList.remove('hidden')
+    document.getElementById('modelDoneArea').classList.add('hidden')
+    document.getElementById('progressArea').classList.add('hidden')
+  }
+}
+
+function showModelDone() {
+  hasModel = true
+  document.getElementById('modelStatus').innerHTML = '<span class="badge badge-ok">已下载</span>'
+  document.getElementById('downloadArea').classList.add('hidden')
+  document.getElementById('progressArea').classList.add('hidden')
+  // 直接进入完成步骤
+  showStep(3)
+}
+
+// ── 下载模型 ──
+async function startDownload() {
+  const btn = document.getElementById('downloadBtn')
+  btn.disabled = true
+  btn.textContent = '下载中…'
+  document.getElementById('progressArea').classList.remove('hidden')
+  document.getElementById('progressError').classList.add('hidden')
+
+  try {
+    const res = await fetch(ORIGIN + '/api/config/embedding/download-model', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({})
+    })
+    const data = await res.json()
+    if (data.ok || data.running) {
+      startPolling()
+    } else {
+      showDownloadError(data.error || '触发下载失败')
+      btn.disabled = false
+      btn.textContent = '下载模型'
+    }
+  } catch (e) {
+    showDownloadError('触发下载失败: ' + (e.message || e))
+    btn.disabled = false
+    btn.textContent = '下载模型'
+  }
+}
+
+function startPolling() {
+  if (downloadTimer) return
+  downloadTimer = setInterval(async () => {
+    try {
+      const res = await fetch(ORIGIN + '/api/config/embedding/download-status')
+      const s = await res.json()
+      updateProgress(s)
+      if (s.done) {
+        clearInterval(downloadTimer)
+        downloadTimer = null
+        showModelDone()
+      } else if (s.error) {
+        clearInterval(downloadTimer)
+        downloadTimer = null
+        showDownloadError(s.error)
+        const btn = document.getElementById('downloadBtn')
+        btn.disabled = false
+        btn.textContent = '重试下载'
+      }
+    } catch { /* ignore poll errors */ }
+  }, 1500)
+}
+
+function updateProgress(s) {
+  const file = document.getElementById('progressFile')
+  const fill = document.getElementById('progressFill')
+  const bytes = document.getElementById('progressBytes')
+  const pct = document.getElementById('progressPercent')
+
+  file.textContent = s.file || ''
+  if (s.total > 0) {
+    const p = Math.round((s.current / s.total) * 100)
+    fill.style.width = p + '%'
+    fill.classList.remove('error')
+    pct.textContent = p + '%'
+    bytes.textContent = formatBytes(s.current) + ' / ' + formatBytes(s.total)
+  } else {
+    fill.style.width = '30%'
+    pct.textContent = ''
+    bytes.textContent = formatBytes(s.current)
+  }
+}
+
+function showDownloadError(msg) {
+  document.getElementById('progressError').textContent = msg
+  document.getElementById('progressError').classList.remove('hidden')
+  document.getElementById('progressFill').classList.add('error')
+  document.getElementById('progressFill').style.width = '100%'
+}
+
+function skipModel() {
+  showStep(3)
+}
+
+// ── 完成配置 ──
+async function completeSetup() {
+  const btn = document.getElementById('enterBtn')
+  const spinner = document.getElementById('enterSpinner')
+  btn.disabled = true
+  spinner.classList.remove('hidden')
+
+  try {
+    await fetch(ORIGIN + '/api/desktop/setup/complete', { method: 'POST' })
+    // 跳转到主界面
+    window.location.replace(ORIGIN + '/?desktop=1')
+  } catch (e) {
+    alert('配置完成请求失败: ' + (e.message || e))
+    btn.disabled = false
+    spinner.classList.add('hidden')
+  }
+}
+
+// ── 辅助 ──
+function formatBytes(b) {
+  if (!b || b <= 0) return '0 B'
+  const u = ['B','KB','MB','GB']
+  const i = Math.min(Math.floor(Math.log(b) / Math.log(1024)), u.length - 1)
+  return (b / Math.pow(1024, i)).toFixed(1) + ' ' + u[i]
+}
+</script>
+</body>
+</html>
