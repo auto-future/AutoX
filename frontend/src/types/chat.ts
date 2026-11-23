@@ -49,6 +49,7 @@ export interface UserMessageItem {
   content: string
   createdAt: string
   hasExecution: boolean
+  hasStopped?: boolean
   assistantMessageId?: number
 }
 

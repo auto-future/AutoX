@@ -532,6 +532,83 @@ export const api = {
     }
   },
 
+  /**
+   * 按 taskID 订阅任务的实时事件（GET SSE，支持页面刷新后重连回放）。
+   * 与 subscribeLive（按 sessionID）不同，本方法按独立任务 ID 订阅，
+   * 多任务并行时各任务的事件互不干扰。
+   */
+  subscribeTaskLive(taskId: string, handlers: {
+    onAgent?: (event: { type: string; round: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
+    onDone?: () => void
+    onUnavailable?: () => void
+    onError?: (err: string) => void
+    onOpen?: () => void
+  }): () => void {
+    let closed = false
+    let doneFired = false
+    let es: EventSource | null = null
+    const probeController = new AbortController()
+
+    const fireDone = () => {
+      if (doneFired) return
+      doneFired = true
+      handlers.onDone?.()
+    }
+
+    fetch(`/api/tasks/${encodeURIComponent(taskId)}/live`, {
+      method: 'GET',
+      headers: { Accept: 'text/event-stream' },
+      signal: probeController.signal,
+    }).then((resp) => {
+      probeController.abort()
+      if (closed) return
+      if (!resp.ok) {
+        handlers.onUnavailable?.()
+        return
+      }
+      es = new EventSource(`/api/tasks/${encodeURIComponent(taskId)}/live`)
+      es.onopen = () => {
+        if (!closed) handlers.onOpen?.()
+      }
+      es.onmessage = (ev) => {
+        const payload = ev.data
+        if (payload === '[DONE]') {
+          fireDone()
+          es?.close()
+          return
+        }
+        try {
+          const msg = JSON.parse(payload)
+          if (msg.type === 'agent') handlers.onAgent?.(msg.data)
+          else if (msg.type === 'done') fireDone()
+          else if (msg.type === 'error') handlers.onError?.(msg.message)
+        } catch { /* skip */ }
+      }
+      es.onerror = () => {
+        if (closed) {
+          es?.close()
+          return
+        }
+        if (es && es.readyState === EventSource.CLOSED) {
+          es.close()
+          es = null
+          if (!doneFired) handlers.onUnavailable?.()
+        }
+      }
+    }).catch(() => {
+      if (closed) return
+      if (probeController.signal.aborted && es) return
+      handlers.onUnavailable?.()
+    })
+
+    return () => {
+      closed = true
+      probeController.abort()
+      es?.close()
+      es = null
+    }
+  },
+
   /** 显式停止正在运行的后台任务 */
   async stopChat(sessionId: string): Promise<{ ok: boolean; message: string }> {
     const { data } = await http.post(`/ai/chat/stop/${encodeURIComponent(sessionId)}`)
