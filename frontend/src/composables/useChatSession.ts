@@ -1687,16 +1687,13 @@ export function useChatSession() {
     }
     // 停止当前活跃任务（按 taskID 停止）
     const stopTaskId = activeTaskId.value || currentTaskId.value
-    if (stopTaskId) {
-      api.stopTask(stopTaskId).catch((e) => {
-        console.warn('[Stop] 停止任务失败:', e)
-      })
-    } else {
-      // 回退：按 sessionID 停止
-      api.stopChat(currentSessionId.value).catch((e) => {
-        console.warn('[Stop] 停止后台任务失败:', e)
-      })
-    }
+    const stopPromise = stopTaskId
+      ? api.stopTask(stopTaskId).catch((e) => {
+          console.warn('[Stop] 停止任务失败:', e)
+        })
+      : api.stopChat(currentSessionId.value).catch((e) => {
+          console.warn('[Stop] 停止后台任务失败:', e)
+        })
     stopPolling()
     streamingSessionId = null
     scheduleStreamFlush(true)
@@ -1727,6 +1724,10 @@ export function useChatSession() {
     scrollToBottom()
     message.info('已中断执行')
     clearMessageQueueLocalAndDb()
+    // 等待后端停止完成后再刷新历史（确保 stopped 状态已写入数据库）
+    stopPromise.then(() => {
+      loadHistory().then(() => loadUserMessages())
+    })
   }
 
   /**
@@ -1758,8 +1759,8 @@ export function useChatSession() {
 
     const isActive = activeTaskId.value === targetTaskId
 
-    // 停止后端任务
-    api.stopTask(targetTaskId).catch((e) => {
+    // 停止后端任务（等待完成以确保 stopped 状态已写入数据库）
+    const stopPromise = api.stopTask(targetTaskId).catch((e) => {
       console.warn('[Stop] 停止任务失败:', e)
     })
 
@@ -1800,8 +1801,10 @@ export function useChatSession() {
     scrollToBottom()
     message.info('已中断执行')
 
-    // 刷新历史（让后端落库的 stopped 状态生效）
-    loadHistory().then(() => loadUserMessages())
+    // 等待后端停止完成后再刷新历史（确保 stopped 状态已写入数据库）
+    stopPromise.then(() => {
+      loadHistory().then(() => loadUserMessages())
+    })
   }
 
   /** 清理指定 taskID 的按任务状态 */
