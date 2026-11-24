@@ -41,7 +41,7 @@ import (
 )
 
 // Version 版本号（构建时可通过 -ldflags 覆盖）
-var Version = "2.0.0-desktop"
+var Version = "1.0.0-desktop"
 
 // frontendDist 内嵌前端构建产物（构建前由 build-desktop.ps1 从 ../frontend/dist 复制而来）
 //
@@ -131,6 +131,10 @@ func main() {
 	if err := service.McpGetPool().Reload(); err != nil {
 		log.Printf("[Desktop] 加载远程 MCP Server 失败: %v", err)
 	}
+
+	// ── 4.4 启动队列监控线程 ──
+	service.StartQueueMonitor()
+	defer service.StopQueueMonitor()
 
 	// ── 4.5 启动本地 Embedding 服务（非首次运行时自动启动）──
 	if !isFirstRun() {

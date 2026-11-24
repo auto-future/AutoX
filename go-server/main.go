@@ -34,7 +34,7 @@ import (
 )
 
 // Version 版本号（构建时可通过 -ldflags 覆盖）
-var Version = "2.0.0-go"
+var Version = "1.0.0-go"
 
 func main() {
 	var (
@@ -98,6 +98,10 @@ func main() {
 	if err := service.McpGetPool().Reload(); err != nil {
 		log.Printf("[MCP] 初始化远程连接池失败: %v（稍后可通过 /api/mcp/servers/reload 重试）", err)
 	}
+
+	// 启动队列监控线程
+	service.StartQueueMonitor()
+	defer service.StopQueueMonitor()
 
 	// 启动 HTTP 服务
 	addr := fmt.Sprintf("%s:%d", config.Host, config.Port)
