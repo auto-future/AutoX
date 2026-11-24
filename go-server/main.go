@@ -76,6 +76,9 @@ func main() {
 	// 重置上次运行残留的进程状态（新实例无法接管旧子进程）
 	service.ResetProjectProcessesOnBoot()
 
+	// 重置上次运行中断的任务状态（崩溃/强制关闭），写入 stopped 标记
+	service.ResetIncompleteTasksOnBoot()
+
 	// 注入工具层（避免 service ↔ tools 循环依赖）
 	service.SetToolSpecsProvider(tools.ToolSpecs)
 	service.SetToolCaller(tools.CallTool)
