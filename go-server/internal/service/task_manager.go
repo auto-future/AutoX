@@ -675,3 +675,12 @@ func extractToolsFromLogs(logs []dao.ExecutionLog) []string {
 	}
 	return tools
 }
+
+// ResetIncompleteTasksOnBoot 服务启动时重置残留的中断任务状态。
+// 上次运行崩溃或强制关闭时，部分助手消息有执行日志但缺少终止事件，
+// 调用 dao 层写入 stopped 标记，使前端显示「已停止」而非空白。
+func ResetIncompleteTasksOnBoot() {
+	if err := dao.ResetIncompleteTasksOnBoot(); err != nil {
+		fmt.Printf("[TaskManager] 重置中断任务状态失败: %v\n", err)
+	}
+}

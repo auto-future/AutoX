@@ -22,48 +22,89 @@
 
 ## 快速开始
 
-### 一、Windows 桌面运行
+### 一、Windows 桌面端（推荐）
+
+需要预先安装：
+- Go 1.26+
+- Node.js 18+
+- Wails CLI（`go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2`）
 
 ```powershell
 # 1. 构建（在 go-server 目录）
-.\build.ps1
+.\build-desktop.ps1
 
 # 2. 运行
-cd dist\acm-windows-amd64
-.\acm-server.exe
-# 或双击 start-windows.bat（自动打开浏览器）
+cd desktop\build\bin
+.\AutoX.exe
+```
+
+可选参数：
+
+```powershell
+.\build-desktop.ps1 -SkipFrontend      # 跳过前端构建（复用已有 dist）
+.\build-desktop.ps1 -SkipInstaller     # 跳过 Inno Setup 安装包生成
+.\build-desktop.ps1 -Version 2.1.0     # 指定版本号
+.\build-desktop.ps1 -Debug             # 开启 Wails DevTools
+```
+
+产物路径：`desktop\build\bin\AutoX.exe`（约 31MB，双击即运行）
+
+数据目录：`%APPDATA%\auto-code-manager`（首次启动自动创建）
+
+### 二、Web 服务端（开发 / 部署）
+
+```bash
+# 1. 构建前端
+cd frontend
+npm install
+npm run build
+
+# 2. 启动后端
+cd ../go-server
+go run . -port 3200
 ```
 
 浏览器访问 <http://localhost:3200>
 
-### 二、Linux 服务部署
+### 三、Linux 服务部署
 
 ```bash
-# 1. 上传发布包到服务器
-scp -r dist/acm-linux-amd64/* root@your-server:/tmp/acm/
+# 1. 交叉编译（在 go-server 目录，Windows 上也可完成）
+cd frontend && npm run build && cd ..
+$env:GOOS='linux'; $env:GOARCH='amd64'; go build -o acm-server -ldflags "-s -w" .
 
-# 2. 一键安装为 systemd 服务
+# 2. 上传到服务器并运行
+scp acm-server root@your-server:/opt/acm/
 ssh root@your-server
-cd /tmp/acm
-chmod +x install-linux.sh
-sudo ./install-linux.sh
+cd /opt/acm
+chmod +x acm-server
+./acm-server -port 3200
 ```
 
-安装脚本会自动完成：创建 `acm` 用户 → 安装到 `/opt/acm` → 配置 systemd → 开机自启 → 防火墙放行。
+也可配置为 systemd 服务实现开机自启：
 
-```bash
-# 常用命令
-systemctl status  acm-server     # 查看状态
-systemctl restart acm-server     # 重启
-journalctl -u acm-server -f      # 实时日志
-sudo ./install-linux.sh --uninstall   # 卸载
+```ini
+# /etc/systemd/system/acm-server.service
+[Unit]
+Description=AutoX Server
+After=network.target
+
+[Service]
+Type=simple
+User=acm
+WorkingDirectory=/opt/acm
+ExecStart=/opt/acm/acm-server -port 3200
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
 ```
 
-### 三、从源码运行（开发）
-
 ```bash
-cd go-server
-go run . -port 3200
+sudo systemctl daemon-reload
+sudo systemctl enable --now acm-server
+systemctl status acm-server            # 查看状态
+journalctl -u acm-server -f            # 实时日志
 ```
 
 ---
@@ -83,14 +124,29 @@ go run . -port 3200
 
 ## 目录结构
 
+服务端模式：
+
 ```
 acm-server(.exe)          # 单二进制
 frontend/dist/            # 前端静态资源（可选，缺失时仅提供 API）
-.data/                    # 数据目录（自动创建）
+.data/                    # 数据目录（自动创建，可用 -data 参数指定）
 ├── app.db                # SQLite 数据库（会话/配置/变更日志/服务器/统计）
 ├── .projects.json        # 工程注册表
 ├── .vector-store-*.json  # 各工程向量库
 └── .chain-graph.json     # 链路图
+```
+
+桌面端模式：
+
+```
+AutoX.exe                            # 桌面端主程序（单文件）
+%APPDATA%\auto-code-manager\         # 数据目录（自动创建）
+├── app.db                           # SQLite 数据库
+├── .projects.json                   # 工程注册表
+├── .vector-store-*.json             # 各工程向量库
+├── .chain-graph.json                # 链路图
+├── logs\desktop.log                 # 运行日志
+└── webview\                         # WebView2 缓存
 ```
 
 ---
@@ -311,36 +367,63 @@ data: [DONE]
 
 ## 构建
 
+### 桌面端（Wails + WebView2）
+
 ```powershell
-# Windows
-.\build.ps1
-
-# Linux / macOS
-chmod +x build.sh
-./build.sh
-
-# 只构建 Linux
-./build.sh linux
+# 全量构建（前端 + Go + Wails 打包）
+.\build-desktop.ps1
 
 # 跳过前端构建（复用已有 dist）
-.\build.ps1 -SkipFrontend
+.\build-desktop.ps1 -SkipFrontend
+
+# 跳过安装包生成
+.\build-desktop.ps1 -SkipInstaller
+
+# 指定版本号
+.\build-desktop.ps1 -Version 2.1.0
 ```
+
+前置依赖：
+
+| 工具 | 安装方式 |
+|------|----------|
+| Go 1.26+ | [golang.org](https://go.dev/dl/) |
+| Node.js 18+ | [nodejs.org](https://nodejs.org/) |
+| Wails CLI | `go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2` |
+| Inno Setup 6（可选） | [jrsoftware.org](https://jrsoftware.org/isdl.php)，用于生成安装包 |
 
 产物：
 
 ```
-dist/
-├── acm-windows-amd64/    # acm-server.exe + start-windows.bat + frontend/dist
-├── acm-linux-amd64/      # acm-server + install-linux.sh + acm-server.service + frontend/dist
-└── acm-linux-arm64/      # 同上（ARM 服务器）
+desktop/build/bin/
+└── AutoX.exe                    # 桌面端主程序（约 31MB，单文件）
+desktop/build/installer/         # 安装包（需安装 Inno Setup 6）
+└── AutoX-Setup.exe
+```
+
+### Web 服务端（跨平台）
+
+```powershell
+# Windows
+cd frontend && npm run build && cd ../go-server
+$env:GOOS='windows'; go build -o acm-server.exe -ldflags "-s -w" .
+```
+
+```bash
+# Linux amd64
+cd frontend && npm run build && cd ../go-server
+GOOS=linux GOARCH=amd64 go build -o acm-server -ldflags "-s -w" .
+
+# Linux arm64
+GOOS=linux GOARCH=arm64 go build -o acm-server -ldflags "-s -w" .
 ```
 
 ---
 
 ## 常见问题
 
-**Q: 启动后页面空白 / 提示"前端未构建"？**
-A: 需要先构建前端（`cd frontend && npm run build`），或使用 `build.ps1` 全量构建。前端 dist 会放在 `frontend/dist`。
+**Q: 启动后页面空白 / 提示“前端未构建”？**
+A: 需要先构建前端（`cd frontend && npm run build`），或使用 `build-desktop.ps1` 全量构建。前端 dist 会放在 `frontend/dist`。
 
 **Q: 语义检索没有结果？**
 A: 需要先创建工程并运行分析管线（`POST /api/analysis/run`），向量库构建完成后才能检索。
@@ -352,7 +435,7 @@ A: 在界面「设置 → AI 配置」中添加提供商，或设置 `OPENAI_API
 A: 修改 `/etc/systemd/system/acm-server.service` 中的 `Environment="PORT=xxxx"`，然后 `systemctl daemon-reload && systemctl restart acm-server`。
 
 **Q: 数据备份？**
-A: 备份 `/opt/acm/.data` 整个目录即可（含数据库、向量库、链路图）。
+A: 桌面端备份 `%APPDATA%\auto-code-manager` 整个目录；服务端备份 `/opt/acm/.data` 整个目录（含数据库、向量库、链路图）。
 
 **Q: Windows 上 AI 执行命令报 `Access to %1 has been restricted by your Administrator by policy rule %2`？**
 A: 这是企业 SRP/AppLocker 策略拦截了 PowerShell 的 `-EncodedCommand` 参数（该参数常被恶意软件用于隐藏命令，很多安全基线会禁用）。Go 版已改为把命令写入临时 `.ps1` 文件（UTF-8 BOM）后用 `-File` 执行，不再使用 `-EncodedCommand`，因此不受该策略影响。若仍失败，说明策略同时禁用了 `-File`，此时会回退到 stdin 方式（`-Command -`）。

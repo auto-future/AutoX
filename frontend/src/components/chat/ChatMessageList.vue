@@ -154,8 +154,12 @@ function setMessagesRef(el: any) {
 
 /**
  * 事件委托：拦截消息区内的超链接点击。
- * 桌面端（Wails WebView2）下调用 runtime.BrowserOpenURL 在系统默认浏览器中打开，
+ * 桌面端（Wails WebView2）下通过后端 API 在系统默认浏览器中打开，
  * 避免链接在 WebView2 内部导航导致应用页面被替换。
+ *
+ * 注：前端页面加载自 http://127.0.0.1:port 而非 Wails AssetServer，
+ * 拿不到 Wails 注入的 window.runtime.BrowserOpenURL，
+ * 因此通过 /api/desktop/window/open-browser 中转。
  */
 function handleLinkClick(e: MouseEvent) {
   // 向上查找最近的 <a> 元素（点击的可能是 <a> 内的子元素如 <code>、<strong>）
@@ -174,10 +178,14 @@ function handleLinkClick(e: MouseEvent) {
   // 只拦截 http/https 协议（忽略 mailto:、tel:、javascript:、锚点 # 等）
   if (!/^https?:\/\//i.test(href)) return
 
-  // 桌面端：用系统浏览器打开
-  if ((window as any).__ACM_DESKTOP__ && (window as any).runtime?.BrowserOpenURL) {
+  // 桌面端：通过后端 API 在系统浏览器中打开
+  if ((window as any).__ACM_DESKTOP__) {
     e.preventDefault()
-    ;(window as any).runtime.BrowserOpenURL(href)
+    fetch('/api/desktop/window/open-browser', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: href }),
+    }).catch(() => {})
   }
 }
 

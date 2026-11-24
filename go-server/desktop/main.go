@@ -112,6 +112,9 @@ func main() {
 	// ── 4.1 重置上次运行残留的进程状态 ──
 	service.ResetProjectProcessesOnBoot()
 
+	// ── 4.1.1 重置上次运行中断的任务状态（崩溃/强制关闭）──
+	service.ResetIncompleteTasksOnBoot()
+
 	// ── 4.2 初始化本地内置 MCP Server（每个域一个独立 Server）──
 	builtinSessions, err := tools.InitBuiltinMcpServers()
 	if err != nil {

@@ -550,6 +550,69 @@ func AppendStoppedLog(sessionID string, messageID int64, round int) error {
 	return err
 }
 
+// ResetIncompleteTasksOnBoot 服务启动时，为上次运行中断（崩溃/强制关闭）的任务写入「已停止」标记。
+//
+// 判定条件：助手消息有执行日志，但缺少 done / final_text / stopped 终止事件。
+// 前端据此在用户输入列表展示「已停止」状态（而非空白）。
+func ResetIncompleteTasksOnBoot() error {
+	d := db.MustGet()
+	now := nowISO()
+
+	// 找出有执行日志但缺少终止事件的助手消息
+	rows, err := d.Query(`
+		SELECT el.session_id, el.message_id, COALESCE(MAX(el.round), 0)
+		FROM execution_logs el
+		WHERE el.event_type NOT IN ('done', 'final_text', 'stopped')
+		GROUP BY el.session_id, el.message_id
+		HAVING COUNT(*) > 0
+		   AND NOT EXISTS (
+		       SELECT 1 FROM execution_logs e2
+		       WHERE e2.session_id = el.session_id
+		         AND e2.message_id = el.message_id
+		         AND e2.event_type IN ('done', 'final_text', 'stopped')
+		   )`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	type incompleteTask struct {
+		sessionID string
+		messageID int64
+		round     int
+	}
+	var tasks []incompleteTask
+	for rows.Next() {
+		var t incompleteTask
+		if err := rows.Scan(&t.sessionID, &t.messageID, &t.round); err != nil {
+			return err
+		}
+		tasks = append(tasks, t)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, t := range tasks {
+		_, err := CreateExecutionLog(ExecutionLogParams{
+			SessionID:   t.sessionID,
+			MessageID:   t.messageID,
+			EventType:   "stopped",
+			Round:       t.round,
+			Content:     "服务重启，任务已中断",
+			CompletedAt: now,
+		})
+		if err != nil {
+			fmt.Printf("[TaskReset] 写入 stopped 日志失败 (session=%s, msg=%d): %v\n", t.sessionID, t.messageID, err)
+		}
+	}
+
+	if len(tasks) > 0 {
+		fmt.Printf("[TaskReset] 已标记 %d 个中断任务为已停止\n", len(tasks))
+	}
+	return nil
+}
+
 // GetSessionExecutionLogs 获取会话的所有执行日志
 func GetSessionExecutionLogs(sessionID string) ([]ExecutionLog, error) {
 	d := db.MustGet()

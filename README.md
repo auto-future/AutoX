@@ -100,6 +100,8 @@ AutoX 调度结果：
 
 #### 一、Windows 桌面端（推荐）
 
+需要预先安装：Go 1.26+、Node.js 18+、Wails CLI（`go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2`）
+
 ```powershell
 # 1. 进入后端目录
 cd go-server
@@ -108,9 +110,13 @@ cd go-server
 .\build-desktop.ps1
 
 # 3. 运行
-cd dist
-desktop.exe
+cd desktop\build\bin
+.\AutoX.exe
 ```
+
+产物路径：`go-server/desktop/build/bin/AutoX.exe`（约 31MB，单文件双击即运行）
+
+数据目录：`%APPDATA%\auto-code-manager`（首次启动自动创建）
 
 #### 二、Web 服务端
 
@@ -130,10 +136,15 @@ go run . -port 3200
 #### 三、Linux 服务部署
 
 ```bash
-# 构建后上传服务器，一键安装为 systemd 服务
-cd acm-linux-amd64
-chmod +x install-linux.sh
-sudo ./install-linux.sh
+# 交叉编译（Windows 上也可完成）
+cd frontend && npm run build && cd ../go-server
+GOOS=linux GOARCH=amd64 go build -o acm-server -ldflags "-s -w" .
+
+# 上传到服务器并运行
+scp acm-server root@your-server:/opt/acm/
+ssh root@your-server
+cd /opt/acm && chmod +x acm-server
+./acm-server -port 3200
 ```
 
 ### ⚙️ 配置 AI 提供商
@@ -302,6 +313,8 @@ AutoX scheduling result:
 
 #### Option 1: Windows Desktop (Recommended)
 
+Prerequisites: Go 1.26+, Node.js 18+, Wails CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2`)
+
 ```powershell
 # 1. Enter backend directory
 cd go-server
@@ -310,9 +323,13 @@ cd go-server
 .\build-desktop.ps1
 
 # 3. Run
-cd dist
-desktop.exe
+cd desktop\build\bin
+.\AutoX.exe
 ```
+
+Output: `go-server/desktop/build/bin/AutoX.exe` (~31MB, single file, double-click to run)
+
+Data directory: `%APPDATA%\auto-code-manager` (auto-created on first launch)
 
 #### Option 2: Web Server
 
@@ -332,10 +349,15 @@ Open http://localhost:3200 in your browser.
 #### Option 3: Linux Server Deployment
 
 ```bash
-# After building, upload to server and install as systemd service
-cd acm-linux-amd64
-chmod +x install-linux.sh
-sudo ./install-linux.sh
+# Cross-compile (can also be done on Windows)
+cd frontend && npm run build && cd ../go-server
+GOOS=linux GOARCH=amd64 go build -o acm-server -ldflags "-s -w" .
+
+# Upload to server and run
+scp acm-server root@your-server:/opt/acm/
+ssh root@your-server
+cd /opt/acm && chmod +x acm-server
+./acm-server -port 3200
 ```
 
 ### ⚙️ Configure AI Provider
