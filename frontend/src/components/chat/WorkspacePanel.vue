@@ -64,7 +64,7 @@
             :data-path="nodeData.key"
             :data-type="nodeData.nodeType"
             :style="{ cursor: nodeData.isLeaf ? 'pointer' : undefined }"
-            @contextmenu.prevent="emit('context-menu', $event, nodeData.key)"
+            @contextmenu.stop.prevent="emit('context-menu', $event, nodeData.key)"
             @dblclick.stop="emit('file-dblclick', $event)"
           >{{ nodeData.title }}</span>
         </template>
