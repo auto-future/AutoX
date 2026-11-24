@@ -1,10 +1,14 @@
 package api
 
 import (
+	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/AutoX/go-server/internal/dao"
+	"github.com/AutoX/go-server/internal/service"
 )
 
 // ======================== 消息队列 ========================
@@ -41,6 +45,7 @@ func handleMessageQueue(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		log.Printf("[QueueAPI] >>>>>> 收到POST请求: sessionId=%s, text=%s", body.SessionID, body.Text)
 		if body.SessionID == "" {
 			writeError(w, http.StatusBadRequest, "缺少 sessionId")
 			return
@@ -62,6 +67,7 @@ func handleMessageQueue(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		log.Printf("[QueueAPI] >>>>>> 成功创建队列项: id=%d", id)
 		writeOK(w, map[string]any{"ok": true, "id": id})
 
 	case http.MethodDelete:
@@ -99,4 +105,67 @@ func handleMessageQueueItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, map[string]any{"ok": true})
+}
+
+// handleQueueEvents 处理 /api/message-queue/events/{sessionId}
+// GET: SSE 订阅队列状态变更事件
+func handleQueueEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	// 从 URL 提取 sessionId
+	sessionID := pathTail(r, "/api/message-queue/events/")
+	if sessionID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+		return
+	}
+
+	// 设置 SSE 头
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+
+	// 订阅队列事件
+	eventCh := service.SubscribeQueueEvents(sessionID)
+	defer service.UnsubscribeQueueEvents(sessionID, eventCh)
+
+	// 心跳定时器
+	heartbeat := time.NewTicker(30 * time.Second)
+	defer heartbeat.Stop()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-eventCh:
+			if !ok {
+				return
+			}
+			data, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			if _, err := w.Write([]byte("data: " + string(data) + "\n\n")); err != nil {
+				return
+			}
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		case <-heartbeat.C:
+			if _, err := w.Write([]byte(": heartbeat\n\n")); err != nil {
+				return
+			}
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+	}
 }
