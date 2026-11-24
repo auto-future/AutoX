@@ -2,7 +2,6 @@
 package tools
 
 import (
-	"bufio"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -60,25 +59,15 @@ func ResolvePath(path string) string {
 	return p
 }
 
-// readLines 使用 bufio.Scanner 逐行流式读取文件，返回行切片（不含换行符）
-// 单行最大 1MB，避免超长行导致 Scanner 报错；ScanLines 会自动去掉行尾 \r\n / \n
+// readLines 使用 utils.go 的 ReadFileByLine 流式读取文件，返回行切片（不含换行符）
+// 单行最大 10MB（与 ReadFileByLine 一致），避免超长行导致 Scanner 报错
 func readLines(path string) ([]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	lines := make([]string, 0, 256)
-	for scanner.Scan() {
-		lines = append(lines, scanner.Text())
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return lines, nil
+	var lines []string
+	err := ReadFileByLine(path, func(line string) bool {
+		lines = append(lines, line)
+		return true
+	})
+	return lines, err
 }
 
 // detectEol 探测文件换行风格：读取前 8KB 判断是否为 CRLF
@@ -112,7 +101,7 @@ func ReadFile(path string, startLine, endLine *int) (string, error) {
 				formatSize(info.Size())), nil
 		}
 	}
-	// bufio 逐行流式读取，避免一次性把整个文件加载进内存
+	// readLines 使用 ReadFileByLine 逐行流式读取，避免一次性把整个文件加载进内存
 	lines, err := readLines(path)
 	if err != nil {
 		return fmt.Sprintf("读取文件失败: %v", err), nil
@@ -142,11 +131,16 @@ func ReadFile(path string, startLine, endLine *int) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[文件 %s，第 %d-%d 行（共 %d 行）]\n", path, start, end, total)
 	for i := start; i <= end; i++ {
-		fmt.Fprintf(&b, "%d→%s", i, lines[i-1])
+		fmt.Fprintf(&b, "%6d|%s", i, lines[i-1])
 		if i < end {
 			b.WriteString("\n")
 		}
 	}
+	// 附加可直接复制用于 edit_file_lines 校验的 oldText 块
+	// 拼接方式与 EditFileLines 内部校验拼接完全一致（\n 分隔）
+	b.WriteString("\n\n--- oldText（可直接复制用于 edit_file_lines 校验）---\n")
+	b.WriteString(strings.Join(lines[start-1:end], "\n"))
+	b.WriteString("\n--- end ---")
 	return b.String(), nil
 }
 
@@ -175,7 +169,7 @@ func EditFileLines(path string, startLine, endLine int, oldText, newText string)
 		return fmt.Sprintf("行号参数错误: startLine=%d, endLine=%d", startLine, endLine), nil
 	}
 
-	// bufio 逐行流式读取（换行符已统一为 \n）
+	// readLines 使用 ReadFileByLine 逐行流式读取（换行符已统一为 \n）
 	lines, err := readLines(path)
 	if err != nil {
 		return fmt.Sprintf("编辑文件失败: %v", err), nil
@@ -209,7 +203,7 @@ func InsertFileLines(path string, line int, content string) (string, error) {
 	if path == "" {
 		return "缺少必填参数: path（文件路径）", nil
 	}
-	// bufio 逐行流式读取（换行符已统一为 \n）
+	// readLines 使用 ReadFileByLine 逐行流式读取（换行符已统一为 \n）
 	lines, err := readLines(path)
 	if err != nil {
 		return fmt.Sprintf("插入内容失败: %v", err), nil
@@ -236,7 +230,7 @@ func DeleteFileLines(path string, startLine, endLine int) (string, error) {
 	if path == "" {
 		return "缺少必填参数: path（文件路径）", nil
 	}
-	// bufio 逐行流式读取（换行符已统一为 \n）
+	// readLines 使用 ReadFileByLine 逐行流式读取（换行符已统一为 \n）
 	lines, err := readLines(path)
 	if err != nil {
 		return fmt.Sprintf("删除行失败: %v", err), nil
