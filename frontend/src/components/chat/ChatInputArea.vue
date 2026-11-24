@@ -13,25 +13,50 @@
       </a-tag>
     </div>
 
-    <!-- 消息队列（排队等待的任务） -->
+    <!-- 任务队列（按状态分组展示） -->
     <div v-if="messageQueue.length > 0" class="message-queue">
-      <!-- 排队中的任务 -->
-      <div class="queue-section">
-        <div class="queue-header">
-          <span class="queue-title">排队等待 ({{ messageQueue.length }})</span>
+      <!-- 排队中 -->
+      <div v-if="runningItems.length > 0" class="queue-section">
+        <div class="queue-header running">
+          <LoadingOutlined spin />
+          <span class="queue-title">排队中 ({{ runningItems.length }})</span>
         </div>
         <div class="queue-list">
-          <div v-for="(item, idx) in messageQueue" :key="idx" class="queue-item">
-            <span class="queue-item-index">{{ idx + 1 }}.</span>
+          <div v-for="item in runningItems" :key="item.id" class="queue-item running">
+            <span class="queue-item-text">{{ item.text }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 评估中 -->
+      <div v-if="evaluatingItems.length > 0" class="queue-section">
+        <div class="queue-header evaluating">
+          <SyncOutlined spin />
+          <span class="queue-title">评估中 ({{ evaluatingItems.length }})</span>
+        </div>
+        <div class="queue-list">
+          <div v-for="item in evaluatingItems" :key="item.id" class="queue-item evaluating">
+            <span class="queue-item-text">{{ item.text }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 等待中 -->
+      <div v-if="waitingItems.length > 0" class="queue-section">
+        <div class="queue-header waiting">
+          <ClockCircleOutlined />
+          <span class="queue-title">等待中 ({{ waitingItems.length }})</span>
+        </div>
+        <div class="queue-list">
+          <div v-for="item in waitingItems" :key="item.id" class="queue-item waiting">
             <span class="queue-item-text" :title="item.text">{{ item.text }}</span>
-            <span v-if="item.evaluation" class="queue-item-eval">{{ item.evaluation }}</span>
-            <span v-if="item.dependsOnTask" class="queue-item-dep">等待: {{ item.dependsOnTask.slice(-8) }}</span>
+            <span v-if="item.dependsOn" class="queue-item-dep">等待: {{ item.dependsOn.slice(-8) }}</span>
             <a-button
               type="text"
               size="small"
               danger
               class="queue-item-delete"
-              @click="emit('remove-queue-item', idx)"
+              @click="emit('remove-queue-item', messageQueue.indexOf(item))"
             >
               <template #icon><CloseOutlined /></template>
             </a-button>
@@ -138,21 +163,35 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import {
   ClearOutlined,
   CloseOutlined,
+  ClockCircleOutlined,
   DeleteOutlined,
+  LoadingOutlined,
   PaperClipOutlined,
   PictureOutlined,
   PlusOutlined,
   SendOutlined,
+  SyncOutlined,
 } from '@ant-design/icons-vue'
 import type { SessionListItem } from '@/types/chat'
 
 const textareaRef = ref<any>(null)
 
-defineProps<{
+interface QueueItem {
+  id?: number
+  text: string
+  files: File[]
+  state?: 'waiting' | 'evaluating' | 'running' | 'done' | 'failed'
+  taskId?: string
+  dependsOn?: string
+  evaluation?: string
+  createdAt?: string
+}
+
+const props = defineProps<{
   inputText: string
   pendingFiles: File[]
   streaming: boolean
@@ -160,11 +199,16 @@ defineProps<{
   sessionList: SessionListItem[]
   activeProviderId: string
   providers: Array<{ id: string; name: string; model: string }>
-  messageQueue: Array<{ id?: number; text: string; files: File[]; taskId?: string; dependsOnTask?: string; evaluation?: string }>
+  messageQueue: QueueItem[]
   currentTaskId: string
   isImage: (f: File) => boolean
   formatSize: (n: number) => string
 }>()
+
+// 按状态分组
+const runningItems = computed(() => props.messageQueue.filter(item => item.state === 'running'))
+const evaluatingItems = computed(() => props.messageQueue.filter(item => item.state === 'evaluating'))
+const waitingItems = computed(() => props.messageQueue.filter(item => item.state === 'waiting' || !item.state))
 
 const emit = defineEmits<{
   (e: 'update:inputText', v: string): void
@@ -329,6 +373,46 @@ function handlePaste(e: ClipboardEvent) {
 
 .queue-item:hover .queue-item-delete {
   opacity: 1;
+}
+
+/* 运行中状态 */
+.queue-header.running {
+  color: #1890ff;
+}
+.queue-header.running .queue-title {
+  color: #1890ff;
+}
+.queue-item.running {
+  background: #e6f7ff;
+}
+.queue-item.running .queue-item-text {
+  color: #1890ff;
+  font-weight: 500;
+}
+
+/* 评估中状态 */
+.queue-header.evaluating {
+  color: #722ed1;
+}
+.queue-header.evaluating .queue-title {
+  color: #722ed1;
+}
+.queue-item.evaluating {
+  background: #f9f0ff;
+}
+.queue-item.evaluating .queue-item-text {
+  color: #722ed1;
+}
+
+/* 等待中状态 */
+.queue-header.waiting {
+  color: #fa8c16;
+}
+.queue-header.waiting .queue-title {
+  color: #fa8c16;
+}
+.queue-item.waiting .queue-item-text {
+  color: #595959;
 }
 
 /* 输入容器：整合工具栏和输入框为一个视觉单元 */
