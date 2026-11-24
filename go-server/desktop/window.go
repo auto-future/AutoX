@@ -428,6 +428,31 @@ func (a *app) handleWindow(w http.ResponseWriter, r *http.Request) {
 			runtime.Quit(a.ctx)
 		}()
 		return
+	case "open-browser":
+		// POST /api/desktop/window/open-browser
+		// Body: {"url": "https://..."}
+		// 在系统默认浏览器中打开指定 URL。前端页面加载自 HTTP 服务而非 AssetServer，
+		// 拿不到 Wails 注入的 window.runtime.BrowserOpenURL，所以通过此接口中转。
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			URL string `json:"url"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.URL == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "缺少 url 参数"})
+			return
+		}
+		// 安全校验：只允许 http/https 协议，防止 file:// / javascript: 等被利用
+		if !strings.HasPrefix(req.URL, "http://") && !strings.HasPrefix(req.URL, "https://") {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "不支持的协议，仅允许 http/https"})
+			return
+		}
+		runtime.BrowserOpenURL(a.ctx, req.URL)
+
 	case "state":
 		maximized := false
 		if hwnd := findMainWindow(); hwnd != 0 {

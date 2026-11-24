@@ -69,11 +69,14 @@ export function useChatSession() {
     id?: number
     text: string
     files: File[]
+    state?: 'waiting' | 'evaluating' | 'running' | 'done' | 'failed'  // 队列状态
     taskId?: string         // 后端任务 ID
-    dependsOnTask?: string  // 依赖的任务 ID
+    dependsOn?: string      // 依赖的任务 ID
     evaluation?: string     // LLM 评估原因
+    createdAt?: string
   }
   const messageQueue = ref<QueuedMessage[]>([])
+  let queueEventSource: EventSource | null = null  // 队列事件 SSE 订阅
 
   // ====== 任务跟踪 ======
   const currentTaskId = ref<string>('')   // 当前占有流式 UI 的任务 ID
@@ -218,6 +221,55 @@ export function useChatSession() {
           taskToAssistantMsgId.set(t.id, t.messageId)
         }
       }
+      // 为运行中/排队任务建立 taskToUserMsgId 和 taskStreamStates 映射（用于侧边栏运行状态指示器）
+      const activeTasks = runningTasks.value.filter(
+        t => t.state === 'running' || t.state === 'queued' || t.state === 'pending'
+      )
+      if (activeTasks.length > 0 && allUserMessages.value.length > 0) {
+        // 收集已有映射的 taskId，避免覆盖活跃的流式状态
+        const mappedTaskIds = new Set<string>()
+        for (const [tid] of taskToUserMsgId) mappedTaskIds.add(tid)
+
+        // 优先按 assistantMessageId 精确匹配：任务的 messageId 对应助手消息，
+        // 助手消息前面的用户消息就是该任务的用户输入
+        for (const task of activeTasks) {
+          if (mappedTaskIds.has(task.taskId)) continue
+          const assistantMsgId = taskToAssistantMsgId.get(task.taskId)
+          if (assistantMsgId) {
+            const userMsg = allUserMessages.value.find(
+              m => m.assistantMessageId === assistantMsgId
+            )
+            if (userMsg) {
+              taskToUserMsgId.set(task.taskId, userMsg.id)
+              if (!taskStreamStates.has(task.taskId)) {
+                const ts = createEmptyTaskState(userMsg.id)
+                ts.streaming = task.state === 'running'
+                taskStreamStates.set(task.taskId, ts)
+              }
+              mappedTaskIds.add(task.taskId)
+            }
+          }
+        }
+
+        // 回退：按顺序分配未匹配的用户消息（!hasExecution && !hasStopped）
+        const unassignedUserMsgs = allUserMessages.value.filter(
+          m => !m.hasExecution && !m.hasStopped
+        )
+        let userIdx = 0
+        for (const task of activeTasks) {
+          if (mappedTaskIds.has(task.taskId)) continue
+          if (userIdx < unassignedUserMsgs.length) {
+            const uid = unassignedUserMsgs[userIdx].id
+            taskToUserMsgId.set(task.taskId, uid)
+            if (!taskStreamStates.has(task.taskId)) {
+              const ts = createEmptyTaskState(uid)
+              ts.streaming = task.state === 'running'
+              taskStreamStates.set(task.taskId, ts)
+            }
+            userIdx++
+          }
+        }
+      }
     } catch (e) {
       console.warn('[Tasks] 加载任务列表失败:', e)
     }
@@ -231,6 +283,10 @@ export function useChatSession() {
         id: item.id,
         text: item.text,
         files: [],
+        state: item.state || 'waiting',
+        taskId: item.taskId,
+        dependsOn: item.dependsOn,
+        createdAt: item.createdAt,
       }))
     } catch (e) {
       console.warn('[Queue] 加载消息队列失败:', e)
@@ -245,6 +301,117 @@ export function useChatSession() {
       api.clearMessageQueue(sid).catch((e: any) => {
         console.warn('[Queue] 清空数据库队列失败:', e)
       })
+    }
+  }
+
+  /** 订阅队列事件 SSE */
+  function subscribeQueueEvents(sessionId: string) {
+    if (queueEventSource) {
+      queueEventSource.close()
+    }
+    queueEventSource = new EventSource(`/api/message-queue/events/${encodeURIComponent(sessionId)}`)
+    queueEventSource.onmessage = (ev) => {
+      try {
+        const event = JSON.parse(ev.data)
+        handleQueueEvent(event)
+      } catch (e) {
+        console.warn('[Queue] 解析队列事件失败:', e)
+      }
+    }
+    queueEventSource.onerror = () => {
+      console.warn('[Queue] SSE 连接失败，将自动重连')
+    }
+  }
+
+  /** 取消订阅队列事件 */
+  function unsubscribeQueueEvents() {
+    if (queueEventSource) {
+      queueEventSource.close()
+      queueEventSource = null
+    }
+  }
+
+  // ====== 队列轮询（替代 SSE，更可靠）======
+  let queuePollTimer: ReturnType<typeof setInterval> | null = null
+
+  /** 启动队列轮询：每 2 秒从 DB 同步队列状态 */
+  function startQueuePolling() {
+    if (queuePollTimer) return // 已在运行
+    queuePollTimer = setInterval(async () => {
+      if (!currentSessionId.value) return
+      // 如果队列里有未完成的项，就同步一次状态
+      const hasActive = messageQueue.value.some(q => q.state === 'waiting' || q.state === 'evaluating' || q.state === 'running')
+      if (!hasActive && messageQueue.value.length === 0) {
+        // 队列空了，停止轮询
+        stopQueuePolling()
+        return
+      }
+      await loadMessageQueue()
+      // 检查是否有新进入 running 的项，需要订阅任务 SSE
+      for (const item of messageQueue.value) {
+        if (item.state === 'running' && item.taskId && !taskStreamStates.has(item.taskId)) {
+          attachLiveTaskByTaskId(item.taskId)
+        }
+      }
+    }, 2000)
+    console.log('[Queue] 轮询已启动')
+  }
+
+  /** 停止队列轮询 */
+  function stopQueuePolling() {
+    if (queuePollTimer) {
+      clearInterval(queuePollTimer)
+      queuePollTimer = null
+      console.log('[Queue] 轮询已停止')
+    }
+  }
+
+  /** 处理队列事件 */
+  function handleQueueEvent(event: {
+    type: string
+    queueId: number
+    taskId?: string
+    dependsOn?: string
+    evaluation?: string
+    error?: string
+  }) {
+    const item = messageQueue.value.find(q => q.id === event.queueId)
+    switch (event.type) {
+      case 'queue_item_queued':
+        // 评估完成，排队等待
+        if (item) {
+          item.state = 'waiting'  // 回到等待中（等待依赖完成）
+          item.taskId = event.taskId
+          item.dependsOn = event.dependsOn
+          item.evaluation = event.evaluation
+        }
+        break
+      case 'queue_item_running':
+        // 开始执行
+        if (item) {
+          item.state = 'running'
+          item.taskId = event.taskId
+        }
+        // 订阅任务 SSE 开始接收流式输出
+        if (event.taskId) {
+          attachLiveTaskByTaskId(event.taskId)
+        }
+        break
+      case 'queue_item_done':
+        // 执行完成，从队列移除
+        messageQueue.value = messageQueue.value.filter(q => q.id !== event.queueId)
+        // 刷新历史
+        loadHistory()
+        loadUserMessages()
+        loadRunningTasks()
+        break
+      case 'queue_item_failed':
+        // 执行失败
+        if (item) {
+          item.state = 'failed'
+        }
+        message.error(`任务执行失败: ${event.error || '未知错误'}`)
+        break
     }
   }
 
@@ -358,7 +525,7 @@ export function useChatSession() {
   let streamController: AbortController | null = null
   let streamingSessionId: string | null = null // 当前流关联的会话 ID，用于过滤过期回调
   let pollTimer: ReturnType<typeof setInterval> | null = null
-  let liveSub: (() => void) | null = null // 活跃任务 SSE 订阅的关闭函数
+  const liveSubs = new Map<string, () => void>() // 多任务 SSE 订阅（taskId → closeFn，session 回退用 '__session__'）
   const taskRunning = ref(false) // 后端智能体是否仍在后台执行
 
   /** 当前正在运行的用户消息 id（流式中或后台任务轮询中），用于侧边栏展示「运行中」状态与停止按钮 */
@@ -404,22 +571,47 @@ export function useChatSession() {
       clearInterval(pollTimer)
       pollTimer = null
     }
-    if (liveSub) {
-      liveSub()
-      liveSub = null
-    }
+    for (const close of liveSubs) close[1]()
+    liveSubs.clear()
     removeVisibilityHandler()
     taskRunning.value = false
   }
 
-  /** 页面重新可见时重建订阅（浏览器会挂起隐藏标签页的长连接） */
-  let visibilityHandler: (() => void) | null = null
+  /** 关闭指定任务的 SSE 订阅（不影响其他任务） */
+  function unsubscribeLive(key: string) {
+    const close = liveSubs.get(key)
+    if (close) {
+      close()
+      liveSubs.delete(key)
+    }
+  }
+
+  /** 页面重新可见时重建所有活跃任务的订阅（浏览器会挂起隐藏标签页的长连接） */
+  let visibilityHandlerFn: (() => void) | null = null
 
   function removeVisibilityHandler() {
-    if (visibilityHandler) {
-      document.removeEventListener('visibilitychange', visibilityHandler)
-      visibilityHandler = null
+    if (visibilityHandlerFn) {
+      document.removeEventListener('visibilitychange', visibilityHandlerFn)
+      visibilityHandlerFn = null
     }
+  }
+
+  function ensureVisibilityHandler() {
+    removeVisibilityHandler()
+    visibilityHandlerFn = () => {
+      if (document.visibilityState !== 'visible') return
+      if (!taskRunning.value) return
+      if (currentSessionId.value !== sessionId) return
+      console.log('[Live] 页面重新可见，重建所有活跃订阅')
+      for (const [key] of liveSubs) {
+        if (key === '__session__') {
+          attachLiveTaskBySessionId(currentSessionId.value)
+        } else {
+          attachLiveTaskByTaskId(key)
+        }
+      }
+    }
+    document.addEventListener('visibilitychange', visibilityHandlerFn)
   }
 
   /**
@@ -427,7 +619,9 @@ export function useChatSession() {
    * 每个任务独立订阅，互不干扰；任务不存在（404）时退回轮询。
    */
   function attachLiveTaskByTaskId(taskId: string) {
-    stopPolling()
+    // 仅清理轮询和该任务的旧订阅，不影响其他活跃任务的订阅
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+    unsubscribeLive(taskId)
     taskRunning.value = true
     console.log('[Live] 按 taskID 订阅任务:', taskId)
 
@@ -460,7 +654,7 @@ export function useChatSession() {
       return undefined
     }
 
-    liveSub = api.subscribeTaskLive(taskId, {
+    liveSubs.set(taskId, api.subscribeTaskLive(taskId, {
       onOpen: () => {
         if (currentSessionId.value !== sessionId) return
         // 后端每次连接从头回放全部事件，清空缓冲避免重复
@@ -512,6 +706,7 @@ export function useChatSession() {
       onDone: async () => {
         if (currentSessionId.value !== sessionId) return
         console.log('[Live] 任务完成:', taskId)
+        unsubscribeLive(taskId)
         // 清理该任务的流式状态
         ts.streaming = false
         taskStreamStates.delete(taskId)
@@ -526,7 +721,8 @@ export function useChatSession() {
           resetStreamBuffers()
           setLiteMarkdownMode(false)
         }
-        stopPolling()
+        // 如果没有其他活跃订阅，停止轮询标记
+        if (liveSubs.size === 0) taskRunning.value = false
         await loadHistory()
         await loadUserMessages()
         await loadSelectedSteps()
@@ -535,28 +731,15 @@ export function useChatSession() {
       },
       onUnavailable: () => {
         console.log('[Live] 任务不存在，退回轮询:', taskId)
-        if (liveSub) {
-          liveSub()
-          liveSub = null
-        }
-        startPolling(sessionId)
+        unsubscribeLive(taskId)
+        if (liveSubs.size === 0) startPolling(sessionId)
       },
       onError: (err) => {
         console.warn('[Live] 订阅出错:', taskId, err)
       },
-    })
+    }))
 
-    // 页面重新可见时重建订阅
-    removeVisibilityHandler()
-    visibilityHandler = () => {
-      if (document.visibilityState !== 'visible') return
-      if (!taskRunning.value) return
-      if (currentSessionId.value !== sessionId) return
-      if (!taskStreamStates.has(taskId) && activeTaskId.value !== taskId) return
-      console.log('[Live] 页面重新可见，重建订阅:', taskId)
-      attachLiveTaskByTaskId(taskId)
-    }
-    document.addEventListener('visibilitychange', visibilityHandler)
+    ensureVisibilityHandler()
   }
 
   /** 任务级别的节流刷新 */
@@ -584,7 +767,9 @@ export function useChatSession() {
    * 注意：多任务并行时应优先使用 attachLiveTaskByTaskId。
    */
   function attachLiveTaskBySessionId(targetSessionId: string) {
-    stopPolling()
+    // 仅清理轮询和 session 级旧订阅，不影响按 taskID 的活跃订阅
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+    unsubscribeLive('__session__')
     taskRunning.value = true
     console.log('[Live] 按 sessionID 回退订阅:', targetSessionId)
 
@@ -608,7 +793,7 @@ export function useChatSession() {
       return liveTargetAssistantId
     }
 
-    liveSub = api.subscribeLive(targetSessionId, {
+    liveSubs.set('__session__', api.subscribeLive(targetSessionId, {
       onOpen: () => {
         if (currentSessionId.value !== targetSessionId) return
         agentEventsRaw = []
@@ -659,22 +844,15 @@ export function useChatSession() {
       },
       onUnavailable: () => {
         console.log('[Live] 无活跃任务，退回轮询')
-        if (liveSub) { liveSub(); liveSub = null }
+        unsubscribeLive('__session__')
         startPolling(targetSessionId)
       },
       onError: (err) => {
         console.warn('[Live] 订阅出错:', err)
       },
-    })
+    }))
 
-    removeVisibilityHandler()
-    visibilityHandler = () => {
-      if (document.visibilityState !== 'visible') return
-      if (!taskRunning.value) return
-      if (currentSessionId.value !== targetSessionId) return
-      attachLiveTaskBySessionId(targetSessionId)
-    }
-    document.addEventListener('visibilitychange', visibilityHandler)
+    ensureVisibilityHandler()
   }
 
   /** 轮询数据库，检测后端智能体是否已完成 */
@@ -728,8 +906,7 @@ export function useChatSession() {
   const historyLoading = ref(false)
   const sessionList = ref<SessionListItem[]>([])
 
-  // 记录已保存的消息数量，用于增量保存
-  let savedMessagesCount = 0
+
 
   async function loadSessionList() {
     try {
@@ -749,11 +926,6 @@ export function useChatSession() {
     console.log('[Session] 切换会话触发:', newSessionId, '当前:', currentSessionId.value)
     if (currentSessionId.value === newSessionId) return
 
-    // 如有未保存的消息（非流式场景），先保存
-    if (!streaming.value && messages.value.length > savedMessagesCount) {
-      await saveHistory(true)
-    }
-
     // 中止当前流（如果有），后端智能体不受影响，继续在后台运行写库
     clearStreamState()
 
@@ -766,7 +938,6 @@ export function useChatSession() {
     allUserMessages.value = []
     selectedUserIndex.value = null
     resetRowHeights()
-    savedMessagesCount = 0
     clearMdCache()
 
     await loadHistory()
@@ -777,11 +948,42 @@ export function useChatSession() {
       selectedUserIndex.value = 0
     }
     await loadSelectedSteps()
-    if (pendingIncompleteTask.value) {
+
+    // 重新订阅队列事件 SSE
+    subscribeQueueEvents(newSessionId)
+
+    // 为队列中正在运行的任务建立 SSE 订阅
+    const runningQueueItems = messageQueue.value.filter(item => item.state === 'running' && item.taskId)
+    if (runningQueueItems.length > 0) {
+      for (const item of runningQueueItems) {
+        if (item.taskId) {
+          if (!taskToUserMsgId.has(item.taskId)) {
+            const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id ?? Date.now()
+            taskToUserMsgId.set(item.taskId, uid)
+            const ts = createEmptyTaskState(uid)
+            ts.streaming = true
+            taskStreamStates.set(item.taskId, ts)
+          }
+          attachLiveTaskByTaskId(item.taskId)
+        }
+      }
+    } else if (pendingIncompleteTask.value) {
       pendingIncompleteTask.value = false
-      const runningTask = runningTasks.value.find(t => t.state === 'running')
-      if (runningTask) {
-        attachLiveTaskByTaskId(runningTask.taskId)
+      // 为所有运行中的任务建立 SSE 订阅（多任务并行）
+      const activeRunningTasks = runningTasks.value.filter(t => t.state === 'running')
+      if (activeRunningTasks.length > 0) {
+        for (const rt of activeRunningTasks) {
+          if (!taskToUserMsgId.has(rt.taskId)) {
+            const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id
+            if (uid) {
+              taskToUserMsgId.set(rt.taskId, uid)
+              const ts = createEmptyTaskState(uid)
+              ts.streaming = false
+              taskStreamStates.set(rt.taskId, ts)
+            }
+          }
+          attachLiveTaskByTaskId(rt.taskId)
+        }
       } else {
         attachLiveTaskBySessionId(currentSessionId.value)
       }
@@ -810,7 +1012,6 @@ export function useChatSession() {
           displayMessages.value = []
           allUserMessages.value = []
           selectedUserIndex.value = null
-          savedMessagesCount = 0
           inputText.value = ''
           clearMdCache()
 
@@ -913,9 +1114,15 @@ export function useChatSession() {
       )
     }
     if (userIdx < 0) {
-      userIdx = displayMessages.value.findIndex(
-        (m) => m.role === 'user' && m.content === selectedUser.content
-      )
+      // 回退用反向遍历：侧边栏默认选中最新用户消息，
+      // 从尾部匹配可避免内容相同时错误地命中旧消息（导致显示前一个任务的回复）
+      for (let i = displayMessages.value.length - 1; i >= 0; i--) {
+        const m = displayMessages.value[i]
+        if (m.role === 'user' && m.content === selectedUser.content) {
+          userIdx = i
+          break
+        }
+      }
     }
     if (userIdx >= 0) {
       const assistantMsg = displayMessages.value[userIdx + 1]
@@ -935,11 +1142,7 @@ export function useChatSession() {
     if (selectedUserIndex.value !== index) resetRowHeights()
 
     // ── 1. 取消当前 SSE 订阅，保存活跃任务状态 ──
-    if (liveSub) {
-      liveSub()
-      liveSub = null
-    }
-    removeVisibilityHandler()
+    // 多任务模式下不关闭所有订阅，仅保存当前活跃任务状态
     if (activeTaskId.value) {
       saveActiveTaskState()
     }
@@ -1045,9 +1248,6 @@ export function useChatSession() {
   }
 
   async function handleNewChat() {
-    if (!streaming.value && messages.value.length > savedMessagesCount) {
-      await saveHistory(true)
-    }
     clearStreamState()
     const newSid = `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     currentSessionId.value = newSid
@@ -1059,7 +1259,6 @@ export function useChatSession() {
     allUserMessages.value = []
     selectedUserIndex.value = null
     resetRowHeights()
-    savedMessagesCount = 0
     inputText.value = ''
     clearMessageQueueLocalAndDb()
     clearMdCache()
@@ -1089,40 +1288,7 @@ export function useChatSession() {
     return date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
   }
 
-  let saveTimer: ReturnType<typeof setTimeout> | null = null
 
-  /** 增量保存：只发送上次保存后新增的消息，大幅减少网络传输 */
-  function saveHistory(immediate = false): Promise<void> {
-    const doSave = async () => {
-      try {
-        const newMessages = messages.value.slice(savedMessagesCount)
-        const newDisplay = displayMessages.value.slice(savedMessagesCount)
-        if (newMessages.length === 0 && newDisplay.length === 0) {
-          // 无新增消息，只刷新列表
-          await loadUserMessages()
-          await loadSessionList()
-          return
-        }
-        await api.saveHistory(currentSessionId.value, newMessages, newDisplay)
-        savedMessagesCount = messages.value.length
-        await loadUserMessages()
-        await loadSessionList()
-      } catch (e: any) {
-        console.error('[History] ✗ 保存失败:', e.message, e.response?.data)
-      }
-    }
-    if (immediate) {
-      if (saveTimer) {
-        clearTimeout(saveTimer)
-        saveTimer = null
-      }
-      return doSave()
-    } else {
-      if (saveTimer) clearTimeout(saveTimer)
-      saveTimer = setTimeout(doSave, 1000)
-      return Promise.resolve()
-    }
-  }
 
   async function loadHistory() {
     try {
@@ -1134,7 +1300,6 @@ export function useChatSession() {
             role: m.role,
             content: m.content || '',
           })) || []
-        savedMessagesCount = messages.value.length
 
         // 内容为空的历史消息，正文保存在 final_text 事件里，一次性批量取回补全
         const hasEmptyAssistant = (session.messages || []).some(
@@ -1389,228 +1554,41 @@ export function useChatSession() {
     await doSend(text, files)
   }
 
-  /** 执行实际的流式发送（内部使用，由 handleSend 和 processQueue 调用） */
+  /** 执行实际的发送：POST 到队列 API，由后端监控线程处理 */
   async function doSend(text: string, files: File[]) {
-    // 若上一条是失败提示且与本次输入相同，先移除，避免重复提问
-    const lastDisplay = displayMessages.value[displayMessages.value.length - 1]
-    if (lastDisplay?.role === 'assistant' && lastDisplay.content?.startsWith('⚠️')) {
-      const prevDisplay = displayMessages.value[displayMessages.value.length - 2]
-      if (prevDisplay?.role === 'user' && prevDisplay.content === text) {
-        displayMessages.value.splice(-2, 2)
-        messages.value.splice(-2, 2)
-      }
+    const sessionId = currentSessionId.value
+    if (!sessionId) {
+      message.error('会话未初始化')
+      return
     }
 
-    const now = new Date().toISOString()
-    allUserMessages.value.unshift({
-      id: Date.now(),
-      content: text,
-      createdAt: now,
-      hasExecution: false,
-      assistantMessageId: undefined,
-    })
-    selectedUserIndex.value = 0
-
-    const userDisplay: DisplayMessage = {
-      role: 'user',
-      content: text,
-      attachments: files.map((f) => ({
-        name: f.name,
-        type: f.type.startsWith('image/') ? 'image' : 'file',
-      })),
+    // 1. 添加到前端队列展示（乐观更新）
+    const localId = Date.now()
+    const newItem: QueuedMessage = {
+      id: localId,
+      text,
+      files,
+      state: 'waiting',
+      createdAt: new Date().toISOString(),
     }
-    displayMessages.value.push(userDisplay)
-    messages.value.push({ role: 'user', content: text })
+    messageQueue.value.push(newItem)
 
-    await saveHistory(true)
-
-    const userMsgId = allUserMessages.value[0]?.id ?? Date.now()
-    initialSseAborted = false
-
-    // 初始流式状态设置（等 onTaskInfo 返回 taskID 后再完善）
-    streaming.value = true
-    streamingSessionId = sessionId
-    streamingText.value = ''
-    retrievalInfo.value = null
-    activeToolCalls.value = []
-    agentEvents.value = []
-    resetStreamBuffers()
-    setLiteMarkdownMode(true)
-    scrollToBottom()
-
+    // 2. POST 到后端队列 API
+    const attachments = files.map((f) => ({ name: f.name, type: f.type, size: f.size }))
     try {
-      streamController = await api.chatStream({
-        messages: [{ role: 'user' as const, content: text }],
-        files: files.length > 0 ? files : undefined,
-        ...getApiParams(),
-        useKnowledge: useKnowledge.value,
-        useMCP: useMCP.value,
-        sessionId,
-        onTaskInfo: (info) => {
-          if (info.taskId) {
-            // 设置按任务隔离的流式状态
-            setupTaskForStreaming(info.taskId, userMsgId)
-            // 切换到按 taskID 订阅，中止初始 SSE（避免多任务事件混合）
-            initialSseAborted = true
-            if (streamController) {
-              streamController.abort()
-              streamController = null
-            }
-            attachLiveTaskByTaskId(info.taskId)
-          }
-        },
-        onTaskQueued: (info) => {
-          // 后端评估为同项目任务，已排队
-          message.warning(info.message || '任务已排队')
-          // 添加到前端队列（用于 UI 展示）
-          messageQueue.value.push({
-            text,
-            files,
-            taskId: currentTaskId.value || undefined,
-            evaluation: info.reason,
-          })
-          // 清理流状态（后端已关闭 SSE 连接）
-          streaming.value = false
-          streamingSessionId = null
-          streamingText.value = ''
-          resetStreamBuffers()
-          streamController = null
-          // 移除刚添加的用户消息（因为还没开始执行）
-          if (displayMessages.value.length > 0) {
-            const last = displayMessages.value[displayMessages.value.length - 1]
-            if (last.role === 'user' && last.content === text) {
-              displayMessages.value.pop()
-              messages.value.pop()
-            }
-          }
-          // 移除 allUserMessages 中刚添加的条目
-          if (allUserMessages.value.length > 0 && allUserMessages.value[0].content === text) {
-            allUserMessages.value.shift()
-          }
-          // 刷新任务列表（后端已加入队列）
-          loadRunningTasks()
-        },
-        onText: (chunk: string) => {
-          if (initialSseAborted) return  // 初始 SSE 已让位给按任务订阅
-          streamingTextRaw += chunk
-          scheduleStreamFlush()
-          scrollToBottom()
-        },
-        onRetrieval: (info) => {
-          if (initialSseAborted) return
-          retrievalInfo.value = info
-        },
-        onTool: (event) => {
-          if (initialSseAborted) return
-          if (event.type === 'call') {
-            activeToolCalls.value.push({ tool: event.tool, status: 'calling', args: event.args })
-          } else if (event.type === 'result') {
-            const tc = activeToolCalls.value.find(
-              (t) => t.tool === event.tool && t.status === 'calling'
-            )
-            if (tc) {
-              tc.status = 'done'
-              tc.result = event.result
-            }
-          } else if (event.type === 'error') {
-            const tc = activeToolCalls.value.find(
-              (t) => t.tool === event.tool && t.status === 'calling'
-            )
-            if (tc) {
-              tc.status = 'error'
-              tc.error = event.error
-            }
-          }
-          scrollToBottom()
-        },
-        onAgent: (event) => {
-          if (initialSseAborted) return  // 初始 SSE 已让位，事件由按任务订阅处理
-          if (streamingSessionId !== sessionId) return
-          if (event.type === 'final_text') return
-          agentEventsRaw.push({
-            type: event.type as any,
-            round: event.round,
-            content: event.content,
-            tool: event.tool,
-            args: event.args,
-            result: event.result,
-            error: event.error,
-            description: (event as any).description,
-          })
-          scheduleStreamFlush()
-          scrollToBottom()
-        },
-        onDone: async () => {
-          if (initialSseAborted) return  // 初始 SSE 已让位
-          if (streamingSessionId !== sessionId) return
-          if (!streaming.value) return
-          scheduleStreamFlush(true)
-          // 清理按任务状态
-          const completedTaskId = activeTaskId.value || currentTaskId.value
-          if (completedTaskId) {
-            const ts = taskStreamStates.get(completedTaskId)
-            if (ts) {
-              ts.streaming = false
-              ts._textRaw = streamingTextRaw
-              taskFlushState(ts, true)
-            }
-            taskStreamStates.delete(completedTaskId)
-            taskToUserMsgId.delete(completedTaskId)
-            runningTasks.value = runningTasks.value.filter(t => t.taskId !== completedTaskId)
-          }
-          activeTaskId.value = ''
-          streamingSessionId = null
-          streaming.value = false
-          currentTaskId.value = ''
-          setLiteMarkdownMode(false)
-          streamingText.value = ''
-          activeToolCalls.value = []
-          agentEvents.value = []
-          resetStreamBuffers()
-          streamController = null
-          await loadHistory()
-          await loadUserMessages()
-          await loadSelectedSteps()
-          await loadRunningTasks()
-          scrollToBottom()
-          processQueue()
-        },
-        onError: (err: string) => {
-          if (initialSseAborted) return  // 初始 SSE 已让位
-          if (streamingSessionId !== sessionId) return
-          message.error(`AI 回复失败: ${err}`)
-          scheduleStreamFlush(true)
-          const partial = streamingTextRaw
-          const errorContent = partial ? partial + '\n\n⚠️ [回复中断]' : `⚠️ **请求失败**: ${err}`
-          displayMessages.value.push({
-            role: 'assistant',
-            content: errorContent,
-            agentEvents: agentEventsRaw.length > 0 ? agentEventsRaw.slice() : undefined,
-          })
-          messages.value.push({ role: 'assistant', content: errorContent })
-          saveHistory(true)
-          const failedTaskId = activeTaskId.value || currentTaskId.value
-          if (failedTaskId) {
-            taskStreamStates.delete(failedTaskId)
-            taskToUserMsgId.delete(failedTaskId)
-            runningTasks.value = runningTasks.value.filter(t => t.taskId !== failedTaskId)
-          }
-          activeTaskId.value = ''
-          streamingSessionId = null
-          streaming.value = false
-          currentTaskId.value = ''
-          setLiteMarkdownMode(false)
-          streamingText.value = ''
-          resetStreamBuffers()
-          streamController = null
-          scrollToBottom()
-          loadRunningTasks()
-          processQueue()
-        },
-      })
+      const result = await api.addMessageQueueItem(sessionId, text, attachments)
+      // 用后端返回的真实 ID 替换本地 ID
+      const item = messageQueue.value.find(q => q.id === localId)
+      if (item) {
+        item.id = result.id
+      }
+      console.log('[Queue] 消息已加入队列:', result.id)
+      // 确保队列轮询已启动
+      startQueuePolling()
     } catch (e: any) {
-      message.error(e.message || '发送失败')
-      streaming.value = false
+      console.error('[Queue] 加入队列失败:', e)
+      message.error(`加入队列失败: ${e.message || '未知错误'}`)
+      messageQueue.value = messageQueue.value.filter(q => q.id !== localId)
     }
   }
 
@@ -1619,19 +1597,6 @@ export function useChatSession() {
       e.preventDefault()
       handleSend()
     }
-  }
-
-  /** 处理消息队列：流式完成后自动取出下一条发送 */
-  function processQueue() {
-    if (streaming.value || messageQueue.value.length === 0) return
-    const next = messageQueue.value.shift()!
-    // 从数据库删除已取出的队列条目
-    if (next.id != null) {
-      api.deleteMessageQueueItem(next.id).catch((e: any) => {
-        console.warn('[Queue] 删除队列条目失败:', e)
-      })
-    }
-    doSend(next.text, next.files)
   }
 
   /** 手动删除队列中的某条消息（本地 + DB） */
@@ -1662,7 +1627,6 @@ export function useChatSession() {
     messageLogs.clear()
     allUserMessages.value = []
     selectedUserIndex.value = null
-    savedMessagesCount = 0
     streaming.value = false
     streamingText.value = ''
     retrievalInfo.value = null
@@ -1694,7 +1658,11 @@ export function useChatSession() {
       : api.stopChat(currentSessionId.value).catch((e) => {
           console.warn('[Stop] 停止后台任务失败:', e)
         })
-    stopPolling()
+    // 仅停止当前活跃任务的 SSE 订阅，不影响其他并行任务
+    if (stopTaskId) {
+      unsubscribeLive(stopTaskId)
+    }
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
     streamingSessionId = null
     scheduleStreamFlush(true)
     const partial = streamingTextRaw
@@ -1707,7 +1675,8 @@ export function useChatSession() {
         agentEvents: partialEvents.length > 0 ? partialEvents : undefined,
       })
       messages.value.push({ role: 'assistant', content: interruptedContent })
-      saveHistory(true)
+      // 注意：不调用 saveHistory。assistant 消息由后端 ChatStream 创建，
+      // 前端的中断提示只是临时 UI 状态。
     }
     // 清理活跃任务的按任务状态
     if (stopTaskId) {
@@ -1723,7 +1692,8 @@ export function useChatSession() {
     resetStreamBuffers()
     scrollToBottom()
     message.info('已中断执行')
-    clearMessageQueueLocalAndDb()
+    // 停止时只从前端队列移除运行中的项，不清空整个队列（保留等待中的任务）
+    messageQueue.value = messageQueue.value.filter(item => item.state !== 'running' && item.state !== 'evaluating')
     // 等待后端停止完成后再刷新历史（确保 stopped 状态已写入数据库）
     stopPromise.then(() => {
       loadHistory().then(() => loadUserMessages())
@@ -1770,7 +1740,9 @@ export function useChatSession() {
         streamController.abort()
         streamController = null
       }
-      stopPolling()
+      // 仅关闭该任务的 SSE 订阅，不影响其他活跃任务
+      unsubscribeLive(targetTaskId)
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
       streamingSessionId = null
       scheduleStreamFlush(true)
       const partial = streamingTextRaw
@@ -1783,7 +1755,8 @@ export function useChatSession() {
           agentEvents: partialEvents.length > 0 ? partialEvents : undefined,
         })
         messages.value.push({ role: 'assistant', content: interruptedContent })
-        saveHistory(true)
+        // assistant 消息由后端 ChatStream 持久化，前端中断提示只是临时 UI 状态，
+        // stopPromise 完成后 loadHistory 会从数据库重建。
       }
       activeTaskId.value = ''
       streaming.value = false
@@ -1793,7 +1766,8 @@ export function useChatSession() {
       agentEvents.value = []
       retrievalInfo.value = null
       resetStreamBuffers()
-      clearMessageQueueLocalAndDb()
+      // 停止时只从前端队列移除运行中的项，不清空整个队列（保留等待中的任务）
+      messageQueue.value = messageQueue.value.filter(item => item.state !== 'running' && item.state !== 'evaluating')
     }
 
     // 清理该任务的按任务状态
@@ -1809,6 +1783,7 @@ export function useChatSession() {
 
   /** 清理指定 taskID 的按任务状态 */
   function cleanupTaskState(taskId: string, isFullReset: boolean) {
+    unsubscribeLive(taskId)
     taskStreamStates.delete(taskId)
     taskToUserMsgId.delete(taskId)
     runningTasks.value = runningTasks.value.filter(t => t.taskId !== taskId)
@@ -1887,22 +1862,48 @@ export function useChatSession() {
     await loadSelectedSteps()
     await loadMessageQueue()
     await loadRunningTasks()  // 页面刷新后恢复运行中/排队任务列表
-    if (pendingIncompleteTask.value) {
-      pendingIncompleteTask.value = false
-      // 尝试按 taskID 重建订阅（多任务隔离）
-      const runningTask = runningTasks.value.find(t => t.state === 'running')
-      if (runningTask) {
-        // 为该任务初始化状态并订阅
-        const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id
-        if (uid) {
-          taskToUserMsgId.set(runningTask.taskId, uid)
-          const ts = createEmptyTaskState(uid)
-          ts.streaming = false  // 刷新后重连，非直接流式
-          taskStreamStates.set(runningTask.taskId, ts)
-          activeTaskId.value = runningTask.taskId
-          currentTaskId.value = runningTask.taskId
+
+    // 如果队列里有未完成的项，启动轮询同步状态
+    const hasActiveItems = messageQueue.value.some(q =>
+      q.state === 'waiting' || q.state === 'evaluating' || q.state === 'running'
+    )
+    if (hasActiveItems) {
+      startQueuePolling()
+    }
+
+    // 为队列中正在运行的任务建立 SSE 订阅（用于接收流式输出）
+    const runningQueueItems = messageQueue.value.filter(item => item.state === 'running' && item.taskId)
+    if (runningQueueItems.length > 0) {
+      for (const item of runningQueueItems) {
+        if (item.taskId) {
+          // 确保 taskToUserMsgId 和 taskStreamStates 已初始化
+          if (!taskToUserMsgId.has(item.taskId)) {
+            const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id ?? Date.now()
+            taskToUserMsgId.set(item.taskId, uid)
+            const ts = createEmptyTaskState(uid)
+            ts.streaming = true
+            taskStreamStates.set(item.taskId, ts)
+          }
+          attachLiveTaskByTaskId(item.taskId)
         }
-        attachLiveTaskByTaskId(runningTask.taskId)
+      }
+    } else if (pendingIncompleteTask.value) {
+      // 回退：按 sessionID 订阅
+      const activeRunningTasks = runningTasks.value.filter(t => t.state === 'running')
+      if (activeRunningTasks.length > 0) {
+        for (const rt of activeRunningTasks) {
+          // 确保 taskToUserMsgId 和 taskStreamStates 已初始化
+          if (!taskToUserMsgId.has(rt.taskId)) {
+            const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id
+            if (uid) {
+              taskToUserMsgId.set(rt.taskId, uid)
+              const ts = createEmptyTaskState(uid)
+              ts.streaming = false  // 刷新后重连，由 attachLiveTaskByTaskId 设为 true
+              taskStreamStates.set(rt.taskId, ts)
+            }
+          }
+          attachLiveTaskByTaskId(rt.taskId)
+        }
       } else {
         // 回退：按 sessionID 订阅
         attachLiveTaskBySessionId(currentSessionId.value)
@@ -1919,15 +1920,12 @@ export function useChatSession() {
       clearInterval(pollTimer)
       pollTimer = null
     }
-    if (saveTimer) {
-      clearTimeout(saveTimer)
-      saveTimer = null
-    }
-    if (liveSub) {
-      liveSub()
-      liveSub = null
-    }
+    for (const [, close] of liveSubs) close()
+    liveSubs.clear()
     removeVisibilityHandler()
+    // 停止队列轮询
+    stopQueuePolling()
+    unsubscribeQueueEvents()
   })
 
   return {
@@ -1975,7 +1973,6 @@ export function useChatSession() {
     handleDeleteUserMessage,
     handleNewChat,
     formatTime,
-    saveHistory,
     loadHistory,
     loadMessageLogs,
     loadSelectedSteps,
