@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>通用自主智能体架构设计</title>
+    <style>
+        :root {
+            --bg: #f8f9fa;
+            --fg: #1a1a2e;
+            --muted: #5a5a6e;
+            --border: #e2e8f0;
+            --accent: #2563eb;
+            --accent-light: #dbeafe;
+            --code-bg: #f1f5f9;
+            --sidebar-bg: #fff;
+            --shadow: 0 1px 3px rgba(0,0,0,0.08);
+            --radius: 8px;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background: var(--bg);
+            color: var(--fg);
+            line-height: 1.75;
+            font-size: 15px;
+        }
+        a { color: var(--accent); text-decoration: none; }
+        a:hover { text-decoration: underline; }
+
+        /* Layout */
+        .container {
+            display: flex;
+            max-width: 1400px;
+            margin: 0 auto;
+            min-height: 100vh;
+        }
+
+        /* Sidebar */
+        .sidebar {
+            width: 280px;
+            background: var(--sidebar-bg);
+            border-right: 1px solid var(--border);
+            padding: 24px 16px;
+            position: sticky;
+            top: 0;
+            height: 100vh;
+            overflow-y: auto;
+            flex-shrink: 0;
+        }
+        .sidebar-title {
+            font-size: 18px;
+            font-weight: 700;
+            color: var(--fg);
+            margin-bottom: 20px;
+            padding-bottom: 12px;
+            border-bottom: 2px solid var(--accent);
+        }
+        .toc { list-style: none; }
+        .toc li { margin: 2px 0; }
+        .toc a {
+            display: block;
+            padding: 6px 10px;
+            border-radius: 6px;
+            font-size: 13px;
+            color: var(--muted);
+            transition: all 0.15s;
+        }
+        .toc a:hover {
+            background: var(--accent-light);
+            color: var(--accent);
+            text-decoration: none;
+        }
+        .toc .toc-h2 { font-weight: 600; color: var(--fg); margin-top: 8px; }
+        .toc .toc-h3 { padding-left: 20px; font-size: 12px; }
+
+        /* Main Content */
+        .main {
+            flex: 1;
+            max-width: 860px;
+            padding: 40px 48px;
+            background: #fff;
+            margin: 0 auto;
+        }
+
+        /* Typography */
+        h1 {
+            font-size: 32px;
+            font-weight: 800;
+            margin-bottom: 8px;
+            color: var(--fg);
+            letter-spacing: -0.5px;
+        }
+        .subtitle {
+            font-size: 16px;
+            color: var(--muted);
+            margin-bottom: 40px;
+            padding-bottom: 24px;
+            border-bottom: 1px solid var(--border);
+        }
+        h2 {
+            font-size: 24px;
+            font-weight: 700;
+            margin: 48px 0 20px;
+            padding-bottom: 10px;
+            border-bottom: 2px solid var(--accent-light);
+            color: var(--fg);
+        }
+        h3 {
+            font-size: 18px;
+            font-weight: 600;
+            margin: 32px 0 14px;
+            color: var(--fg);
+        }
+        h4 {
+            font-size: 15px;
+            font-weight: 600;
+            margin: 24px 0 10px;
+            color: var(--muted);
+        }
+        p { margin-bottom: 14px; }
+
+        /* Code */
+        code {
+            font-family: "SF Mono", Monaco, "Cascadia Code", Consolas, monospace;
+            font-size: 13px;
+            background: var(--code-bg);
+            padding: 2px 6px;
+            border-radius: 4px;
+            color: #c7254e;
+        }
+        pre {
+            background: #1e293b;
+            color: #e2e8f0;
+            padding: 20px;
+            border-radius: var(--radius);
+            overflow-x: auto;
+            margin: 16px 0;
+            font-size: 13px;
+            line-height: 1.6;
+        }
+        pre code {
+            background: transparent;
+            color: inherit;
+            padding: 0;
+            font-size: 13px;
+        }
+
+        /* Tables */
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+            font-size: 14px;
+            box-shadow: var(--shadow);
+            border-radius: var(--radius);
+            overflow: hidden;
+        }
+        th {
+            background: var(--accent);
+            color: #fff;
+            font-weight: 600;
+            text-align: left;
+            padding: 12px 16px;
+        }
+        td {
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--border);
+            background: #fff;
+        }
+        tr:last-child td { border-bottom: none; }
+        tr:nth-child(even) td { background: #f8fafc; }
+
+        /* Lists */
+        ul, ol {
+            margin: 14px 0;
+            padding-left: 28px;
+        }
+        li { margin: 6px 0; }
+
+        /* Blockquote */
+        blockquote {
+            border-left: 4px solid var(--accent);
+            background: var(--accent-light);
+            padding: 16px 20px;
+            margin: 20px 0;
+            border-radius: 0 var(--radius) var(--radius) 0;
+            font-size: 14px;
+        }
+        blockquote p:last-child { margin-bottom: 0; }
+
+        /* Callouts */
+        .callout {
+            padding: 16px 20px;
+            border-radius: var(--radius);
+            margin: 20px 0;
+            font-size: 14px;
+        }
+        .callout-info {
+            background: #eff6ff;
+            border-left: 4px solid var(--accent);
+        }
+        .callout-warn {
+            background: #fffbeb;
+            border-left: 4px solid #f59e0b;
+        }
+
+        /* Mermaid-like diagrams with CSS */
+        .diagram {
+            background: #fff;
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 24px;
+            margin: 24px 0;
+            text-align: center;
+            font-family: monospace;
+            font-size: 13px;
+            line-height: 1.8;
+            overflow-x: auto;
+        }
+
+        /* Summary table */
+        .summary-grid {
+            display: grid;
+            grid-template-columns: 1fr 1.5fr 1fr;
+            gap: 12px;
+            margin: 20px 0;
+        }
+        .summary-card {
+            background: #fff;
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: 16px;
+            box-shadow: var(--shadow);
+        }
+        .summary-card h4 {
+            font-size: 13px;
+            color: var(--accent);
+            margin: 0 0 8px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .summary-card p {
+            font-size: 13px;
+            color: var(--muted);
+            margin: 0;
+        }
+
+        /* Responsive */
+        @media (max-width: 1024px) {
+            .sidebar { display: none; }
+            .main { padding: 24px; max-width: 100%; }
+        }
+
+        /* Anchor offset for fixed header */
+        h2[id], h3[id] { scroll-margin-top: 24px; }
+
+        /* Print */
+        @media print {
+            .sidebar { display: none; }
+            .main { max-width: 100%; padding: 20px; }
+            body { background: #fff; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Sidebar -->
+        <nav class="sidebar">
+            <div class="sidebar-title">目录</div>
+            <ul class="toc">
+                <li><a href="#sec1" class="toc-h2">1. 总体架构</a></li>
+                <li><a href="#sec2" class="toc-h2">2. 自主循环（ReAct）</a></li>
+                <li><a href="#sec2-1" class="toc-h3">2.1 循环阶段</a></li>
+                <li><a href="#sec2-2" class="toc-h3">2.2 终止条件</a></li>
+                <li><a href="#sec2-3" class="toc-h3">2.3 并发与解耦</a></li>
+                <li><a href="#sec3" class="toc-h2">3. 工具调用方式</a></li>
+                <li><a href="#sec3-1" class="toc-h3">3.1 为何不用原生 Function Calling</a></li>
+                <li><a href="#sec3-2" class="toc-h3">3.2 Markdown Step 方案</a></li>
+                <li><a href="#sec3-3" class="toc-h3">3.3 解析与容错</a></li>
+                <li><a href="#sec3-4" class="toc-h3">3.4 工具分层</a></li>
+                <li><a href="#sec4" class="toc-h2">4. 对话检索方式</a></li>
+                <li><a href="#sec4-1" class="toc-h3">4.1 检索范围（Scope）</a></li>
+                <li><a href="#sec4-2" class="toc-h3">4.2 为何需要检索历史</a></li>
+                <li><a href="#sec4-3" class="toc-h3">4.3 检索实现</a></li>
+                <li><a href="#sec5" class="toc-h2">5. 系统提示词设计</a></li>
+                <li><a href="#sec5-1" class="toc-h3">5.1 提示词结构</a></li>
+                <li><a href="#sec5-2" class="toc-h3">5.2 热更新</a></li>
+                <li><a href="#sec5-3" class="toc-h3">5.3 核心内容</a></li>
+                <li><a href="#sec6" class="toc-h2">6. 上下文长度管理</a></li>
+                <li><a href="#sec6-1" class="toc-h3">6.1 问题背景</a></li>
+                <li><a href="#sec6-2" class="toc-h3">6.2 四层防线</a></li>
+                <li><a href="#sec6-3" class="toc-h3">6.3 Token 估算</a></li>
+                <li><a href="#sec7" class="toc-h2">7. 如何保证准确调用工具</a></li>
+                <li><a href="#sec7-1" class="toc-h3">7.1 结构化输出约束</a></li>
+                <li><a href="#sec7-2" class="toc-h3">7.2 解析错误自愈</a></li>
+                <li><a href="#sec7-3" class="toc-h3">7.3 工具调用校验</a></li>
+                <li><a href="#sec7-4" class="toc-h3">7.4 思考与行动分离</a></li>
+                <li><a href="#sec7-5" class="toc-h3">7.5 动态工具注入</a></li>
+                <li><a href="#sec8" class="toc-h2">8. 任务状态与生命周期</a></li>
+                <li><a href="#sec9" class="toc-h2">9. 总结</a></li>
+            </ul>
+        </nav>
+
+        <!-- Main Content -->
+        <main class="main">
+            <h1>通用自主智能体架构设计</h1>
+            <p class="subtitle">
+                本文档描述一个与具体业务无关的通用自主智能体架构，核心设计目标为：
+                <strong>让大语言模型（LLM）通过结构化输出自主决策、调用工具、检索记忆，并在长对话中持续保持上下文可控。</strong>
+            </p>
+
+            <h2 id="sec1">1. 总体架构</h2>
+
+            <div class="diagram">
+┌─────────────────────────────────────────────────────────────┐
+│                        用户输入层                            │
+│              （文本 / 图片 / 文件 / 异步事件）                  │
+└─────────────────────────────────────────────────────────────┘
+                              ↓
+┌─────────────────────────────────────────────────────────────┐
+│                     智能体主循环 (agentLoop)                  │
+│  ┌─────────┐    ┌─────────┐    ┌─────────┐    ┌─────────┐  │
+│  │  决策   │ → │  行动   │ → │  观察   │ → │  反思   │  │
+│  │ think   │    │ execute │    │ result  │    │ think   │  │
+│  └─────────┘    └─────────┘    └─────────┘    └─────────┘  │
+│         ↑___________________________________________|        │
+│                          （循环直至 finish_task）             │
+└─────────────────────────────────────────────────────────────┘
+                              ↓
+┌─────────────────────────────────────────────────────────────┐
+│                      工具与记忆层                             │
+│   工具注册表 (MCP)    │    语义检索 (向量数据库)    │   持久化  │
+│   - executeTool      │    - searchMemory(scope)   │  执行日志 │
+│   - wait_for         │                            │  对话历史 │
+│   - finish_task      │                            │          │
+└─────────────────────────────────────────────────────────────┘
+            </div>
+
+            <h3>核心原则</h3>
+            <ol>
+                <li><strong>模型无关</strong>：不依赖 LLM 原生的 <code>tool_calls</code> / <code>function calling</code> 机制，任何支持文本补全的模型均可接入。</li>
+                <li><strong>状态外置</strong>：智能体本身无状态，所有工作记忆保存在对话消息列表中，持久化到数据库。</li>
+                <li><strong>上下文可控</strong>：在<strong>每次请求发送前</strong>主动压缩上下文，而非等模型返回 400 错误后再补救。</li>
+                <li><strong>错误自愈</strong>：解析失败、工具调用失败时，将错误信息回填给 LLM，让其自我纠正而非直接终止。</li>
+            </ol>
+
+            <h2 id="sec2">2. 自主循环（ReAct 模式）</h2>
+
+            <p>智能体采用经典的 <strong>ReAct</strong>（Reasoning + Acting）循环，每轮包含四个阶段：</p>
+
+            <h3 id="sec2-1">2.1 循环阶段</h3>
+            <table>
+                <thead>
+                    <tr><th>阶段</th><th>说明</th><th>对应 Step</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td><strong>决策 (Reasoning)</strong></td><td>LLM 分析当前状态，规划下一步行动</td><td><code>think</code></td></tr>
+                    <tr><td><strong>行动 (Acting)</strong></td><td>LLM 输出工具调用（一个或多个）</td><td><code>executeTool</code> / <code>searchMemory</code> / <code>wait_for</code></td></tr>
+                    <tr><td><strong>观察 (Observation)</strong></td><td>系统执行工具，将结果回填给 LLM</td><td>自动产生 <code>user</code> 角色消息</td></tr>
+                    <tr><td><strong>反思 (Reflection)</strong></td><td>LLM 评估结果，决定继续循环或结束</td><td><code>think</code> → 下一轮 / <code>finish_task</code></td></tr>
+                </tbody>
+            </table>
+
+            <h3 id="sec2-2">2.2 循环终止条件</h3>
+            <p>循环<strong>只能</strong>由 LLM 主动调用 <code>finish_task</code> 终止，不允许因以下原因提前退出：</p>
+            <ul>
+                <li><strong>LLM API 异常</strong>：捕获错误，将异常信息作为 <code>user</code> 消息回填，提示 LLM "请继续执行任务"。</li>
+                <li><strong>返回空内容</strong>：不插入催促语，直接构造一个空的 <code>think</code> step 进入下一轮重新请求。</li>
+                <li><strong>用户停止</strong>：通过 <code>context.Done()</code> 信号中断，推送 <code>observation(stop)</code> 后优雅退出。</li>
+            </ul>
+
+            <h3 id="sec2-3">2.3 并发与任务解耦</h3>
+            <p>智能体执行上下文与 HTTP/SSE 连接解耦：</p>
+            <ul>
+                <li>使用 <code>context.WithoutCancel</code> 创建独立任务上下文，页面刷新或网络断开不会杀死正在执行的任务。</li>
+                <li>任务只能通过显式的"停止按钮"触发 <code>taskCancel</code> 来终止。</li>
+            </ul>
+
+            <h2 id="sec3">3. 工具调用方式</h2>
+
+            <h3 id="sec3-1">3.1 为什么不使用原生 Function Calling</h3>
+            <p>大多数 LLM 提供原生的 <code>tool_calls</code> / <code>function calling</code> 机制，但存在以下问题：</p>
+            <ol>
+                <li><strong>模型锁定</strong>：不同厂商的 function calling 格式不统一（OpenAI、Claude、Gemini 格式各异）。</li>
+                <li><strong>灵活性差</strong>：原生机制通常要求模型在单次响应中输出所有工具调用，无法支持"思考 → 调用 → 等待结果 → 再思考"的交错模式。</li>
+                <li><strong>调试困难</strong>：原生调用隐藏在模型的特殊 token 中，难以查看和干预。</li>
+            </ol>
+
+            <h3 id="sec3-2">3.2 Markdown Step 代码块方案</h3>
+            <div class="callout callout-info">
+                <strong>核心设计</strong>：LLM 只输出 Markdown 格式的文本，工具调用写在 <code>```step</code> 围栏代码块中，由解析器拦截提取。
+            </div>
+
+            <p><strong>格式规范</strong>：</p>
+            <pre><code>```step
+{"name":"think","input":{"thought":"我需要先查询当前系统状态"}}
+```
+
+```step
+{"name":"executeTool","input":{"mcp_tool_name":"get_system_status","mcp_inputs":{},"description":"查询系统状态"}}
+```</code></pre>
+
+            <p><strong>规则约束</strong>（通过系统提示词强制）：</p>
+            <ol>
+                <li>每个 <code>```step</code> 块内必须是<strong>合法 JSON</strong>，禁止注释、尾随逗号、多余文字。</li>
+                <li><code>name</code> 为工具名，<code>input</code> 为参数对象。</li>
+                <li>一次回复可包含<strong>多个</strong> step 块，按顺序依次执行。</li>
+                <li><code>think</code> 和 <code>executeTool</code> <strong>不能</strong>在同一次回复中混用（先思考，再行动）。</li>
+                <li>禁止使用 <code>&lt;|tool_calls|&gt;</code>、<code>&lt;function_call&gt;</code> 等模型内置特殊 token。</li>
+                <li>step 块之外不可以写任何文字。</li>
+            </ol>
+
+            <h3 id="sec3-3">3.3 解析与容错</h3>
+            <pre><code>LLM 输出 Markdown
+      ↓
+[goldmark 解析器] 遍历 AST，提取所有 language="step" 的 FencedCodeBlock
+      ↓
+[JSON 解析] 尝试直接解析
+      ↓ 失败
+[jsonrepair 修复] 自动处理：控制字符、反引号、单引号、尾随逗号、注释、截断 JSON 等
+      ↓ 仍失败
+[错误反馈] 将具体错误信息（含原始内容前 300 字符）作为 observation 回填给 LLM，让其自我纠正</code></pre>
+
+            <h3 id="sec3-4">3.4 工具分层</h3>
+            <table>
+                <thead>
+                    <tr><th>层级</th><th>工具</th><th>说明</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td rowspan="4"><strong>核心元工具</strong></td><td><code>think</code></td><td>记录思考过程，不产生副作用</td></tr>
+                    <tr><td><code>searchMemory</code></td><td>语义检索，查询对话历史或工具定义</td></tr>
+                    <tr><td><code>wait_for</code></td><td>暂停循环，等待异步事件（最长 300 秒）</td></tr>
+                    <tr><td><code>finish_task</code></td><td>终止循环，输出最终结果</td></tr>
+                    <tr><td><strong>执行入口</strong></td><td><code>executeTool</code></td><td>所有业务工具的<strong>统一调用入口</strong></td></tr>
+                    <tr><td><strong>业务工具</strong></td><td>（动态注册）</td><td>通过 MCP（Model Context Protocol）注册的外部工具</td></tr>
+                </tbody>
+            </table>
+
+            <div class="callout callout-warn">
+                <strong>关键约束</strong>：除核心元工具外，LLM <strong>不允许</strong>直接调用任何业务工具。正确流程：<br><br>
+                1. <code>searchMemory(scope: "tools", query: "我要做的事")</code> → 获取工具名和参数格式<br>
+                2. <code>executeTool(mcp_tool_name: "&lt;工具名&gt;", mcp_inputs: { ...参数 })</code> → 执行
+            </div>
+
+            <h2 id="sec4">4. 对话检索方式（Memory）</h2>
+
+            <h3 id="sec4-1">4.1 检索范围（Scope）</h3>
+            <p><code>searchMemory</code> 支持多维度检索，通过 <code>scope</code> 参数区分：</p>
+            <table>
+                <thead>
+                    <tr><th>Scope</th><th>检索内容</th><th>用途</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td><code>chat</code></td><td>当前会话的对话消息 + 执行日志（含思考过程、工具参数、返回结果）</td><td>回顾历史步骤、找回被归档的早期上下文</td></tr>
+                    <tr><td><code>tools</code></td><td>所有已注册工具的 JSON Schema 定义</td><td>查询工具名称和参数格式</td></tr>
+                    <tr><td><code>servers</code></td><td>服务器配置列表</td><td>查询连接信息</td></tr>
+                    <tr><td><code>all</code></td><td>以上全部</td><td>通用搜索</td></tr>
+                </tbody>
+            </table>
+
+            <h3 id="sec4-2">4.2 为什么需要检索对话历史</h3>
+            <p>在长循环中，早期步骤会被<strong>归档</strong>（从上下文中移除以控制长度），但完整内容已持久化到数据库。当 LLM 需要回忆：</p>
+            <ul>
+                <li>"之前读取的文件内容是什么？"</li>
+                <li>"上一步命令的输出结果？"</li>
+                <li>"之前搜索到的关键信息？"</li>
+            </ul>
+            <p>时，可以通过 <code>searchMemory(scope: "chat")</code> 检索，而非凭空猜测。</p>
+
+            <h3 id="sec4-3">4.3 检索实现</h3>
+            <p>采用<strong>向量语义检索</strong>（Vector Similarity Search）：</p>
+            <ol>
+                <li>对话消息和执行日志在写入时，通过 Embedding 模型（ONNX 本地运行）生成向量。</li>
+                <li>检索时将 <code>query</code> 向量化，计算余弦相似度，返回最相关的 <code>limit</code> 条记录。</li>
+                <li>支持 <code>cross_session</code> 参数跨会话检索历史知识。</li>
+            </ol>
+
+            <h2 id="sec5">5. 系统提示词设计</h2>
+
+            <h3 id="sec5-1">5.1 提示词结构</h3>
+            <p>系统提示词由以下部分动态拼接而成（每轮循环前重新注入）：</p>
+            <pre><code>[基础系统提示词] (agent_system.md)
+    ↓
+[最近对话历史] (最近 5 轮，按时间倒序)
+    ↓
+[工具定义列表] (toolsBlock，当前可用工具的 JSON Schema)
+    ↓
+[评估备注] (EvalNote，任务评估阶段检索到的环境状态)
+    ↓
+[归档提示] (如上下文被压缩过，提示 LLM 可通过 searchMemory 检索)</code></pre>
+
+            <h3 id="sec5-2">5.2 提示词热更新</h3>
+            <p>系统提示词支持<strong>运行时热更新</strong>，无需重启服务：</p>
+            <ol>
+                <li>优先读取外部文件 <code>&lt;数据目录&gt;/prompts/agent_system.md</code>（用户可编辑）。</li>
+                <li>文件不存在时，回退到编译时内嵌的默认版本。</li>
+                <li>使用 <code>sync.Once</code> 懒加载并缓存，首次调用时读取文件。</li>
+            </ol>
+
+            <h3 id="sec5-3">5.3 提示词核心内容</h3>
+            <p>基础提示词定义了智能体的角色、行为规范和输出格式：</p>
+            <ul>
+                <li><strong>角色定位</strong>：具备自主思考和工具调用能力的智能体，对产出负责。</li>
+                <li><strong>行为规范</strong>：
+                    <ol>
+                        <li>决策前必须先 <code>think</code></li>
+                        <li>行动通过 <code>executeTool</code> 执行</li>
+                        <li>行动后必须再次 <code>think</code> 评估结果</li>
+                        <li>任务完成时调用 <code>finish_task</code></li>
+                        <li>需要等待异步结果时调用 <code>wait_for</code></li>
+                        <li>遗忘历史时调用 <code>searchMemory(scope: "chat")</code></li>
+                    </ol>
+                </li>
+                <li><strong>输出格式</strong>：严格的 <code>```step</code> JSON 代码块规范。</li>
+            </ul>
+
+            <h2 id="sec6">6. 上下文长度管理</h2>
+
+            <h3 id="sec6-1">6.1 问题背景</h3>
+            <p>智能体循环中，每轮都会追加 <code>assistant</code>（LLM 输出）和 <code>user</code>（工具结果）消息。几十轮后上下文轻松突破模型上限（如 128K tokens）。</p>
+            <div class="callout callout-warn">
+                <strong>常见错误做法</strong>：仅在 LLM 返回 400 错误后检查 <code>usage.total_tokens</code>，此时超限的请求已经失败了。
+            </div>
+
+            <h3 id="sec6-2">6.2 四层防线</h3>
+            <p>本方案采用<strong>请求前预压缩</strong>策略，在每次调用 LLM 前将上下文压到安全范围。</p>
+
+            <h4>第一层：单条消息硬截断</h4>
+            <table>
+                <thead>
+                    <tr><th>类型</th><th>上限</th><th>处理方式</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td>普通消息</td><td>60,000 字符</td><td>保留头 70% + 尾 20%，中间标注省略</td></tr>
+                    <tr><td>工具结果</td><td>40,000 字符</td><td>同上，并提示可通过 <code>searchMemory</code> 查看完整内容</td></tr>
+                </tbody>
+            </table>
+            <p><strong>注意</strong>：截断仅影响进入 LLM 上下文的那一份。完整结果仍通过 SSE 推送给前端，并持久化到 <code>execution_logs</code> 表中。</p>
+
+            <h4>第二层：循环归档早期步骤</h4>
+            <p>按 <strong>assistant 消息分组</strong>（一组 = 一条 assistant 消息 + 其后的 tool 结果消息），保留最近 N 组，其余从上下文中移除：</p>
+            <pre><code>保留组数逐级递减：6 → 4 → 2 → 1（至少保留当前轮）</code></pre>
+            <p>被移除的步骤已完整保存到数据库，系统提示词中注入归档提示：</p>
+            <blockquote>
+                由于上下文长度限制，较早的步骤已从上下文中移除。如需回忆，请调用 searchMemory(scope: chat) 检索。
+            </blockquote>
+
+            <h4>第三层：激进截断（保底）</h4>
+            <p>若归档后仍超限，对剩余最大的 <code>tool</code> 消息做激进截断：</p>
+            <ul>
+                <li>先压到 8,000 字符</li>
+                <li>仍超限则压到 2,000 字符</li>
+                <li>最终保底 500 字符</li>
+            </ul>
+
+            <h4>第四层：裁剪系统提示词（最后手段）</h4>
+            <p>优先砍掉系统提示词中的知识库检索结果段落（<code>## 知识库检索结果</code>、<code>## 代码链路</code>）。</p>
+
+            <h3 id="sec6-3">6.3 Token 估算策略</h3>
+            <p>由于请求前无法获知真实 token 数，采用<strong>保守估算</strong>：</p>
+            <pre><code>- ASCII 字符：约 4 字符 = 1 token
+- 非 ASCII（中文等）：约 1 字符 = 1 token
+- 每条消息固定开销：4 token（role + 分隔符）
+- 图片：固定 1000 token（base64 长度不代表实际 token 数）</code></pre>
+            <p>触发阈值：<code>128K * 0.8 = 102,400 tokens</code>，预留 32K 给模型输出。</p>
+            <p>请求发出后，如果实际 <code>usage.total_tokens</code> 仍超阈值，追加一次压缩并记录日志。</p>
+
+            <h2 id="sec7">7. 如何保证 AI 准确调用工具</h2>
+
+            <h3 id="sec7-1">7.1 结构化输出约束</h3>
+            <p>通过系统提示词<strong>严格限定</strong>输出格式：</p>
+            <ul>
+                <li>只能输出 <code>```step</code> 代码块</li>
+                <li>块内必须是合法 JSON</li>
+                <li>禁止在 step 块外写任何文字</li>
+            </ul>
+
+            <h3 id="sec7-2">7.2 解析错误自愈</h3>
+            <p>当 LLM 输出不符合规范时：</p>
+            <ol>
+                <li><strong>自动修复</strong>：<code>jsonrepair</code> 库处理常见语法错误（控制字符、反引号、单引号、尾随逗号、注释等）。</li>
+                <li><strong>错误反馈</strong>：若修复失败，将具体错误信息（含原始内容片段）作为 <code>user</code> 消息回填：
+                    <blockquote>
+                        你的 ```step 代码块 JSON 解析失败，请修正语法后重新输出。常见原因：字符串内未转义的换行符、使用反引号而非双引号、尾随逗号。
+                    </blockquote>
+                </li>
+                <li><strong>继续循环</strong>：LLM 收到反馈后会自我纠正，进入下一轮重新输出。</li>
+            </ol>
+
+            <h3 id="sec7-3">7.3 工具调用校验</h3>
+            <table>
+                <thead>
+                    <tr><th>校验点</th><th>处理方式</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td>工具名不存在</td><td>返回错误："工具不存在，请检查拼写或通过 searchMemory 查询"</td></tr>
+                    <tr><td>直接调用业务工具</td><td>拒绝并提示："请通过 executeTool 调用"</td></tr>
+                    <tr><td>参数缺失</td><td>由工具实现层校验，返回具体缺失字段</td></tr>
+                    <tr><td>工具执行失败</td><td>将错误信息作为 observation 回填，让 LLM 决定是否重试或换方案</td></tr>
+                </tbody>
+            </table>
+
+            <h3 id="sec7-4">7.4 思考与行动分离</h3>
+            <p>系统提示词规定：<code>think</code> 和 <code>executeTool</code> <strong>不能</strong>在同一次回复中混用。这强制 LLM 遵循"先思考后行动"的原则，减少冲动调用错误工具的概率。</p>
+
+            <h3 id="sec7-5">7.5 动态工具注入</h3>
+            <p>每轮循环前，将当前可用工具的 JSON Schema 动态注入系统提示词（<code>toolsBlock</code>），确保 LLM 始终基于最新的工具列表做决策。工具定义包含：</p>
+            <ul>
+                <li><code>name</code>：工具名</li>
+                <li><code>description</code>：功能描述</li>
+                <li><code>parameters</code>：参数 Schema（类型、描述、是否必填）</li>
+            </ul>
+
+            <h2 id="sec8">8. 任务状态与生命周期</h2>
+
+            <h3>状态流转</h3>
+            <pre><code>用户输入
+   ↓
+[evaluating] ──→ LLM 评估是否相关 / 是否有依赖
+   ↓ (无依赖 或 依赖已完成)
+[running] ─────→ 进入 agentLoop 执行
+   ↓
+[done] ────────→ finish_task 或自然完成
+   ↓
+[failed] ──────→ 执行异常或 LLM 调用失败</code></pre>
+
+            <h3>队列与依赖</h3>
+            <ul>
+                <li>任务提交到消息队列，按 FIFO 顺序处理。</li>
+                <li>支持任务依赖：<code>depends_on</code> 指向另一个消息 ID，依赖任务完成后才启动当前任务。</li>
+                <li>快速路径：如果队列中没有运行中的任务，新任务<strong>跳过 evaluating</strong>，直接进入 running。</li>
+            </ul>
+
+            <h3>持久化</h3>
+            <p>每轮循环的关键事件（思考、工具调用、观察结果、错误）实时持久化到 <code>execution_logs</code> 表：</p>
+            <ul>
+                <li>支持按会话、消息、轮次查询</li>
+                <li>支持语义检索（向量搜索）</li>
+                <li>任务完成后保留 10 分钟，供前端回放和异步查询</li>
+            </ul>
+
+            <h2 id="sec9">9. 总结</h2>
+            <p>本方案的核心设计思想可以概括为：<strong>用 Markdown 做协议，用消息做状态，用数据库做记忆，用预压缩做保障。</strong></p>
+
+            <table>
+                <thead>
+                    <tr><th>设计点</th><th>实现方式</th><th>优势</th></tr>
+                </thead>
+                <tbody>
+                    <tr><td>工具调用</td><td>Markdown <code>```step</code> JSON 代码块</td><td>模型无关、可调试、易扩展</td></tr>
+                    <tr><td>循环控制</td><td>LLM 自主决策 + <code>finish_task</code> 终止</td><td>避免硬编码轮次限制</td></tr>
+                    <tr><td>错误处理</td><td>解析错误回填 + LLM 自我纠正</td><td>不依赖模型完美输出</td></tr>
+                    <tr><td>上下文管理</td><td>请求前四级压缩 + 语义检索回补</td><td>支持百轮以上长对话</td></tr>
+                    <tr><td>记忆检索</td><td>向量语义搜索 + 多 scope 隔离</td><td>精准召回历史信息</td></tr>
+                    <tr><td>异步等待</td><td><code>wait_for</code> + 信箱机制</td><td>避免轮询消耗上下文</td></tr>
+                    <tr><td>提示词</td><td>外部文件热加载 + 动态拼接</td><td>运行时可调优</td></tr>
+                </tbody>
+            </table>
+
+            <p style="margin-top: 40px; padding-top: 24px; border-top: 1px solid var(--border); color: var(--muted); font-size: 14px;">
+                这套架构不仅适用于当前场景，也可以作为通用自主智能体的参考实现，迁移到客服机器人、数据分析助手、运维自动化等其他领域。
+            </p>
+        </main>
+    </div>
+</body>
+</html>
