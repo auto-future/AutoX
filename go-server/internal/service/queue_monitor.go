@@ -124,43 +124,54 @@ func processQueueItem(item dao.MessageQueueItem) {
 	}
 	log.Printf("[QueueMonitor] 开始处理队列项 %d (messageID=%d): %s", item.ID, item.MessageID, truncateStr(userInput, 50))
 
-	// 1. 更新状态为 evaluating
-	if err := dao.UpdateMessageState(item.MessageID, dao.QueueStateEvaluating); err != nil {
-		log.Printf("[QueueMonitor] 更新状态为 evaluating 失败: %v", err)
-		return
-	}
-
-	// 2. 提交给 TaskManager 评估（使用 message_id 作为任务标识）
 	tm := GetTaskManager()
-	submitResult := tm.Submit(item.MessageID, item.SessionID, userInput)
-	log.Printf("[QueueMonitor] 评估完成: messageID=%d, state=%s, dependsOn=%d",
-		submitResult.MessageID, submitResult.State, submitResult.DependsOnMessage)
 
-	// 3. 根据评估结果更新队列状态
-	switch submitResult.State {
-	case TaskStateReady:
-		// 可以直接执行
+	// 快速路径：没有运行中的任务，直接跳过评估进入 running
+	if len(tm.GetRunningTasks()) == 0 {
+		log.Printf("[QueueMonitor] 无运行中任务，直接进入 running: messageID=%d", item.MessageID)
 		if err := dao.UpdateMessageState(item.MessageID, dao.QueueStateRunning); err != nil {
 			log.Printf("[QueueMonitor] 更新状态为 running 失败: %v", err)
 			return
 		}
-		// 推送队列状态变更事件
 		PushQueueEvent(item.SessionID, QueueEvent{
 			Type:      "queue_item_running",
 			QueueID:   item.ID,
 			MessageID: item.MessageID,
 		})
+		// 创建任务并直接执行（跳过 LLM 评估）
+		tm.SubmitWithoutEval(item.MessageID, item.SessionID, userInput)
+		executeQueueItem(item, nil)
+		return
+	}
 
-		// 启动执行
+	// 有运行中的任务，需要 LLM 评估是否相关
+	if err := dao.UpdateMessageState(item.MessageID, dao.QueueStateEvaluating); err != nil {
+		log.Printf("[QueueMonitor] 更新状态为 evaluating 失败: %v", err)
+		return
+	}
+
+	submitResult := tm.Submit(item.MessageID, item.SessionID, userInput)
+	log.Printf("[QueueMonitor] 评估完成: messageID=%d, state=%s, dependsOn=%d",
+		submitResult.MessageID, submitResult.State, submitResult.DependsOnMessage)
+
+	switch submitResult.State {
+	case TaskStateReady:
+		if err := dao.UpdateMessageState(item.MessageID, dao.QueueStateRunning); err != nil {
+			log.Printf("[QueueMonitor] 更新状态为 running 失败: %v", err)
+			return
+		}
+		PushQueueEvent(item.SessionID, QueueEvent{
+			Type:      "queue_item_running",
+			QueueID:   item.ID,
+			MessageID: item.MessageID,
+		})
 		executeQueueItem(item, submitResult)
 
 	case TaskStateQueued:
-		// 需要等待依赖任务完成
 		if err := dao.UpdateQueueItemDepends(item.MessageID, dao.QueueStateWaiting, submitResult.DependsOnMessage); err != nil {
 			log.Printf("[QueueMonitor] 更新状态为 waiting(依赖) 失败: %v", err)
 			return
 		}
-		// 推送排队事件
 		PushQueueEvent(item.SessionID, QueueEvent{
 			Type:        "queue_item_queued",
 			QueueID:     item.ID,
@@ -171,7 +182,6 @@ func processQueueItem(item dao.MessageQueueItem) {
 
 	default:
 		log.Printf("[QueueMonitor] 未知的任务状态: %s", submitResult.State)
-		// 评估失败，标记为 failed（保留在数据库）
 		dao.UpdateMessageState(item.MessageID, dao.QueueStateFailed)
 		PushQueueEvent(item.SessionID, QueueEvent{
 			Type:    "queue_item_failed",
