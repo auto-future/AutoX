@@ -31,7 +31,7 @@ const (
 	TaskStateReady      TaskState = "ready"       // 评估完成，可以运行
 	TaskStateRunning    TaskState = "running"     // 正在运行
 	TaskStateQueued     TaskState = "queued"      // 排队中（等待依赖任务完成）
-	TaskStateCompleted  TaskState = "completed"   // 已完成
+	TaskStateDone       TaskState = "done"        // 已完成
 	TaskStateFailed     TaskState = "failed"      // 失败
 	TaskStateStopped    TaskState = "stopped"      // 已停止
 )
@@ -414,7 +414,7 @@ func (tm *TaskManager) CompleteTask(messageID int64, totalRounds int) {
 		tm.mu.Unlock()
 		return
 	}
-	task.State = TaskStateCompleted
+	task.State = TaskStateDone
 	task.FinishedAt = time.Now()
 	task.TotalRounds = totalRounds
 	tm.mu.Unlock()
@@ -572,7 +572,7 @@ func (tm *TaskManager) CleanupOldTasks(maxAge time.Duration) int {
 	now := time.Now()
 	count := 0
 	for id, t := range tm.tasks {
-		if t.State == TaskStateCompleted || t.State == TaskStateFailed || t.State == TaskStateStopped {
+		if t.State == TaskStateDone || t.State == TaskStateFailed || t.State == TaskStateStopped {
 			if !t.FinishedAt.IsZero() && now.Sub(t.FinishedAt) > maxAge {
 				delete(tm.tasks, id)
 				count++
