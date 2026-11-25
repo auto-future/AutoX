@@ -59,14 +59,14 @@ func recoverStuckQueueItems() {
 	if items, err := dao.ListQueueItemsByState(dao.QueueStateEvaluating); err == nil {
 		for _, item := range items {
 			log.Printf("[QueueMonitor] 恢复卡住的 evaluating 队列项 %d (messageID=%d)", item.ID, item.MessageID)
-			dao.UpdateQueueItemState(item.ID, dao.QueueStateWaiting)
+			dao.UpdateMessageState(item.MessageID, dao.QueueStateWaiting)
 		}
 	}
 	// 恢复 running 状态（应用重启后任务已不在运行，需要重新执行）
 	if items, err := dao.ListQueueItemsByState(dao.QueueStateRunning); err == nil {
 		for _, item := range items {
 			log.Printf("[QueueMonitor] 恢复卡住的 running 队列项 %d (messageID=%d)", item.ID, item.MessageID)
-			dao.UpdateQueueItemState(item.ID, dao.QueueStateWaiting)
+			dao.UpdateMessageState(item.MessageID, dao.QueueStateWaiting)
 		}
 	}
 }
@@ -96,7 +96,7 @@ func processQueueItems() {
 			if err != nil || depItem == nil {
 				// 依赖任务不存在，可以直接执行
 				log.Printf("[QueueMonitor] 队列项 %d 的依赖 %d 不存在，直接执行", item.ID, item.DependsOn)
-				dao.UpdateQueueItemDepends(item.ID, dao.QueueStateWaiting, 0)
+				dao.UpdateQueueItemDepends(item.MessageID, dao.QueueStateWaiting, 0)
 				item.DependsOn = 0 // 清除依赖
 			} else if depItem.State != dao.QueueStateDone {
 				// 依赖任务还没完成，跳过这个
@@ -105,7 +105,7 @@ func processQueueItems() {
 			}
 			// 依赖已完成，清除依赖关系，继续评估
 			log.Printf("[QueueMonitor] 队列项 %d 的依赖 %d 已完成，开始评估", item.ID, item.DependsOn)
-			dao.UpdateQueueItemDepends(item.ID, dao.QueueStateWaiting, 0)
+			dao.UpdateQueueItemDepends(item.MessageID, dao.QueueStateWaiting, 0)
 			item.DependsOn = 0
 		}
 
@@ -125,7 +125,7 @@ func processQueueItem(item dao.MessageQueueItem) {
 	log.Printf("[QueueMonitor] 开始处理队列项 %d (messageID=%d): %s", item.ID, item.MessageID, truncateStr(userInput, 50))
 
 	// 1. 更新状态为 evaluating
-	if err := dao.UpdateQueueItemState(item.ID, dao.QueueStateEvaluating); err != nil {
+	if err := dao.UpdateMessageState(item.MessageID, dao.QueueStateEvaluating); err != nil {
 		log.Printf("[QueueMonitor] 更新状态为 evaluating 失败: %v", err)
 		return
 	}
@@ -140,7 +140,7 @@ func processQueueItem(item dao.MessageQueueItem) {
 	switch submitResult.State {
 	case TaskStateReady:
 		// 可以直接执行
-		if err := dao.UpdateQueueItemState(item.ID, dao.QueueStateRunning); err != nil {
+		if err := dao.UpdateMessageState(item.MessageID, dao.QueueStateRunning); err != nil {
 			log.Printf("[QueueMonitor] 更新状态为 running 失败: %v", err)
 			return
 		}
@@ -156,7 +156,7 @@ func processQueueItem(item dao.MessageQueueItem) {
 
 	case TaskStateQueued:
 		// 需要等待依赖任务完成
-		if err := dao.UpdateQueueItemDepends(item.ID, dao.QueueStateWaiting, submitResult.DependsOnMessage); err != nil {
+		if err := dao.UpdateQueueItemDepends(item.MessageID, dao.QueueStateWaiting, submitResult.DependsOnMessage); err != nil {
 			log.Printf("[QueueMonitor] 更新状态为 waiting(依赖) 失败: %v", err)
 			return
 		}
@@ -172,7 +172,7 @@ func processQueueItem(item dao.MessageQueueItem) {
 	default:
 		log.Printf("[QueueMonitor] 未知的任务状态: %s", submitResult.State)
 		// 评估失败，标记为 failed（保留在数据库）
-		dao.UpdateQueueItemState(item.ID, dao.QueueStateFailed)
+		dao.UpdateMessageState(item.MessageID, dao.QueueStateFailed)
 		PushQueueEvent(item.SessionID, QueueEvent{
 			Type:    "queue_item_failed",
 			QueueID: item.ID,
@@ -188,7 +188,7 @@ func executeQueueItem(item dao.MessageQueueItem, submitResult *TaskSubmitResult)
 	userInput, err := dao.GetMessageContent(item.MessageID)
 	if err != nil {
 		log.Printf("[QueueMonitor] 获取消息内容失败: %v", err)
-		dao.UpdateQueueItemState(item.ID, dao.QueueStateFailed)
+		dao.UpdateMessageState(item.MessageID, dao.QueueStateFailed)
 		return
 	}
 
@@ -214,7 +214,7 @@ func executeQueueItem(item dao.MessageQueueItem, submitResult *TaskSubmitResult)
 	if err != nil {
 		log.Printf("[QueueMonitor] ChatStream 执行失败: %v", err)
 		// 执行失败，标记为 failed（保留在数据库）
-		dao.UpdateQueueItemState(item.ID, dao.QueueStateFailed)
+		dao.UpdateMessageState(item.MessageID, dao.QueueStateFailed)
 		PushQueueEvent(item.SessionID, QueueEvent{
 			Type:      "queue_item_failed",
 			QueueID:   item.ID,
@@ -230,7 +230,7 @@ func executeQueueItem(item dao.MessageQueueItem, submitResult *TaskSubmitResult)
 			// 事件已由 ChatStream 内部推送到 SSE
 		}
 		// 执行完成，标记为 done（保留在数据库，不删除）
-		dao.UpdateQueueItemState(item.ID, dao.QueueStateDone)
+		dao.UpdateMessageState(item.MessageID, dao.QueueStateDone)
 		PushQueueEvent(item.SessionID, QueueEvent{
 			Type:      "queue_item_done",
 			QueueID:   item.ID,

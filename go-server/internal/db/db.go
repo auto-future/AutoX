@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
   role       TEXT NOT NULL,
   content    TEXT,
+  state      TEXT NOT NULL DEFAULT 'completed',
   created_at TEXT DEFAULT (datetime('now'))
 );
 
@@ -268,7 +269,6 @@ CREATE TABLE IF NOT EXISTS message_queue (
   session_id  TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
   message_id  INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
   attachments TEXT NOT NULL DEFAULT '[]',
-  state       TEXT NOT NULL DEFAULT 'waiting',
   depends_on  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
   sort_order  INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT DEFAULT (datetime('now')),
@@ -325,7 +325,7 @@ func initTables(d *sql.DB) error {
 	// 迁移后创建依赖新列的索引（不能在 schema 中创建，因为旧库可能缺少这些列）
 	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_message ON message_queue(message_id)")
 	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_depends ON message_queue(depends_on)")
-	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_state ON message_queue(state)")
+	d.Exec("CREATE INDEX IF NOT EXISTS idx_chat_messages_state ON chat_messages(state)")
 	// 迁移：删除已废弃的 task_records 和 token_stats 表
 	d.Exec("DROP TABLE IF EXISTS token_stats")
 	d.Exec("DROP TABLE IF EXISTS task_records")
@@ -524,7 +524,6 @@ func ensureColumn(d *sql.DB, table, column, colType string) error {
 func migrateMessageQueue(d *sql.DB) error {
 	// 补充缺失列
 	cols := []struct{ name, typ string }{
-		{"state", "TEXT NOT NULL DEFAULT 'waiting'"},
 		{"message_id", "INTEGER"},
 		{"depends_on", "INTEGER"},
 		{"updated_at", "TEXT DEFAULT (datetime('now'))"},
@@ -534,8 +533,40 @@ func migrateMessageQueue(d *sql.DB) error {
 			return fmt.Errorf("migrate message_queue column %s: %w", c.name, e)
 		}
 	}
-	// 重建表以移除废弃的 task_id 和 text 列
+	// 将 message_queue.state 迁移到 chat_messages.state
+	migrateStateToChatMessages(d)
+	// 重建 message_queue 表以移除废弃列（task_id, text, state）
 	return rebuildMessageQueueTable(d)
+}
+
+// migrateStateToChatMessages 将 message_queue 表的 state 数据同步到 chat_messages 表
+func migrateStateToChatMessages(d *sql.DB) {
+	// 确保 chat_messages 有 state 列
+	ensureColumn(d, "chat_messages", "state", "TEXT NOT NULL DEFAULT 'completed'")
+	// 检查 message_queue 是否有 state 列
+	rows, e := d.Query("PRAGMA table_info(message_queue)")
+	if e != nil {
+		return
+	}
+	defer rows.Close()
+	hasState := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk)
+		if name == "state" {
+			hasState = true
+		}
+	}
+	if !hasState {
+		return
+	}
+	// 将 message_queue 中每条记录的 state 同步到对应的 chat_messages
+	d.Exec(`UPDATE chat_messages SET state = (
+		SELECT mq.state FROM message_queue mq WHERE mq.message_id = chat_messages.id
+	) WHERE id IN (SELECT message_id FROM message_queue WHERE message_id > 0)`)
 }
 
 // rebuildMessageQueueTable 重建 message_queue 表以移除废弃列
@@ -552,21 +583,19 @@ func rebuildMessageQueueTable(d *sql.DB) error {
 			session_id  TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
 			message_id  INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
 			attachments TEXT NOT NULL DEFAULT '[]',
-			state       TEXT NOT NULL DEFAULT 'waiting',
 			depends_on  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
 			sort_order  INTEGER NOT NULL DEFAULT 0,
 			created_at  TEXT DEFAULT (datetime('now')),
 			updated_at  TEXT DEFAULT (datetime('now'))
 		)`,
-		`INSERT INTO message_queue_new (id, session_id, message_id, attachments, state, depends_on, sort_order, created_at, updated_at)
-		 SELECT id, session_id, COALESCE(message_id, 0), COALESCE(attachments, '[]'), COALESCE(state, 'waiting'), depends_on, sort_order, created_at, COALESCE(updated_at, datetime('now'))
+		`INSERT INTO message_queue_new (id, session_id, message_id, attachments, depends_on, sort_order, created_at, updated_at)
+		 SELECT id, session_id, COALESCE(message_id, 0), COALESCE(attachments, '[]'), depends_on, sort_order, created_at, COALESCE(updated_at, datetime('now'))
 		 FROM message_queue`,
 		`DROP TABLE message_queue`,
 		`ALTER TABLE message_queue_new RENAME TO message_queue`,
 		`CREATE INDEX IF NOT EXISTS idx_message_queue_session ON message_queue(session_id, sort_order)`,
 		`CREATE INDEX IF NOT EXISTS idx_message_queue_message ON message_queue(message_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_message_queue_depends ON message_queue(depends_on)`,
-		`CREATE INDEX IF NOT EXISTS idx_message_queue_state ON message_queue(state)`,
 	}
 	for _, s := range stmts {
 		if _, e := tx.Exec(s); e != nil {
