@@ -520,7 +520,7 @@ func ensureColumn(d *sql.DB, table, column, colType string) error {
 	return e
 }
 
-// migrateMessageQueue 迁移旧版 message_queue 表，补充缺失的列
+// migrateMessageQueue 迁移旧版 message_queue 表，补充缺失的列，删除废弃列
 func migrateMessageQueue(d *sql.DB) error {
 	// 补充缺失列
 	cols := []struct{ name, typ string }{
@@ -534,9 +534,53 @@ func migrateMessageQueue(d *sql.DB) error {
 			return fmt.Errorf("migrate message_queue column %s: %w", c.name, e)
 		}
 	}
-	// 删除废弃的 task_id 和 text 列（如果存在）
-	// text 列已移除，用户输入存储在 chat_messages.content 中
+	// 删除废弃的 task_id 列（如果存在）
 	d.Exec("ALTER TABLE message_queue DROP COLUMN IF EXISTS task_id")
-	d.Exec("ALTER TABLE message_queue DROP COLUMN IF EXISTS text")
+	// 删除废弃的 text 列（如果存在）
+	// 如果 DROP COLUMN 失败（旧 SQLite 版本），则重建表
+	if _, e := d.Exec("ALTER TABLE message_queue DROP COLUMN IF EXISTS text"); e != nil {
+		fmt.Printf("[DB] DROP COLUMN text 失败，尝试重建表: %v\n", e)
+		if e := rebuildMessageQueueWithoutText(d); e != nil {
+			return fmt.Errorf("rebuild message_queue without text: %w", e)
+		}
+	}
 	return nil
+}
+
+// rebuildMessageQueueWithoutText 重建 message_queue 表以移除 text 列
+func rebuildMessageQueueWithoutText(d *sql.DB) error {
+	tx, e := d.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+
+	stmts := []string{
+		`CREATE TABLE message_queue_new (
+			id          INTEGER PRIMARY KEY AUTOINCREMENT,
+			session_id  TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+			message_id  INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+			attachments TEXT NOT NULL DEFAULT '[]',
+			state       TEXT NOT NULL DEFAULT 'waiting',
+			depends_on  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
+			sort_order  INTEGER NOT NULL DEFAULT 0,
+			created_at  TEXT DEFAULT (datetime('now')),
+			updated_at  TEXT DEFAULT (datetime('now'))
+		)`,
+		`INSERT INTO message_queue_new (id, session_id, message_id, attachments, state, depends_on, sort_order, created_at, updated_at)
+		 SELECT id, session_id, COALESCE(message_id, 0), COALESCE(attachments, '[]'), COALESCE(state, 'waiting'), depends_on, sort_order, created_at, COALESCE(updated_at, datetime('now'))
+		 FROM message_queue`,
+		`DROP TABLE message_queue`,
+		`ALTER TABLE message_queue_new RENAME TO message_queue`,
+		`CREATE INDEX IF NOT EXISTS idx_message_queue_session ON message_queue(session_id, sort_order)`,
+		`CREATE INDEX IF NOT EXISTS idx_message_queue_message ON message_queue(message_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_message_queue_depends ON message_queue(depends_on)`,
+		`CREATE INDEX IF NOT EXISTS idx_message_queue_state ON message_queue(state)`,
+	}
+	for _, s := range stmts {
+		if _, e := tx.Exec(s); e != nil {
+			return fmt.Errorf("rebuild message_queue: %w (stmt: %s)", e, s[:50])
+		}
+	}
+	return tx.Commit()
 }
