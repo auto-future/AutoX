@@ -17,7 +17,7 @@ import (
 // ======================== SSH 交互式终端（WebSocket） ========================
 
 var terminalUpgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true },
+	CheckOrigin:     func(r *http.Request) bool { return true },
 	ReadBufferSize:  1024,
 	WriteBufferSize: 65536,
 }
@@ -208,4 +208,3 @@ func handleServerTerminal(w http.ResponseWriter, r *http.Request, serverID int64
 		}
 	}
 }
-

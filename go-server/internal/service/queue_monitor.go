@@ -58,16 +58,14 @@ func recoverStuckQueueItems() {
 	// 恢复 evaluating 状态（评估中断，需要重新评估）
 	if items, err := dao.ListQueueItemsByState(dao.QueueStateEvaluating); err == nil {
 		for _, item := range items {
-			log.Printf("[QueueMonitor] 恢复卡住的 evaluating 队列项 %d", item.ID)
-			// evaluating 状态的 task_id 可能还没写入，重置为空
-			dao.UpdateQueueItemTask(item.ID, "", dao.QueueStateWaiting, "")
+			log.Printf("[QueueMonitor] 恢复卡住的 evaluating 队列项 %d (messageID=%d)", item.ID, item.MessageID)
+			dao.UpdateQueueItemState(item.ID, dao.QueueStateWaiting)
 		}
 	}
 	// 恢复 running 状态（应用重启后任务已不在运行，需要重新执行）
 	if items, err := dao.ListQueueItemsByState(dao.QueueStateRunning); err == nil {
 		for _, item := range items {
-			log.Printf("[QueueMonitor] 恢复卡住的 running 队列项 %d, taskID=%s", item.ID, item.TaskID)
-			// 保留 task_id，processQueueItem 会直接用它执行而不重新评估
+			log.Printf("[QueueMonitor] 恢复卡住的 running 队列项 %d (messageID=%d)", item.ID, item.MessageID)
 			dao.UpdateQueueItemState(item.ID, dao.QueueStateWaiting)
 		}
 	}
@@ -92,23 +90,23 @@ func processQueueItems() {
 
 	for _, item := range items {
 		// 对于有依赖的任务，检查依赖是否已完成
-		if item.DependsOn != "" {
+		if item.DependsOn > 0 {
 			// 检查依赖的任务是否已完成
-			depItem, err := dao.GetQueueItemByTaskID(item.DependsOn)
+			depItem, err := dao.GetQueueItemByMessageID(item.DependsOn)
 			if err != nil || depItem == nil {
 				// 依赖任务不存在，可以直接执行
-				log.Printf("[QueueMonitor] 队列项 %d 的依赖 %s 不存在，直接执行", item.ID, item.DependsOn)
-				dao.UpdateQueueItemTask(item.ID, item.TaskID, dao.QueueStateWaiting, "")
-				item.DependsOn = "" // 清除依赖，下面会重新评估
+				log.Printf("[QueueMonitor] 队列项 %d 的依赖 %d 不存在，直接执行", item.ID, item.DependsOn)
+				dao.UpdateQueueItemDepends(item.ID, dao.QueueStateWaiting, 0)
+				item.DependsOn = 0 // 清除依赖
 			} else if depItem.State != dao.QueueStateDone {
 				// 依赖任务还没完成，跳过这个
-				log.Printf("[QueueMonitor] 队列项 %d 等待依赖 %s (状态: %s)", item.ID, item.DependsOn, depItem.State)
+				log.Printf("[QueueMonitor] 队列项 %d 等待依赖 %d (状态: %s)", item.ID, item.DependsOn, depItem.State)
 				continue
 			}
 			// 依赖已完成，清除依赖关系，继续评估
-			log.Printf("[QueueMonitor] 队列项 %d 的依赖 %s 已完成，开始评估", item.ID, item.DependsOn)
-			dao.UpdateQueueItemTask(item.ID, item.TaskID, dao.QueueStateWaiting, "")
-			item.DependsOn = ""
+			log.Printf("[QueueMonitor] 队列项 %d 的依赖 %d 已完成，开始评估", item.ID, item.DependsOn)
+			dao.UpdateQueueItemDepends(item.ID, dao.QueueStateWaiting, 0)
+			item.DependsOn = 0
 		}
 
 		// 直接评估并执行，所有任务都可以并行
@@ -118,7 +116,13 @@ func processQueueItems() {
 
 // processQueueItem 处理单个队列项
 func processQueueItem(item dao.MessageQueueItem) {
-	log.Printf("[QueueMonitor] 开始处理队列项 %d: %s", item.ID, truncateStr(item.Text, 50))
+	// 从 chat_messages 获取用户输入文本
+	userInput, err := dao.GetMessageContent(item.MessageID)
+	if err != nil {
+		log.Printf("[QueueMonitor] 获取消息内容失败: %v", err)
+		return
+	}
+	log.Printf("[QueueMonitor] 开始处理队列项 %d (messageID=%d): %s", item.ID, item.MessageID, truncateStr(userInput, 50))
 
 	// 1. 更新状态为 evaluating
 	if err := dao.UpdateQueueItemState(item.ID, dao.QueueStateEvaluating); err != nil {
@@ -126,54 +130,43 @@ func processQueueItem(item dao.MessageQueueItem) {
 		return
 	}
 
-	var submitResult *TaskSubmitResult
+	// 2. 提交给 TaskManager 评估（使用 message_id 作为任务标识）
+	tm := GetTaskManager()
+	submitResult := tm.Submit(item.MessageID, item.SessionID, userInput)
+	log.Printf("[QueueMonitor] 评估完成: messageID=%d, state=%s, dependsOn=%d",
+		submitResult.MessageID, submitResult.State, submitResult.DependsOnMessage)
 
-	// 检查是否已经评估过（有 task_id）
-	if item.TaskID != "" {
-		// 已经评估过，直接使用现有 task_id，无需重新评估
-		log.Printf("[QueueMonitor] 队列项 %d 已评估过 (taskID=%s)，直接执行", item.ID, item.TaskID)
-		submitResult = &TaskSubmitResult{
-			TaskID: item.TaskID,
-			State:  TaskStateReady,
-		}
-	} else {
-		// 首次评估
-		tm := GetTaskManager()
-		submitResult = tm.Submit(item.SessionID, item.Text)
-		log.Printf("[QueueMonitor] 评估完成: taskID=%s, state=%s, dependsOn=%s",
-			submitResult.TaskID, submitResult.State, submitResult.DependsOnTask)
-	}
-
-	// 2. 根据评估结果更新队列状态
+	// 3. 根据评估结果更新队列状态
 	switch submitResult.State {
 	case TaskStateReady:
 		// 可以直接执行
-		if err := dao.UpdateQueueItemTask(item.ID, submitResult.TaskID, dao.QueueStateRunning, ""); err != nil {
+		if err := dao.UpdateQueueItemState(item.ID, dao.QueueStateRunning); err != nil {
 			log.Printf("[QueueMonitor] 更新状态为 running 失败: %v", err)
 			return
 		}
 		// 推送队列状态变更事件
 		PushQueueEvent(item.SessionID, QueueEvent{
-			Type:    "queue_item_running",
-			QueueID: item.ID,
-			TaskID:  submitResult.TaskID,
+			Type:      "queue_item_running",
+			QueueID:   item.ID,
+			MessageID: item.MessageID,
 		})
+
 		// 启动执行
 		executeQueueItem(item, submitResult)
 
 	case TaskStateQueued:
 		// 需要等待依赖任务完成
-		if err := dao.UpdateQueueItemTask(item.ID, submitResult.TaskID, dao.QueueStateWaiting, submitResult.DependsOnTask); err != nil {
+		if err := dao.UpdateQueueItemDepends(item.ID, dao.QueueStateWaiting, submitResult.DependsOnMessage); err != nil {
 			log.Printf("[QueueMonitor] 更新状态为 waiting(依赖) 失败: %v", err)
 			return
 		}
 		// 推送排队事件
 		PushQueueEvent(item.SessionID, QueueEvent{
-			Type:       "queue_item_queued",
-			QueueID:    item.ID,
-			TaskID:     submitResult.TaskID,
-			DependsOn:  submitResult.DependsOnTask,
-			Evaluation: submitResult.Evaluation,
+			Type:        "queue_item_queued",
+			QueueID:     item.ID,
+			MessageID:   item.MessageID,
+			DependsOn:   submitResult.DependsOnMessage,
+			Evaluation:  submitResult.Evaluation,
 		})
 
 	default:
@@ -183,6 +176,7 @@ func processQueueItem(item dao.MessageQueueItem) {
 		PushQueueEvent(item.SessionID, QueueEvent{
 			Type:    "queue_item_failed",
 			QueueID: item.ID,
+			MessageID: item.MessageID,
 			Error:   "未知的任务状态: " + string(submitResult.State),
 		})
 	}
@@ -190,6 +184,14 @@ func processQueueItem(item dao.MessageQueueItem) {
 
 // executeQueueItem 执行队列项（调用 ChatStream）
 func executeQueueItem(item dao.MessageQueueItem, submitResult *TaskSubmitResult) {
+	// 从 chat_messages 获取用户输入文本
+	userInput, err := dao.GetMessageContent(item.MessageID)
+	if err != nil {
+		log.Printf("[QueueMonitor] 获取消息内容失败: %v", err)
+		dao.UpdateQueueItemState(item.ID, dao.QueueStateFailed)
+		return
+	}
+
 	// 解析附件
 	var attachments []ChatAttachment
 	if item.Attachment != "" && item.Attachment != "[]" {
@@ -199,10 +201,10 @@ func executeQueueItem(item dao.MessageQueueItem, submitResult *TaskSubmitResult)
 
 	// 构建 ChatParams
 	params := ChatParams{
-		Messages:    []ChatMessage{{Role: "user", Content: item.Text}},
+		Messages:    []ChatMessage{{Role: "user", Content: userInput}},
 		Attachments: attachments,
 		SessionID:   item.SessionID,
-		TaskID:      submitResult.TaskID, // 传入已评估的 taskID
+		MessageID:   item.MessageID, // 使用 message_id 作为任务标识
 		UseMCP:      true,
 	}
 
@@ -214,10 +216,10 @@ func executeQueueItem(item dao.MessageQueueItem, submitResult *TaskSubmitResult)
 		// 执行失败，标记为 failed（保留在数据库）
 		dao.UpdateQueueItemState(item.ID, dao.QueueStateFailed)
 		PushQueueEvent(item.SessionID, QueueEvent{
-			Type:    "queue_item_failed",
-			QueueID: item.ID,
-			TaskID:  submitResult.TaskID,
-			Error:   err.Error(),
+			Type:      "queue_item_failed",
+			QueueID:   item.ID,
+			MessageID: item.MessageID,
+			Error:     err.Error(),
 		})
 		return
 	}
@@ -230,11 +232,11 @@ func executeQueueItem(item dao.MessageQueueItem, submitResult *TaskSubmitResult)
 		// 执行完成，标记为 done（保留在数据库，不删除）
 		dao.UpdateQueueItemState(item.ID, dao.QueueStateDone)
 		PushQueueEvent(item.SessionID, QueueEvent{
-			Type:    "queue_item_done",
-			QueueID: item.ID,
-			TaskID:  submitResult.TaskID,
+			Type:      "queue_item_done",
+			QueueID:   item.ID,
+			MessageID: item.MessageID,
 		})
-		log.Printf("[QueueMonitor] 队列项 %d 执行完成", item.ID)
+		log.Printf("[QueueMonitor] 队列项 %d (messageID=%d) 执行完成", item.ID, item.MessageID)
 	}()
 }
 
@@ -242,8 +244,8 @@ func executeQueueItem(item dao.MessageQueueItem, submitResult *TaskSubmitResult)
 type QueueEvent struct {
 	Type       string `json:"type"`                 // queue_item_queued / queue_item_running / queue_item_done / queue_item_failed
 	QueueID    int64  `json:"queueId"`              // 队列项 ID
-	TaskID     string `json:"taskId,omitempty"`     // 任务 ID
-	DependsOn  string `json:"dependsOn,omitempty"`  // 依赖的任务 ID
+	MessageID  int64  `json:"messageId"`            // 消息 ID（同时作为任务标识）
+	DependsOn  int64  `json:"dependsOn,omitempty"`  // 依赖的 message_id
 	Evaluation string `json:"evaluation,omitempty"` // 评估结果
 	Error      string `json:"error,omitempty"`      // 错误信息
 }

@@ -25,11 +25,10 @@ const (
 type MessageQueueItem struct {
 	ID         int64      `json:"id"`
 	SessionID  string     `json:"sessionId"`
-	Text       string     `json:"text"`
+	MessageID  int64      `json:"messageId"` // 关联 chat_messages.id，同时作为任务标识
 	Attachment string     `json:"attachments"` // JSON 字符串
 	State      QueueState `json:"state"`
-	TaskID     string     `json:"taskId,omitempty"`
-	DependsOn  string     `json:"dependsOn,omitempty"`
+	DependsOn  int64      `json:"dependsOn,omitempty"` // 依赖的 message_id
 	SortOrder  int        `json:"sortOrder"`
 	CreatedAt  string     `json:"createdAt"`
 	UpdatedAt  string     `json:"updatedAt"`
@@ -43,7 +42,7 @@ type QueueAttachment struct {
 }
 
 // CreateQueueItem 创建队列条目（初始状态为 waiting）
-func CreateQueueItem(sessionID, text string, attachments []QueueAttachment, sortOrder int) (int64, error) {
+func CreateQueueItem(sessionID string, messageID int64, attachments []QueueAttachment, sortOrder int) (int64, error) {
 	d := db.MustGet()
 	attJSON, err := json.Marshal(attachments)
 	if err != nil {
@@ -51,9 +50,9 @@ func CreateQueueItem(sessionID, text string, attachments []QueueAttachment, sort
 	}
 	now := time.Now().Format("2006-01-02 15:04:05")
 	res, err := d.Exec(
-		`INSERT INTO message_queue (session_id, text, attachments, state, sort_order, created_at, updated_at) 
+		`INSERT INTO message_queue (session_id, message_id, attachments, state, sort_order, created_at, updated_at) 
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		sessionID, text, string(attJSON), string(QueueStateWaiting), sortOrder, now, now,
+		sessionID, messageID, string(attJSON), string(QueueStateWaiting), sortOrder, now, now,
 	)
 	if err != nil {
 		return 0, err
@@ -66,7 +65,7 @@ func CreateQueueItem(sessionID, text string, attachments []QueueAttachment, sort
 func ListQueueItems(sessionID string) ([]MessageQueueItem, error) {
 	d := db.MustGet()
 	rows, err := d.Query(
-		`SELECT id, session_id, text, attachments, state, task_id, depends_on, sort_order, created_at, updated_at
+		`SELECT id, session_id, message_id, attachments, state, depends_on, sort_order, created_at, updated_at
 		 FROM message_queue WHERE session_id = ? AND state IN (?, ?, ?) ORDER BY sort_order ASC`,
 		sessionID, string(QueueStateWaiting), string(QueueStateEvaluating), string(QueueStateRunning),
 	)
@@ -78,17 +77,14 @@ func ListQueueItems(sessionID string) ([]MessageQueueItem, error) {
 	out := []MessageQueueItem{}
 	for rows.Next() {
 		var item MessageQueueItem
-		var taskID, dependsOn sql.NullString
-		if err := rows.Scan(&item.ID, &item.SessionID, &item.Text, &item.Attachment,
-			&item.State, &taskID, &dependsOn, &item.SortOrder,
+		var dependsOn sql.NullInt64
+		if err := rows.Scan(&item.ID, &item.SessionID, &item.MessageID, &item.Attachment,
+			&item.State, &dependsOn, &item.SortOrder,
 			&item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
-		if taskID.Valid {
-			item.TaskID = taskID.String
-		}
 		if dependsOn.Valid {
-			item.DependsOn = dependsOn.String
+			item.DependsOn = dependsOn.Int64
 		}
 		out = append(out, item)
 	}
@@ -99,7 +95,7 @@ func ListQueueItems(sessionID string) ([]MessageQueueItem, error) {
 func ListQueueItemsByState(state QueueState) ([]MessageQueueItem, error) {
 	d := db.MustGet()
 	rows, err := d.Query(
-		`SELECT id, session_id, text, attachments, state, task_id, depends_on, sort_order, created_at, updated_at
+		`SELECT id, session_id, message_id, attachments, state, depends_on, sort_order, created_at, updated_at
 		 FROM message_queue WHERE state = ? ORDER BY sort_order ASC`,
 		string(state),
 	)
@@ -111,17 +107,14 @@ func ListQueueItemsByState(state QueueState) ([]MessageQueueItem, error) {
 	out := []MessageQueueItem{}
 	for rows.Next() {
 		var item MessageQueueItem
-		var taskID, dependsOn sql.NullString
-		if err := rows.Scan(&item.ID, &item.SessionID, &item.Text, &item.Attachment,
-			&item.State, &taskID, &dependsOn, &item.SortOrder,
+		var dependsOn sql.NullInt64
+		if err := rows.Scan(&item.ID, &item.SessionID, &item.MessageID, &item.Attachment,
+			&item.State, &dependsOn, &item.SortOrder,
 			&item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
-		if taskID.Valid {
-			item.TaskID = taskID.String
-		}
 		if dependsOn.Valid {
-			item.DependsOn = dependsOn.String
+			item.DependsOn = dependsOn.Int64
 		}
 		out = append(out, item)
 	}
@@ -139,37 +132,38 @@ func UpdateQueueItemState(id int64, state QueueState) error {
 	return err
 }
 
-// UpdateQueueItemTask 更新队列项的任务信息（评估后调用）
-func UpdateQueueItemTask(id int64, taskID string, state QueueState, dependsOn string) error {
+// UpdateQueueItemDepends 更新队列项的依赖关系
+func UpdateQueueItemDepends(id int64, state QueueState, dependsOn int64) error {
 	d := db.MustGet()
 	now := time.Now().Format("2006-01-02 15:04:05")
+	var dep any
+	if dependsOn > 0 {
+		dep = dependsOn
+	}
 	_, err := d.Exec(
-		`UPDATE message_queue SET task_id = ?, state = ?, depends_on = ?, updated_at = ? WHERE id = ?`,
-		taskID, string(state), dependsOn, now, id,
+		`UPDATE message_queue SET state = ?, depends_on = ?, updated_at = ? WHERE id = ?`,
+		string(state), dep, now, id,
 	)
 	return err
 }
 
-// GetQueueItemByTaskID 根据任务 ID 获取队列项
-func GetQueueItemByTaskID(taskID string) (*MessageQueueItem, error) {
+// GetQueueItemByMessageID 根据 message_id 获取队列项
+func GetQueueItemByMessageID(messageID int64) (*MessageQueueItem, error) {
 	d := db.MustGet()
 	var item MessageQueueItem
-	var tid, dependsOn sql.NullString
+	var dependsOn sql.NullInt64
 	err := d.QueryRow(
-		`SELECT id, session_id, text, attachments, state, task_id, depends_on, sort_order, created_at, updated_at
-		 FROM message_queue WHERE task_id = ?`,
-		taskID,
-	).Scan(&item.ID, &item.SessionID, &item.Text, &item.Attachment,
-		&item.State, &tid, &dependsOn, &item.SortOrder,
+		`SELECT id, session_id, message_id, attachments, state, depends_on, sort_order, created_at, updated_at
+		 FROM message_queue WHERE message_id = ?`,
+		messageID,
+	).Scan(&item.ID, &item.SessionID, &item.MessageID, &item.Attachment,
+		&item.State, &dependsOn, &item.SortOrder,
 		&item.CreatedAt, &item.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
-	if tid.Valid {
-		item.TaskID = tid.String
-	}
 	if dependsOn.Valid {
-		item.DependsOn = dependsOn.String
+		item.DependsOn = dependsOn.Int64
 	}
 	return &item, nil
 }

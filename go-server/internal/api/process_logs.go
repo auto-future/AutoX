@@ -23,11 +23,6 @@ import (
 //	startTime   起始时间（ISO）
 //	endTime     结束时间（ISO）
 func handleProcessLogs(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
 	page := queryInt(r, "page", 1)
 	if page < 1 {
 		page = 1
@@ -74,10 +69,6 @@ func handleProcessLogs(w http.ResponseWriter, r *http.Request) {
 //
 //	GET 返回筛选下拉选项（有日志的进程列表）
 func handleProcessLogOptions(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
 	opts, err := dao.ListProcessLogProcesses()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -90,10 +81,6 @@ func handleProcessLogOptions(w http.ResponseWriter, r *http.Request) {
 //
 //	POST 清空日志（body: {"processId": 0} 0 表示全部）
 func handleProcessLogClear(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
 	var body struct {
 		ProcessID int64 `json:"processId"`
 	}

@@ -137,83 +137,73 @@ func saveFullAIConfig(cfg AIConfigState) error {
 	return nil
 }
 
-func handleAIConfig(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		writeOK(w, getFullAIConfig())
-
-	case http.MethodPut:
-		var cfg AIConfigState
-		if err := readJSON(r, &cfg); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if cfg.Providers == nil {
-			writeError(w, http.StatusBadRequest, "缺少 providers 数组")
-			return
-		}
-		if err := saveFullAIConfig(cfg); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeOK(w, map[string]any{"ok": true})
-
-	default:
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-	}
+func handleAIConfigGet(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, getFullAIConfig())
 }
 
-func handleProviders(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		writeOK(w, getAllProviders())
-
-	case http.MethodPost:
-		var body struct {
-			Name   string `json:"name"`
-			APIURL string `json:"apiUrl"`
-			APIKey string `json:"apiKey"`
-			Model  string `json:"model"`
-		}
-		if err := readJSON(r, &body); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		d, err := db.Get()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		id := fmt.Sprintf("p_%x%x", time.Now().UnixMilli(), time.Now().UnixNano()%10000)
-		var count int
-		_ = d.QueryRow(`SELECT COUNT(*) FROM ai_providers`).Scan(&count)
-
-		name := body.Name
-		if name == "" {
-			name = "新提供商"
-		}
-		apiURL := body.APIURL
-		if apiURL == "" {
-			apiURL = "https://api.openai.com/v1"
-		}
-		model := body.Model
-		if model == "" {
-			model = "gpt-4o"
-		}
-		if _, err := d.Exec(`INSERT INTO ai_providers (id, name, api_url, api_key, model, sort_order) VALUES (?, ?, ?, ?, ?, ?)`,
-			id, name, apiURL, body.APIKey, model, count); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeOK(w, map[string]any{"ok": true, "id": id, "providers": getAllProviders()})
-
-	default:
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+func handleAIConfigPut(w http.ResponseWriter, r *http.Request) {
+	var cfg AIConfigState
+	if err := readJSON(r, &cfg); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
+	if cfg.Providers == nil {
+		writeError(w, http.StatusBadRequest, "缺少 providers 数组")
+		return
+	}
+	if err := saveFullAIConfig(cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"ok": true})
 }
 
-func handleProviderByID(w http.ResponseWriter, r *http.Request) {
-	id := pathTail(r, "/api/config/ai/providers/")
+func handleProvidersList(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, getAllProviders())
+}
+
+func handleProvidersCreate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name   string `json:"name"`
+		APIURL string `json:"apiUrl"`
+		APIKey string `json:"apiKey"`
+		Model  string `json:"model"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	d, err := db.Get()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	id := fmt.Sprintf("p_%x%x", time.Now().UnixMilli(), time.Now().UnixNano()%10000)
+	var count int
+	_ = d.QueryRow(`SELECT COUNT(*) FROM ai_providers`).Scan(&count)
+
+	name := body.Name
+	if name == "" {
+		name = "新提供商"
+	}
+	apiURL := body.APIURL
+	if apiURL == "" {
+		apiURL = "https://api.openai.com/v1"
+	}
+	model := body.Model
+	if model == "" {
+		model = "gpt-4o"
+	}
+	if _, err := d.Exec(`INSERT INTO ai_providers (id, name, api_url, api_key, model, sort_order) VALUES (?, ?, ?, ?, ?, ?)`,
+		id, name, apiURL, body.APIKey, model, count); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"ok": true, "id": id, "providers": getAllProviders()})
+}
+
+func handleProviderUpdate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "缺少提供商 ID")
 		return
@@ -223,60 +213,63 @@ func handleProviderByID(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-
-	switch r.Method {
-	case http.MethodPut:
-		var body struct {
-			Name   *string `json:"name"`
-			APIURL *string `json:"apiUrl"`
-			APIKey *string `json:"apiKey"`
-			Model  *string `json:"model"`
-		}
-		if err := readJSON(r, &body); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		res, err := d.Exec(`UPDATE ai_providers SET
-			name = COALESCE(?, name),
-			api_url = COALESCE(?, api_url),
-			api_key = COALESCE(?, api_key),
-			model = COALESCE(?, model),
-			updated_at = ?
-			WHERE id = ?`,
-			body.Name, body.APIURL, body.APIKey, body.Model,
-			time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), id)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			writeError(w, http.StatusNotFound, "提供商不存在")
-			return
-		}
-		writeOK(w, map[string]any{"ok": true, "providers": getAllProviders()})
-
-	case http.MethodDelete:
-		res, err := d.Exec(`DELETE FROM ai_providers WHERE id = ?`, id)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			writeError(w, http.StatusNotFound, "提供商不存在")
-			return
-		}
-		// 删除的是当前激活的提供商时切换到第一个
-		if service.GetConfigValueString("ai_active_provider_id", "") == id {
-			remaining := getAllProviders()
-			if len(remaining) > 0 {
-				_ = service.SetConfigValue("ai_active_provider_id", remaining[0].ID)
-			}
-		}
-		writeOK(w, map[string]any{"ok": true, "providers": getAllProviders()})
-
-	default:
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	var body struct {
+		Name   *string `json:"name"`
+		APIURL *string `json:"apiUrl"`
+		APIKey *string `json:"apiKey"`
+		Model  *string `json:"model"`
 	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := d.Exec(`UPDATE ai_providers SET
+		name = COALESCE(?, name),
+		api_url = COALESCE(?, api_url),
+		api_key = COALESCE(?, api_key),
+		model = COALESCE(?, model),
+		updated_at = ?
+		WHERE id = ?`,
+		body.Name, body.APIURL, body.APIKey, body.Model,
+		time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeError(w, http.StatusNotFound, "提供商不存在")
+		return
+	}
+	writeOK(w, map[string]any{"ok": true, "providers": getAllProviders()})
+}
+
+func handleProviderDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "缺少提供商 ID")
+		return
+	}
+	d, err := db.Get()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	res, err := d.Exec(`DELETE FROM ai_providers WHERE id = ?`, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeError(w, http.StatusNotFound, "提供商不存在")
+		return
+	}
+	if service.GetConfigValueString("ai_active_provider_id", "") == id {
+		remaining := getAllProviders()
+		if len(remaining) > 0 {
+			_ = service.SetConfigValue("ai_active_provider_id", remaining[0].ID)
+		}
+	}
+	writeOK(w, map[string]any{"ok": true, "providers": getAllProviders()})
 }
 
 func handleActiveProvider(w http.ResponseWriter, r *http.Request) {
@@ -336,106 +329,101 @@ func getSystemConfig() SystemConfigState {
 	}
 }
 
-func handleSystemConfig(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		writeOK(w, getSystemConfig())
+func handleSystemConfigGet(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, getSystemConfig())
+}
 
-	case http.MethodPut:
-		var body struct {
-			DefaultWorkspace *string `json:"defaultWorkspace"`
-			DataRoot         *string `json:"dataRoot"`
-			DataDir          *string `json:"dataDir"`
-		}
-		if err := readJSON(r, &body); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-
-		boot := config.LoadBootstrap()
-		needRestart := false
-
-		if body.DefaultWorkspace != nil {
-			ws := strings.TrimSpace(*body.DefaultWorkspace)
-			if ws != "" {
-				abs, err := filepath.Abs(ws)
-				if err != nil {
-					writeError(w, http.StatusBadRequest, "默认工作目录路径无效: "+err.Error())
-					return
-				}
-				info, err := os.Stat(abs)
-				if err != nil || !info.IsDir() {
-					writeError(w, http.StatusBadRequest, "默认工作目录不存在或不是目录: "+abs)
-					return
-				}
-				ws = abs
-			}
-			boot.DefaultWorkspace = ws
-			config.DefaultWorkspace = ws
-		}
-
-		if body.DataRoot != nil {
-			dr := strings.TrimSpace(*body.DataRoot)
-			if dr != "" {
-				abs, err := filepath.Abs(dr)
-				if err != nil {
-					writeError(w, http.StatusBadRequest, "数据存储根目录路径无效: "+err.Error())
-					return
-				}
-				info, err := os.Stat(abs)
-				if err != nil || !info.IsDir() {
-					writeError(w, http.StatusBadRequest, "数据存储根目录不存在或不是目录: "+abs)
-					return
-				}
-				dr = abs
-			}
-			boot.DataRoot = dr
-			config.SetDataRoot(dr)
-		}
-
-		if body.DataDir != nil {
-			dir := strings.TrimSpace(*body.DataDir)
-			if dir == "" {
-				// 空值表示恢复默认（<AppDir>/.data）
-				boot.DataDir = ""
-			} else {
-				abs, err := filepath.Abs(dir)
-				if err != nil {
-					writeError(w, http.StatusBadRequest, "数据库存储位置无效: "+err.Error())
-					return
-				}
-				// 校验可写：创建目录并写测试文件
-				if err := os.MkdirAll(abs, 0o755); err != nil {
-					writeError(w, http.StatusBadRequest, "无法创建目录: "+err.Error())
-					return
-				}
-				probe := filepath.Join(abs, ".acm-write-test")
-				if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {
-					writeError(w, http.StatusBadRequest, "目录不可写: "+err.Error())
-					return
-				}
-				_ = os.Remove(probe)
-				boot.DataDir = abs
-			}
-			needRestart = true
-		}
-
-		if err := config.SaveBootstrap(boot); err != nil {
-			writeError(w, http.StatusInternalServerError, "保存配置失败: "+err.Error())
-			return
-		}
-
-		state := getSystemConfig()
-		state.DataDirNeedRestart = needRestart
-		writeOK(w, map[string]any{
-			"ok":          true,
-			"needRestart": needRestart,
-			"config":      state,
-		})
-
-	default:
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+func handleSystemConfigPut(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DefaultWorkspace *string `json:"defaultWorkspace"`
+		DataRoot         *string `json:"dataRoot"`
+		DataDir          *string `json:"dataDir"`
 	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	boot := config.LoadBootstrap()
+	needRestart := false
+
+	if body.DefaultWorkspace != nil {
+		ws := strings.TrimSpace(*body.DefaultWorkspace)
+		if ws != "" {
+			abs, err := filepath.Abs(ws)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "默认工作目录路径无效: "+err.Error())
+				return
+			}
+			info, err := os.Stat(abs)
+			if err != nil || !info.IsDir() {
+				writeError(w, http.StatusBadRequest, "默认工作目录不存在或不是目录: "+abs)
+				return
+			}
+			ws = abs
+		}
+		boot.DefaultWorkspace = ws
+		config.DefaultWorkspace = ws
+	}
+
+	if body.DataRoot != nil {
+		dr := strings.TrimSpace(*body.DataRoot)
+		if dr != "" {
+			abs, err := filepath.Abs(dr)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "数据存储根目录路径无效: "+err.Error())
+				return
+			}
+			info, err := os.Stat(abs)
+			if err != nil || !info.IsDir() {
+				writeError(w, http.StatusBadRequest, "数据存储根目录不存在或不是目录: "+abs)
+				return
+			}
+			dr = abs
+		}
+		boot.DataRoot = dr
+		config.SetDataRoot(dr)
+	}
+
+	if body.DataDir != nil {
+		dir := strings.TrimSpace(*body.DataDir)
+		if dir == "" {
+			// 空值表示恢复默认（<AppDir>/.data）
+			boot.DataDir = ""
+		} else {
+			abs, err := filepath.Abs(dir)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "数据库存储位置无效: "+err.Error())
+				return
+			}
+			// 校验可写：创建目录并写测试文件
+			if err := os.MkdirAll(abs, 0o755); err != nil {
+				writeError(w, http.StatusBadRequest, "无法创建目录: "+err.Error())
+				return
+			}
+			probe := filepath.Join(abs, ".acm-write-test")
+			if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {
+				writeError(w, http.StatusBadRequest, "目录不可写: "+err.Error())
+				return
+			}
+			_ = os.Remove(probe)
+			boot.DataDir = abs
+		}
+		needRestart = true
+	}
+
+	if err := config.SaveBootstrap(boot); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存配置失败: "+err.Error())
+		return
+	}
+
+	state := getSystemConfig()
+	state.DataDirNeedRestart = needRestart
+	writeOK(w, map[string]any{
+		"ok":          true,
+		"needRestart": needRestart,
+		"config":      state,
+	})
 }
 
 func handleAIOptions(w http.ResponseWriter, r *http.Request) {

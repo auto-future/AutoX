@@ -211,14 +211,14 @@ func handleChatStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 发送任务元信息作为第一个事件（前端据此识别 taskID、排队状态等）
+	// 发送任务元信息作为第一个事件（前端据此识别 messageID、排队状态等）
 	taskMeta, _ := json.Marshal(map[string]any{
-		"type":          "task_info",
-		"taskId":        events.TaskID,
-		"state":         events.State,
-		"dependsOnTask": events.DependsOnTask,
-		"evaluation":    events.Evaluation,
-		"evalNote":      events.EvalNote,
+		"type":             "task_info",
+		"messageId":        events.MessageID,
+		"state":            events.State,
+		"dependsOnMessage": events.DependsOnMessage,
+		"evaluation":       events.Evaluation,
+		"evalNote":         events.EvalNote,
 	})
 	fmt.Fprintf(w, "data: %s\n\n", taskMeta)
 	flush()
@@ -265,7 +265,7 @@ func handleChatStream(w http.ResponseWriter, r *http.Request) {
 // handleChatLive 回放并订阅某个会话正在运行的任务事件（SSE）。
 // 页面刷新后前端调用此接口重建连接，先回放已产生事件，再接收后续事件。
 func handleChatLive(w http.ResponseWriter, r *http.Request) {
-	sessionID := pathTail(r, "/api/ai/chat/live/")
+	sessionID := r.PathValue("sessionId")
 	if sessionID == "" {
 		writeError(w, http.StatusBadRequest, "缺少 sessionId")
 		return
@@ -334,7 +334,7 @@ func handleChatLive(w http.ResponseWriter, r *http.Request) {
 // handleChatStop 显式停止某个会话正在运行的任务。
 // 停止后把该轮对话持久化标记为「已停止」，前端据此展示状态而不是一直停留在「运行中」。
 func handleChatStop(w http.ResponseWriter, r *http.Request) {
-	sessionID := pathTail(r, "/api/ai/chat/stop/")
+	sessionID := r.PathValue("sessionId")
 	if sessionID == "" {
 		writeError(w, http.StatusBadRequest, "缺少 sessionId")
 		return

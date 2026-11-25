@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
+	"strconv"
 
 	"github.com/AutoX/go-server/internal/dao"
 	"github.com/AutoX/go-server/internal/service"
@@ -26,29 +26,9 @@ func writeSSEDone(w http.ResponseWriter) {
 
 // ======================== 任务管理 API ========================
 
-// handleTaskRoutes 分发 /api/tasks/ 下的子路由
-func handleTaskRoutes(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/api/tasks/")
-	path = strings.TrimSuffix(path, "/")
-
-	// /api/tasks/{taskID}/live
-	if strings.HasSuffix(path, "/live") {
-		handleTaskLive(w, r)
-		return
-	}
-
-	// /api/tasks/{taskID}
-	handleTaskByID(w, r)
-}
-
-// handleTasks 处理 /api/tasks
-//   GET  获取所有任务列表（含 token 统计）
+// handleTasks 处理 GET /api/tasks
+// 获取所有任务列表（含 token 统计）
 func handleTasks(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
 	tm := service.GetTaskManager()
 	limit := queryInt(r, "limit", 50)
 	tasks := tm.GetAllTasks(limit)
@@ -58,87 +38,71 @@ func handleTasks(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, tasks)
 }
 
-// handleTaskByID 处理 /api/tasks/{taskID}
-//   GET     获取任务详情（含 token 统计）
-//   DELETE  停止运行中的任务
-func handleTaskByID(w http.ResponseWriter, r *http.Request) {
-	taskID := pathTail(r, "/api/tasks/")
-	if taskID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 taskId")
+// handleTaskGet 处理 GET /api/tasks/{messageID}
+// 获取任务详情（含 token 统计）
+func handleTaskGet(w http.ResponseWriter, r *http.Request) {
+	messageID, err := strconv.ParseInt(r.PathValue("messageID"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "messageId 必须是数字")
 		return
 	}
 
 	tm := service.GetTaskManager()
-
-	switch r.Method {
-	case http.MethodGet:
-		task := tm.GetTask(taskID)
-		if task == nil {
-			writeError(w, http.StatusNotFound, "任务不存在")
+	task := tm.GetTask(messageID)
+	if task == nil {
+		writeError(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	info := tm.GetAllTasks(0)
+	for _, t := range info {
+		if t.MessageID == messageID {
+			stats := tm.GetTokenStats(messageID)
+			writeOK(w, map[string]any{
+				"task":  t,
+				"stats": stats,
+			})
 			return
 		}
-		info := tm.GetAllTasks(0) // 获取所有，然后筛选
-		for _, t := range info {
-			if t.ID == taskID {
-				stats := tm.GetTokenStats(taskID)
-				writeOK(w, map[string]any{
-					"task":  t,
-					"stats": stats,
-				})
-				return
-			}
-		}
-		writeError(w, http.StatusNotFound, "任务不存在")
-
-	case http.MethodDelete:
-		// 停止任务
-		ok := tm.StopTask(taskID)
-		if !ok {
-			// 同时尝试停止 live task（兼容 sessionID 维度）
-			ok = service.StopLiveTaskByID(taskID)
-		}
-		// 写入「已停止」标记到执行日志，前端据此展示「已停止」状态
-		// 停止后任务仍在 TaskManager 中（不会被删除），可以取到 sessionID/messageID
-		if ok {
-			if task := tm.GetTask(taskID); task != nil && task.SessionID != "" && task.MessageID > 0 {
-				if err := dao.AppendStoppedLog(task.SessionID, task.MessageID, 0); err != nil {
-					fmt.Printf("[Stop] 写入已停止标记失败: %v\n", err)
-				}
-			}
-		}
-		writeOK(w, map[string]any{"ok": ok})
-
-	default:
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+	writeError(w, http.StatusNotFound, "任务不存在")
 }
 
-// handleTaskLive 处理 /api/tasks/{taskID}/live
-//   GET  订阅任务的实时事件流（SSE）
-func handleTaskLive(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+// handleTaskDelete 处理 DELETE /api/tasks/{messageID}
+// 停止运行中的任务
+func handleTaskDelete(w http.ResponseWriter, r *http.Request) {
+	messageID, err := strconv.ParseInt(r.PathValue("messageID"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "messageId 必须是数字")
 		return
 	}
 
-	// 从路径提取 taskID: /api/tasks/{taskID}/live
-	path := r.URL.Path
-	taskID := ""
-	// 移除前缀 /api/tasks/
-	if len(path) > len("/api/tasks/") {
-		rest := path[len("/api/tasks/"):]
-		// 移除后缀 /live
-		if idx := len(rest) - len("/live"); idx > 0 && rest[idx:] == "/live" {
-			taskID = rest[:idx]
+	tm := service.GetTaskManager()
+	ok := tm.StopTask(messageID)
+	msgIDStr := fmt.Sprintf("%d", messageID)
+	if !ok {
+		ok = service.StopLiveTaskByID(msgIDStr)
+	}
+	if ok {
+		if task := tm.GetTask(messageID); task != nil && task.SessionID != "" && task.MessageID > 0 {
+			if err := dao.AppendStoppedLog(task.SessionID, task.MessageID, 0); err != nil {
+				fmt.Printf("[Stop] 写入已停止标记失败: %v\n", err)
+			}
 		}
 	}
-	if taskID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 taskId")
+	writeOK(w, map[string]any{"ok": ok})
+}
+
+// handleTaskLive 处理 GET /api/tasks/{messageID}/live
+// 订阅任务的实时事件流（SSE）
+func handleTaskLive(w http.ResponseWriter, r *http.Request) {
+	taskIDStr := r.PathValue("messageID")
+	if taskIDStr == "" {
+		writeError(w, http.StatusBadRequest, "缺少 messageId")
 		return
 	}
 
 	// 先探测任务是否存在
-	if _, ok := service.GetLiveTaskSnapshotByID(taskID); !ok {
+	if _, ok := service.GetLiveTaskSnapshotByID(taskIDStr); !ok {
 		writeError(w, http.StatusNotFound, "没有正在运行的任务")
 		return
 	}
@@ -153,7 +117,7 @@ func handleTaskLive(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flush()
 
-	replay, ch, unsubscribe, ok := service.SubscribeLiveTaskByID(taskID)
+	replay, ch, unsubscribe, ok := service.SubscribeLiveTaskByID(taskIDStr)
 	if !ok {
 		return
 	}

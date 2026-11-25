@@ -13,88 +13,87 @@ import (
 
 // ======================== 消息队列 ========================
 
-// handleMessageQueue 处理 /api/message-queue
-//   GET  ?sessionId=xxx  获取会话的消息队列
-//   POST                 添加消息到队列
-//   DELETE ?sessionId=xxx 清空会话的队列
-func handleMessageQueue(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		sessionID := r.URL.Query().Get("sessionId")
-		if sessionID == "" {
-			writeError(w, http.StatusBadRequest, "缺少 sessionId")
-			return
-		}
-		items, err := dao.ListQueueItems(sessionID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if items == nil {
-			items = []dao.MessageQueueItem{}
-		}
-		writeOK(w, items)
-
-	case http.MethodPost:
-		var body struct {
-			SessionID   string                 `json:"sessionId"`
-			Text        string                 `json:"text"`
-			Attachments []dao.QueueAttachment `json:"attachments"`
-		}
-		if err := readJSON(r, &body); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		log.Printf("[QueueAPI] >>>>>> 收到POST请求: sessionId=%s, text=%s", body.SessionID, body.Text)
-		if body.SessionID == "" {
-			writeError(w, http.StatusBadRequest, "缺少 sessionId")
-			return
-		}
-		// 确保会话存在
-		dao.EnsureSession(body.SessionID)
-		// 计算 sort_order
-		maxOrder, err := dao.GetQueueMaxSortOrder(body.SessionID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		atts := body.Attachments
-		if atts == nil {
-			atts = []dao.QueueAttachment{}
-		}
-		id, err := dao.CreateQueueItem(body.SessionID, body.Text, atts, maxOrder+1)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		log.Printf("[QueueAPI] >>>>>> 成功创建队列项: id=%d", id)
-		writeOK(w, map[string]any{"ok": true, "id": id})
-
-	case http.MethodDelete:
-		sessionID := r.URL.Query().Get("sessionId")
-		if sessionID == "" {
-			writeError(w, http.StatusBadRequest, "缺少 sessionId")
-			return
-		}
-		if err := dao.ClearQueue(sessionID); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeOK(w, map[string]any{"ok": true})
-
-	default:
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-	}
-}
-
-// handleMessageQueueItem 处理 /api/message-queue/{id}
-//   DELETE  删除单条队列消息
-func handleMessageQueueItem(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+// handleMessageQueueList 处理 GET /api/message-queue?sessionId=xxx
+func handleMessageQueueList(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.URL.Query().Get("sessionId")
+	if sessionID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 sessionId")
 		return
 	}
-	idStr := pathTail(r, "/api/message-queue/")
+	items, err := dao.ListQueueItems(sessionID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if items == nil {
+		items = []dao.MessageQueueItem{}
+	}
+	writeOK(w, items)
+}
+
+// handleMessageQueueCreate 处理 POST /api/message-queue
+func handleMessageQueueCreate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SessionID   string                `json:"sessionId"`
+		Text        string                `json:"text"`
+		Attachments []dao.QueueAttachment `json:"attachments"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	log.Printf("[QueueAPI] >>>>>> 收到POST请求: sessionId=%s, text=%s", body.SessionID, body.Text)
+	if body.SessionID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+		return
+	}
+	// 确保会话存在
+	dao.EnsureSession(body.SessionID)
+	// 计算 sort_order
+	maxOrder, err := dao.GetQueueMaxSortOrder(body.SessionID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	atts := body.Attachments
+	if atts == nil {
+		atts = []dao.QueueAttachment{}
+	}
+	// 先创建用户消息，再创建队列项并关联 message_id
+	messageID, err := dao.CreateMessage(body.SessionID, "user", &body.Text)
+	if err != nil {
+		log.Printf("[QueueAPI] 创建消息失败: sessionId=%s, err=%v", body.SessionID, err)
+		writeError(w, http.StatusInternalServerError, "创建消息失败: "+err.Error())
+		return
+	}
+	log.Printf("[QueueAPI] 创建消息成功: messageID=%d", messageID)
+	id, err := dao.CreateQueueItem(body.SessionID, messageID, atts, maxOrder+1)
+	if err != nil {
+		log.Printf("[QueueAPI] 创建队列项失败: sessionId=%s, messageID=%d, err=%v", body.SessionID, messageID, err)
+		writeError(w, http.StatusInternalServerError, "创建队列项失败: "+err.Error())
+		return
+	}
+	log.Printf("[QueueAPI] >>>>>> 成功创建队列项: id=%d, messageId=%d", id, messageID)
+	writeOK(w, map[string]any{"ok": true, "id": id, "messageId": messageID})
+}
+
+// handleMessageQueueClear 处理 DELETE /api/message-queue?sessionId=xxx
+func handleMessageQueueClear(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.URL.Query().Get("sessionId")
+	if sessionID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+		return
+	}
+	if err := dao.ClearQueue(sessionID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"ok": true})
+}
+
+// handleMessageQueueDelete 处理 DELETE /api/message-queue/{id}
+func handleMessageQueueDelete(w http.ResponseWriter, r *http.Request) {
+	idStr := r.PathValue("id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "非法的 id")
@@ -107,16 +106,10 @@ func handleMessageQueueItem(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"ok": true})
 }
 
-// handleQueueEvents 处理 /api/message-queue/events/{sessionId}
-// GET: SSE 订阅队列状态变更事件
+// handleQueueEvents 处理 GET /api/message-queue/events/{sessionID}
+// SSE 订阅队列状态变更事件
 func handleQueueEvents(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
-	// 从 URL 提取 sessionId
-	sessionID := pathTail(r, "/api/message-queue/events/")
+	sessionID := r.PathValue("sessionID")
 	if sessionID == "" {
 		writeError(w, http.StatusBadRequest, "缺少 sessionId")
 		return

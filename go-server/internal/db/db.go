@@ -260,39 +260,19 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
 );
 
 -- 消息队列表（流式对话期间暂存待发送的消息，持久化到数据库以支持刷新恢复）
+-- message_id 直接关联 chat_messages，同时作为任务标识
+-- 用户输入文本存储在 chat_messages.content 中，通过 message_id 关联
+-- depends_on 关联另一个 message_id，实现任务依赖
 CREATE TABLE IF NOT EXISTS message_queue (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id  TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
-  text        TEXT NOT NULL,
+  message_id  INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
   attachments TEXT NOT NULL DEFAULT '[]',
+  state       TEXT NOT NULL DEFAULT 'waiting',
+  depends_on  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
   sort_order  INTEGER NOT NULL DEFAULT 0,
-  created_at  TEXT DEFAULT (datetime('now'))
-);
-
--- 智能体任务记录表（追踪每个任务的生命周期、依赖关系和运行参数）
-CREATE TABLE IF NOT EXISTS task_records (
-  id              TEXT PRIMARY KEY,
-  session_id      TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
-  user_input      TEXT NOT NULL,
-  state           TEXT NOT NULL DEFAULT 'pending',
-  depends_on_task TEXT,
-  project_group   TEXT DEFAULT '',
-  message_id      INTEGER,
-  total_rounds    INTEGER DEFAULT 0,
-  created_at      TEXT DEFAULT (datetime('now')),
-  started_at      TEXT,
-  finished_at     TEXT
-);
-
--- 任务 Token 统计表（按任务 ID 和调用类别维度记录 LLM 用量）
-CREATE TABLE IF NOT EXISTS token_stats (
-  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-  task_id             TEXT NOT NULL REFERENCES task_records(id) ON DELETE CASCADE,
-  category            TEXT NOT NULL DEFAULT 'agent',
-  prompt_tokens       INTEGER NOT NULL DEFAULT 0,
-  completion_tokens   INTEGER NOT NULL DEFAULT 0,
-  total_tokens        INTEGER NOT NULL DEFAULT 0,
-  created_at          TEXT DEFAULT (datetime('now'))
+  created_at  TEXT DEFAULT (datetime('now')),
+  updated_at  TEXT DEFAULT (datetime('now'))
 );
 
 
@@ -315,10 +295,7 @@ CREATE INDEX IF NOT EXISTS idx_tool_call_stats_tool ON tool_call_stats(tool_name
 CREATE INDEX IF NOT EXISTS idx_tool_call_stats_created ON tool_call_stats(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_mcp_servers_enabled ON mcp_servers(enabled);
 CREATE INDEX IF NOT EXISTS idx_message_queue_session ON message_queue(session_id, sort_order);
-CREATE INDEX IF NOT EXISTS idx_task_records_session ON task_records(session_id);
-CREATE INDEX IF NOT EXISTS idx_task_records_state ON task_records(state);
-CREATE INDEX IF NOT EXISTS idx_token_stats_task ON token_stats(task_id);
-CREATE INDEX IF NOT EXISTS idx_token_stats_category ON token_stats(task_id, category);
+CREATE INDEX IF NOT EXISTS idx_message_queue_state ON message_queue(state);
 `
 
 func initTables(d *sql.DB) error {
@@ -342,6 +319,16 @@ func initTables(d *sql.DB) error {
 	if e := migrateDbConnections(d); e != nil {
 		return e
 	}
+	// 迁移：旧版 message_queue 表可能缺少 state/task_id/depends_on/message_id/updated_at 列
+	if e := migrateMessageQueue(d); e != nil {
+		return e
+	}
+	// 迁移后创建依赖新列的索引（不能在 schema 中创建，因为旧库可能缺少这些列）
+	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_message ON message_queue(message_id)")
+	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_depends ON message_queue(depends_on)")
+	// 迁移：删除已废弃的 task_records 和 token_stats 表
+	d.Exec("DROP TABLE IF EXISTS token_stats")
+	d.Exec("DROP TABLE IF EXISTS task_records")
 
 	return nil
 }
@@ -531,4 +518,25 @@ func ensureColumn(d *sql.DB, table, column, colType string) error {
 	}
 	_, e = d.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, colType))
 	return e
+}
+
+// migrateMessageQueue 迁移旧版 message_queue 表，补充缺失的列
+func migrateMessageQueue(d *sql.DB) error {
+	// 补充缺失列
+	cols := []struct{ name, typ string }{
+		{"state", "TEXT NOT NULL DEFAULT 'waiting'"},
+		{"message_id", "INTEGER"},
+		{"depends_on", "INTEGER"},
+		{"updated_at", "TEXT DEFAULT (datetime('now'))"},
+	}
+	for _, c := range cols {
+		if e := ensureColumn(d, "message_queue", c.name, c.typ); e != nil {
+			return fmt.Errorf("migrate message_queue column %s: %w", c.name, e)
+		}
+	}
+	// 删除废弃的 task_id 和 text 列（如果存在）
+	// text 列已移除，用户输入存储在 chat_messages.content 中
+	d.Exec("ALTER TABLE message_queue DROP COLUMN IF EXISTS task_id")
+	d.Exec("ALTER TABLE message_queue DROP COLUMN IF EXISTS text")
+	return nil
 }

@@ -17,14 +17,19 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	goruntime "runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v2"
@@ -62,6 +67,23 @@ type app struct {
 }
 
 func main() {
+	// ── 0. 早期崩溃兜底：捕获 setupLogging 之前的 panic ──
+	// 此时日志系统尚未初始化，只能直接写文件
+	defer func() {
+		if r := recover(); r != nil {
+			crashFile := "crash-early.log"
+			if config.DataDir != "" {
+				crashFile = filepath.Join(config.DataDir, "logs", "crash-early.log")
+			}
+			if f, err := os.OpenFile(crashFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+				fmt.Fprintf(f, "\n========== [EARLY CRASH] %s ==========\n", time.Now().Format("2006-01-02 15:04:05"))
+				fmt.Fprintf(f, "Panic: %v\n\n%s\n", r, debug.Stack())
+				f.Close()
+			}
+			os.Exit(1)
+		}
+	}()
+
 	// ── 1. 数据目录：桌面版首次运行时把默认目录写入引导配置 ──
 	// 【重要】不再通过 ACM_DATA_DIR 环境变量传递默认数据目录。
 	// 环境变量会覆盖用户后续在设置页配置的路径，导致重启后数据目录被重置。
@@ -71,7 +93,7 @@ func main() {
 	if config.LoadBootstrap().DataDir == "" {
 		if dir, err := os.UserConfigDir(); err == nil {
 			boot := config.LoadBootstrap()
-			boot.DataDir = filepath.Join(dir, "AutoX")
+			boot.DataDir = filepath.Join(dir, "autox")
 			_ = config.SaveBootstrap(boot)
 			// 重新初始化以应用刚写入的默认数据目录
 			config.Init()
@@ -88,6 +110,16 @@ func main() {
 
 	// ── 2. 日志写文件（GUI 程序无控制台，stdout 会丢失）──
 	setupLogging()
+
+	// ── 2.1 崩溃恢复：捕获 panic 并写入日志，防止闪退无任何信息 ──
+	defer crashRecover()
+
+	// ── 2.2 信号处理：捕获 SIGINT/SIGTERM 优雅退出 ──
+	quit := setupSignalHandler()
+	defer stopSignalHandler(quit)
+
+	// ── 2.3 心跳日志：每 5 分钟输出一次，便于定位崩溃时间点 ──
+	go heartbeatLogger()
 
 	// ── 3. 注入内嵌前端资源 ──
 	if sub, err := fs.Sub(frontendDist, "frontend/dist"); err == nil {
@@ -293,13 +325,80 @@ func setupLogging() {
 		return
 	}
 	f, err := os.OpenFile(filepath.Join(logDir, "desktop.log"),
-		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		os.O_CREATE|os.O_WRONLY|os.O_APPEND|os.O_SYNC, 0o644)
 	if err != nil {
 		return
 	}
-	log.SetOutput(f)
+	// 同时写入日志文件和 stderr（从终端启动时可见）
+	log.SetOutput(io.MultiWriter(f, os.Stderr))
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 	log.Printf("========== 桌面版启动 v%s ==========", Version)
+
+	// 检查上次运行是否异常退出（崩溃检测）
+	marker := filepath.Join(logDir, ".running")
+	if data, err := os.ReadFile(marker); err == nil {
+		log.Printf("[Crash] ⚠ 检测到上次运行可能异常退出 (最后记录: %s)", strings.TrimSpace(string(data)))
+	}
+	_ = os.WriteFile(marker, []byte(time.Now().Format("2006-01-02 15:04:05")), 0o644)
+}
+
+// heartbeatLogger 定期输出心跳日志，帮助定位闪退时间点
+func heartbeatLogger() {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		log.Printf("[Heartbeat] 应用运行中 goroutines=%d", goruntime.NumGoroutine())
+	}
+}
+
+// crashRecover 捕获 panic 并写入崩溃日志（defer 在 main 中调用）
+func crashRecover() {
+	if r := recover(); r != nil {
+		stack := string(debug.Stack())
+
+		// 写入主日志（带完整堆栈）
+		log.Printf("[CRASH] ========== 应用崩溃恢复 ==========")
+		log.Printf("[CRASH] Panic: %v", r)
+		log.Printf("[CRASH] Stack:\n%s", stack)
+		log.Printf("[CRASH] ====================================")
+
+		// 同时写入独立的崩溃日志文件，便于快速定位
+		if config.DataDir != "" {
+			crashPath := filepath.Join(config.DataDir, "logs", "crash.log")
+			if f, err := os.OpenFile(crashPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND|os.O_SYNC, 0o644); err == nil {
+				fmt.Fprintf(f, "\n========== [CRASH] %s ==========\n", time.Now().Format("2006-01-02 15:04:05"))
+				fmt.Fprintf(f, "Panic: %v\n\nStack Trace:\n%s\n", r, stack)
+				f.Close()
+			}
+		}
+
+		// 清除运行标记
+		if config.DataDir != "" {
+			_ = os.Remove(filepath.Join(config.DataDir, "logs", ".running"))
+		}
+	}
+
+	// 清除运行标记（正常退出路径）
+	if config.DataDir != "" {
+		_ = os.Remove(filepath.Join(config.DataDir, "logs", ".running"))
+	}
+}
+
+// setupSignalHandler 注册系统信号处理，返回信号通道
+func setupSignalHandler() chan os.Signal {
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		sig := <-quit
+		log.Printf("[Desktop] 收到退出信号 %v，正在关闭...", sig)
+		os.Exit(0)
+	}()
+	return quit
+}
+
+// stopSignalHandler 停止信号监听
+func stopSignalHandler(quit chan os.Signal) {
+	signal.Stop(quit)
 }
 
 // fatalDialog 启动失败时弹窗提示（GUI 程序看不到控制台）

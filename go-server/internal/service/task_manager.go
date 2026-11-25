@@ -38,14 +38,13 @@ const (
 
 // Task 智能体任务
 type Task struct {
-	ID             string    `json:"id"`
+	MessageID      int64     `json:"messageId"`      // 消息 ID（作为任务唯一标识）
 	SessionID      string    `json:"sessionId"`
 	UserInput      string    `json:"userInput"`
 	State          TaskState `json:"state"`
-	DependsOnTask  string    `json:"dependsOnTask,omitempty"`  // 依赖的任务 ID
-	ProjectGroup   string    `json:"projectGroup,omitempty"`   // 项目分组标识
-	EvalNote       string    `json:"evalNote,omitempty"`       // 评估备注：注入给智能体的先验上下文
-	MessageID      int64     `json:"messageId,omitempty"`
+	DependsOn      int64     `json:"dependsOn,omitempty"` // 依赖的 message_id
+	ProjectGroup   string    `json:"projectGroup,omitempty"` // 项目分组标识
+	EvalNote       string    `json:"evalNote,omitempty"` // 评估备注：注入给智能体的先验上下文
 	CreatedAt      time.Time `json:"createdAt"`
 	StartedAt      time.Time `json:"startedAt,omitempty"`
 	FinishedAt     time.Time `json:"finishedAt,omitempty"`
@@ -65,14 +64,13 @@ type Task struct {
 
 // TaskInfo 对外暴露的任务信息（安全子集）
 type TaskInfo struct {
-	ID                    string    `json:"id"`
+	MessageID             int64     `json:"messageId"`
 	SessionID             string    `json:"sessionId"`
 	UserInput             string    `json:"userInput"`
 	State                 TaskState `json:"state"`
-	DependsOnTask         string    `json:"dependsOnTask,omitempty"`
+	DependsOn             int64     `json:"dependsOn,omitempty"`
 	ProjectGroup          string    `json:"projectGroup,omitempty"`
 	EvalNote              string    `json:"evalNote,omitempty"`
-	MessageID             int64     `json:"messageId,omitempty"`
 	CreatedAt             string    `json:"createdAt"`
 	StartedAt             string    `json:"startedAt,omitempty"`
 	FinishedAt            string    `json:"finishedAt,omitempty"`
@@ -86,16 +84,16 @@ type TaskInfo struct {
 
 // TaskSubmitResult 任务提交结果
 type TaskSubmitResult struct {
-	TaskID        string    `json:"taskId"`
-	State         TaskState `json:"state"`
-	DependsOnTask string    `json:"dependsOnTask,omitempty"`
-	Evaluation    string    `json:"evaluation,omitempty"`
-	EvalNote      string    `json:"evalNote,omitempty"` // 评估备注：注入给智能体的先验上下文
+	MessageID        int64     `json:"messageId"`
+	State            TaskState `json:"state"`
+	DependsOnMessage int64     `json:"dependsOnMessage,omitempty"`
+	Evaluation       string    `json:"evaluation,omitempty"`
+	EvalNote         string    `json:"evalNote,omitempty"` // 评估备注：注入给智能体的先验上下文
 }
 
 // TaskTokenStats 任务 token 统计
 type TaskTokenStats struct {
-	TaskID           string `json:"taskId"`
+	MessageID        int64  `json:"messageId"`
 	EvalTokens       int    `json:"evalTokens"`
 	EvalPrompt       int    `json:"evalPrompt"`
 	EvalCompletion   int    `json:"evalCompletion"`
@@ -107,31 +105,29 @@ type TaskTokenStats struct {
 
 // EvalResult LLM 评估结果
 type EvalResult struct {
-	SameProject   bool   `json:"sameProject"`
-	RunningTaskID string `json:"runningTaskId,omitempty"`
-	Reason        string `json:"reason"`
-	EvalNote      string `json:"evalNote,omitempty"` // 评估备注：给智能体的先验上下文摘要
+	SameProject    bool   `json:"sameProject"`
+	RunningMessage int64  `json:"runningMessage,omitempty"` // 运行中的 message_id
+	Reason         string `json:"reason"`
+	EvalNote       string `json:"evalNote,omitempty"` // 评估备注：给智能体的先验上下文摘要
 }
 
 // TaskManager 管理所有智能体任务
 type TaskManager struct {
 	mu    sync.RWMutex
-	tasks map[string]*Task
+	tasks map[int64]*Task // key: message_id
 }
 
 var taskManager = &TaskManager{
-	tasks: make(map[string]*Task),
+	tasks: make(map[int64]*Task),
 }
 
 // GetTaskManager 返回全局任务管理器
 func GetTaskManager() *TaskManager { return taskManager }
 
 // Submit 提交新任务：创建 → LLM 评估 → 排队或就绪
-func (tm *TaskManager) Submit(sessionID, userInput string) *TaskSubmitResult {
-	taskID := fmt.Sprintf("task_%d", time.Now().UnixMilli())
-
+func (tm *TaskManager) Submit(messageID int64, sessionID, userInput string) *TaskSubmitResult {
 	task := &Task{
-		ID:        taskID,
+		MessageID: messageID,
 		SessionID: sessionID,
 		UserInput: userInput,
 		State:     TaskStatePending,
@@ -139,49 +135,49 @@ func (tm *TaskManager) Submit(sessionID, userInput string) *TaskSubmitResult {
 	}
 
 	tm.mu.Lock()
-	tm.tasks[taskID] = task
+	tm.tasks[messageID] = task
 	tm.mu.Unlock()
 
-	fmt.Printf("[TaskManager] 创建任务: %s (session=%s, input=%.50s...)\n", taskID, sessionID, userInput)
+	fmt.Printf("[TaskManager] 创建任务: messageID=%d (session=%s, input=%.50s...)\n", messageID, sessionID, userInput)
 
 	// LLM 评估：是否与当前运行中的任务属于同一项目
 	eval, err := tm.evaluate(task)
 	if err != nil {
 		// 评估失败，默认进入队列排队（不并行），等前面的任务完成后再评估
-		fmt.Printf("[TaskManager] 任务 %s 评估失败: %v，默认排队\n", taskID, err)
+		fmt.Printf("[TaskManager] 任务 %d 评估失败: %v，默认排队\n", messageID, err)
 		runningTasks := tm.GetRunningTasks()
-		depTaskID := ""
+		var depMessage int64
 		if len(runningTasks) > 0 {
-			depTaskID = runningTasks[0].ID
+			depMessage = runningTasks[0].MessageID
 		}
 		tm.mu.Lock()
 		task.State = TaskStateQueued
-		task.DependsOnTask = depTaskID
+		task.DependsOn = depMessage
 		tm.mu.Unlock()
 		return &TaskSubmitResult{
-			TaskID:        taskID,
-			State:         TaskStateQueued,
-			DependsOnTask: depTaskID,
-			Evaluation:    fmt.Sprintf("评估失败，默认排队: %s", err),
+			MessageID:        messageID,
+			State:            TaskStateQueued,
+			DependsOnMessage: depMessage,
+			Evaluation:       fmt.Sprintf("评估失败，默认排队: %s", err),
 		}
 	}
 
-	if eval.SameProject && eval.RunningTaskID != "" {
+	if eval.SameProject && eval.RunningMessage > 0 {
 		// 同项目 → 排队，依赖运行中的任务
 		tm.mu.Lock()
 		task.State = TaskStateQueued
-		task.DependsOnTask = eval.RunningTaskID
+		task.DependsOn = eval.RunningMessage
 		task.EvalNote = eval.EvalNote
 		tm.mu.Unlock()
 
-		fmt.Printf("[TaskManager] 任务 %s 排队等待 %s（%s）\n", taskID, eval.RunningTaskID, eval.Reason)
+		fmt.Printf("[TaskManager] 任务 %d 排队等待 %d（%s）\n", messageID, eval.RunningMessage, eval.Reason)
 
 		return &TaskSubmitResult{
-			TaskID:        taskID,
-			State:         TaskStateQueued,
-			DependsOnTask: eval.RunningTaskID,
-			Evaluation:    eval.Reason,
-			EvalNote:      eval.EvalNote,
+			MessageID:        messageID,
+			State:            TaskStateQueued,
+			DependsOnMessage: eval.RunningMessage,
+			Evaluation:       eval.Reason,
+			EvalNote:         eval.EvalNote,
 		}
 	}
 
@@ -191,10 +187,10 @@ func (tm *TaskManager) Submit(sessionID, userInput string) *TaskSubmitResult {
 	task.EvalNote = eval.EvalNote
 	tm.mu.Unlock()
 
-	fmt.Printf("[TaskManager] 任务 %s 就绪（%s）\n", taskID, eval.Reason)
+	fmt.Printf("[TaskManager] 任务 %d 就绪（%s）\n", messageID, eval.Reason)
 
 	return &TaskSubmitResult{
-		TaskID:     taskID,
+		MessageID:  messageID,
 		State:      TaskStateReady,
 		Evaluation: eval.Reason,
 		EvalNote:   eval.EvalNote,
@@ -220,7 +216,7 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 	var taskList strings.Builder
 	for i, rt := range runningTasks {
 		fmt.Fprintf(&taskList, "### 运行中的任务 %d\n", i+1)
-		fmt.Fprintf(&taskList, "- 任务ID: %s\n", rt.ID)
+		fmt.Fprintf(&taskList, "- 消息ID: %d\n", rt.MessageID)
 		fmt.Fprintf(&taskList, "- 用户输入: %s\n", truncateRunes(rt.UserInput, 200))
 
 		// 检索该任务的对话历史（最近 3 轮）
@@ -272,7 +268,7 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 
 请判断新的请求是否与某个正在运行的任务属于同一个项目（涉及相同的代码库、功能模块、或密切相关的开发需求）。
 仅返回 JSON 对象，格式如下（不要包含其他内容）：
-{"sameProject": true/false, "runningTaskId": "匹配的任务ID或空字符串", "reason": "简要说明原因（20字以内）", "evalNote": "给新任务智能体的上下文备注，包含相关文件/模块/进展等关键信息（50字以内，无关联时留空）"}`,
+{"sameProject": true/false, "runningMessage": 匹配的消息ID数字或0, "reason": "简要说明原因（20字以内）", "evalNote": "给新任务智能体的上下文备注，包含相关文件/模块/进展等关键信息（50字以内，无关联时留空）"}`,
 		taskList.String(), newTaskContext.String())
 
 	// 通过统一 LLM 调用方法进行评估（token 记到该任务的 eval 维度）
@@ -319,7 +315,7 @@ func (tm *TaskManager) CallLLMForTask(ctx context.Context, task *Task, category 
 	}
 
 	var resp *ChatResponse
-	err := WithRetry(fmt.Sprintf("Task-%s-%s", task.ID, category), func() error {
+	err := WithRetry(fmt.Sprintf("Task-%d-%s", task.MessageID, category), func() error {
 		var e error
 		resp, e = client.Chat(ctx, messages)
 		return e
@@ -330,7 +326,7 @@ func (tm *TaskManager) CallLLMForTask(ctx context.Context, task *Task, category 
 
 	// Token 追踪
 	if resp.Usage != nil {
-		tm.addTokenUsage(task.ID, category, resp.Usage)
+		tm.addTokenUsage(task.MessageID, category, resp.Usage)
 	}
 
 	return resp.Content, nil
@@ -345,7 +341,7 @@ func (tm *TaskManager) CallLLMWithMessages(ctx context.Context, task *Task, cate
 	client := NewLLMClient(cfg)
 
 	var resp *ChatResponse
-	err := WithRetry(fmt.Sprintf("Task-%s-%s", task.ID, category), func() error {
+	err := WithRetry(fmt.Sprintf("Task-%d-%s", task.MessageID, category), func() error {
 		var e error
 		resp, e = client.Chat(ctx, messages)
 		return e
@@ -356,18 +352,18 @@ func (tm *TaskManager) CallLLMWithMessages(ctx context.Context, task *Task, cate
 
 	// Token 追踪
 	if resp.Usage != nil {
-		tm.addTokenUsage(task.ID, category, resp.Usage)
+		tm.addTokenUsage(task.MessageID, category, resp.Usage)
 	}
 
 	return resp, nil
 }
 
 // addTokenUsage 累加 token 用量
-func (tm *TaskManager) addTokenUsage(taskID string, category string, usage *Usage) {
+func (tm *TaskManager) addTokenUsage(messageID int64, category string, usage *Usage) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
-	task, ok := tm.tasks[taskID]
+	task, ok := tm.tasks[messageID]
 	if !ok {
 		return
 	}
@@ -383,28 +379,27 @@ func (tm *TaskManager) addTokenUsage(taskID string, category string, usage *Usag
 }
 
 // StartTask 将任务标记为运行中
-func (tm *TaskManager) StartTask(taskID string, messageID int64, cancel context.CancelFunc) {
+func (tm *TaskManager) StartTask(messageID int64, cancel context.CancelFunc) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
-	task, ok := tm.tasks[taskID]
+	task, ok := tm.tasks[messageID]
 	if !ok {
 		return
 	}
 	task.State = TaskStateRunning
-	task.MessageID = messageID
 	task.StartedAt = time.Now()
 	task.cancel = cancel
 
-	fmt.Printf("[TaskManager] 任务 %s 开始运行 (msgID=%d)\n", taskID, messageID)
+	fmt.Printf("[TaskManager] 任务 %d 开始运行\n", messageID)
 }
 
 // SetStartFn 设置任务的启动回调（依赖解析后自动调用）
-func (tm *TaskManager) SetStartFn(taskID string, fn func()) {
+func (tm *TaskManager) SetStartFn(messageID int64, fn func()) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
-	task, ok := tm.tasks[taskID]
+	task, ok := tm.tasks[messageID]
 	if !ok {
 		return
 	}
@@ -412,9 +407,9 @@ func (tm *TaskManager) SetStartFn(taskID string, fn func()) {
 }
 
 // CompleteTask 标记任务完成，并检查依赖链启动排队任务
-func (tm *TaskManager) CompleteTask(taskID string, totalRounds int) {
+func (tm *TaskManager) CompleteTask(messageID int64, totalRounds int) {
 	tm.mu.Lock()
-	task, ok := tm.tasks[taskID]
+	task, ok := tm.tasks[messageID]
 	if !ok {
 		tm.mu.Unlock()
 		return
@@ -424,34 +419,34 @@ func (tm *TaskManager) CompleteTask(taskID string, totalRounds int) {
 	task.TotalRounds = totalRounds
 	tm.mu.Unlock()
 
-	fmt.Printf("[TaskManager] 任务 %s 完成 (%d 轮, eval=%d+%d, agent=%d+%d tokens)\n",
-		taskID, totalRounds,
+	fmt.Printf("[TaskManager] 任务 %d 完成 (%d 轮, eval=%d+%d, agent=%d+%d tokens)\n",
+		messageID, totalRounds,
 		task.EvalPromptTokens, task.EvalCompletionTokens,
 		task.AgentPromptTokens, task.AgentCompletionTokens)
 
 	// 检查并启动依赖此任务的排队任务
-	tm.startDependentTasks(taskID)
+	tm.startDependentTasks(messageID)
 }
 
 // FailTask 标记任务失败
-func (tm *TaskManager) FailTask(taskID string, reason string) {
+func (tm *TaskManager) FailTask(messageID int64, reason string) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
-	task, ok := tm.tasks[taskID]
+	task, ok := tm.tasks[messageID]
 	if !ok {
 		return
 	}
 	task.State = TaskStateFailed
 	task.FinishedAt = time.Now()
 
-	fmt.Printf("[TaskManager] 任务 %s 失败: %s\n", taskID, reason)
+	fmt.Printf("[TaskManager] 任务 %d 失败: %s\n", messageID, reason)
 }
 
 // StopTask 停止运行中的任务
-func (tm *TaskManager) StopTask(taskID string) bool {
+func (tm *TaskManager) StopTask(messageID int64) bool {
 	tm.mu.Lock()
-	task, ok := tm.tasks[taskID]
+	task, ok := tm.tasks[messageID]
 	if !ok || task.State != TaskStateRunning || task.cancel == nil {
 		tm.mu.Unlock()
 		return false
@@ -462,19 +457,19 @@ func (tm *TaskManager) StopTask(taskID string) bool {
 	tm.mu.Unlock()
 
 	cancel()
-	fmt.Printf("[TaskManager] 任务 %s 已停止\n", taskID)
+	fmt.Printf("[TaskManager] 任务 %d 已停止\n", messageID)
 
 	// 停止后也检查依赖链（排队任务可能需要转而依赖已完成的其他任务）
-	tm.startDependentTasks(taskID)
+	tm.startDependentTasks(messageID)
 	return true
 }
 
 // startDependentTasks 查找并启动依赖指定任务的排队任务
-func (tm *TaskManager) startDependentTasks(completedTaskID string) {
+func (tm *TaskManager) startDependentTasks(completedMessageID int64) {
 	tm.mu.RLock()
 	var toStart []*Task
 	for _, task := range tm.tasks {
-		if task.State == TaskStateQueued && task.DependsOnTask == completedTaskID {
+		if task.State == TaskStateQueued && task.DependsOn == completedMessageID {
 			toStart = append(toStart, task)
 		}
 	}
@@ -483,11 +478,11 @@ func (tm *TaskManager) startDependentTasks(completedTaskID string) {
 	for _, task := range toStart {
 		tm.mu.Lock()
 		task.State = TaskStateReady
-		task.DependsOnTask = "" // 依赖已解除
+		task.DependsOn = 0 // 依赖已解除
 		startFn := task.startFn
 		tm.mu.Unlock()
 
-		fmt.Printf("[TaskManager] 依赖解除，任务 %s 就绪\n", task.ID)
+		fmt.Printf("[TaskManager] 依赖解除，任务 %d 就绪\n", task.MessageID)
 
 		// 调用启动回调
 		if startFn != nil {
@@ -497,10 +492,10 @@ func (tm *TaskManager) startDependentTasks(completedTaskID string) {
 }
 
 // GetTask 获取单个任务
-func (tm *TaskManager) GetTask(taskID string) *Task {
+func (tm *TaskManager) GetTask(messageID int64) *Task {
 	tm.mu.RLock()
 	defer tm.mu.RUnlock()
-	return tm.tasks[taskID]
+	return tm.tasks[messageID]
 }
 
 // GetRunningTasks 获取所有运行中的任务
@@ -548,17 +543,17 @@ func (tm *TaskManager) GetAllTasks(limit int) []TaskInfo {
 }
 
 // GetTokenStats 获取任务的 token 统计
-func (tm *TaskManager) GetTokenStats(taskID string) *TaskTokenStats {
+func (tm *TaskManager) GetTokenStats(messageID int64) *TaskTokenStats {
 	tm.mu.RLock()
 	defer tm.mu.RUnlock()
 
-	task, ok := tm.tasks[taskID]
+	task, ok := tm.tasks[messageID]
 	if !ok {
 		return nil
 	}
 
 	return &TaskTokenStats{
-		TaskID:          taskID,
+		MessageID:       messageID,
 		EvalTokens:      task.EvalPromptTokens + task.EvalCompletionTokens,
 		EvalPrompt:      task.EvalPromptTokens,
 		EvalCompletion:  task.EvalCompletionTokens,
@@ -593,14 +588,13 @@ func (tm *TaskManager) CleanupOldTasks(maxAge time.Duration) int {
 // toTaskInfo 转换为对外暴露的任务信息
 func (tm *TaskManager) toTaskInfo(t *Task) TaskInfo {
 	info := TaskInfo{
-		ID:                    t.ID,
+		MessageID:             t.MessageID,
 		SessionID:             t.SessionID,
 		UserInput:             t.UserInput,
 		State:                 t.State,
-		DependsOnTask:         t.DependsOnTask,
+		DependsOn:             t.DependsOn,
 		ProjectGroup:          t.ProjectGroup,
 		EvalNote:              t.EvalNote,
-		MessageID:             t.MessageID,
 		TotalRounds:           t.TotalRounds,
 		EvalPromptTokens:      t.EvalPromptTokens,
 		EvalCompletionTokens:  t.EvalCompletionTokens,

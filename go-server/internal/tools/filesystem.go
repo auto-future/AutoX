@@ -92,27 +92,22 @@ func ReadFile(path string, startLine, endLine *int) (string, error) {
 	if path == "" {
 		return "缺少必填参数: path（文件路径）", nil
 	}
-	// 读取前先检查大小：超大文件直接拒绝全文读取，避免把上下文撑爆
-	if info, err := os.Stat(path); err == nil && !info.IsDir() {
-		if startLine == nil && endLine == nil && info.Size() > MaxReadFileBytes {
-			return fmt.Sprintf("文件过大（%s），拒绝全文读取。请改用以下方式之一：\n"+
-				"1. 指定 startLine/endLine 读取指定行范围\n"+
-				"2. 使用 execute_command 配合 Select-String / grep 精确检索",
-				formatSize(info.Size())), nil
-		}
-	}
 	// readLines 使用 ReadFileByLine 逐行流式读取，避免一次性把整个文件加载进内存
 	lines, err := readLines(path)
+	total := len(lines)
 	if err != nil {
 		return fmt.Sprintf("读取文件失败: %v", err), nil
 	}
-
-	// 不指定行号：读取全文（已受上面的体积检查保护）
+	var b strings.Builder
+	// 不指定行号：读取前200行
 	if startLine == nil && endLine == nil {
-		return strings.Join(lines, "\n"), nil
+		b.WriteString("文件内容预览（最多 200 行）：\n")
+		b.WriteString(strings.Join(lines[0:200], "\n"))
+		b.WriteString("\n")
+		b.WriteString(fmt.Sprintf("已读取 %d 行，文件共 %d 行\n", 200, total))
+		return b.String(), nil
 	}
 
-	total := len(lines)
 	start := 1
 	if startLine != nil {
 		start = *startLine
@@ -122,25 +117,19 @@ func ReadFile(path string, startLine, endLine *int) (string, error) {
 		end = *endLine
 	}
 	if start < 1 || end < start {
-		return fmt.Sprintf("行号参数错误: startLine=%d, endLine=%d", start, end), nil
+		start = 1
 	}
 	if end > total {
-		return fmt.Sprintf("行号超出范围: 文件共 %d 行，请求结束行 %d", total, end), nil
+		end = total
 	}
 
-	var b strings.Builder
 	fmt.Fprintf(&b, "[文件 %s，第 %d-%d 行（共 %d 行）]\n", path, start, end, total)
 	for i := start; i <= end; i++ {
-		fmt.Fprintf(&b, "%6d|%s", i, lines[i-1])
+		fmt.Fprintf(&b, "第%6d行，内容:%s", i, lines[i-1])
 		if i < end {
 			b.WriteString("\n")
 		}
 	}
-	// 附加可直接复制用于 edit_file_lines 校验的 oldText 块
-	// 拼接方式与 EditFileLines 内部校验拼接完全一致（\n 分隔）
-	b.WriteString("\n\n--- oldText（可直接复制用于 edit_file_lines 校验）---\n")
-	b.WriteString(strings.Join(lines[start-1:end], "\n"))
-	b.WriteString("\n--- end ---")
 	return b.String(), nil
 }
 
@@ -171,16 +160,17 @@ func EditFileLines(path string, startLine, endLine int, oldText, newText string)
 
 	// readLines 使用 ReadFileByLine 逐行流式读取（换行符已统一为 \n）
 	lines, err := readLines(path)
+	total := len(lines)
 	if err != nil {
 		return fmt.Sprintf("编辑文件失败: %v", err), nil
 	}
 
-	if endLine > len(lines) {
-		return fmt.Sprintf("行号超出范围: 文件共 %d 行，请求结束行 %d", len(lines), endLine), nil
+	if endLine > total {
+		return fmt.Sprintf("行号超出范围: 文件共 %d 行，请求结束行 %d", total, endLine), nil
 	}
 
 	actual := strings.Join(lines[startLine-1:endLine], "\n")
-	if normalizeNewlines(actual) != normalizeNewlines(oldText) {
+	if actual != oldText {
 		return fmt.Sprintf("校验失败：目标行内容与预期不符。\n预期:\n%s\n实际:\n%s", oldText, actual), nil
 	}
 
@@ -194,8 +184,8 @@ func EditFileLines(path string, startLine, endLine int, oldText, newText string)
 	if err := os.WriteFile(path, []byte(strings.Join(result, sep)), 0o644); err != nil {
 		return fmt.Sprintf("编辑文件失败: %v", err), nil
 	}
-	return fmt.Sprintf("成功替换 L%d-L%d (%d 行 → %d 行): %s",
-		startLine, endLine, endLine-startLine+1, len(newLines), path), nil
+	return fmt.Sprintf("成功替换 L%d-L%d (total %d 行 → %d 行): %s",
+		startLine, endLine, total, len(result), path), nil
 }
 
 // InsertFileLines 在指定行后插入内容（line=0 表示文件开头）
@@ -253,11 +243,6 @@ func DeleteFileLines(path string, startLine, endLine int) (string, error) {
 	}
 	return fmt.Sprintf("已删除 L%d-L%d (%d 行): %s\n删除内容:\n%s",
 		startLine, endLine, endLine-startLine+1, path, deleted), nil
-}
-
-func normalizeNewlines(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	return strings.ReplaceAll(s, "\r", "\n")
 }
 
 // ListDirectory 列出目录内容
@@ -535,8 +520,10 @@ func init() {
 	RegisterPathTool("filesystem", "file_info", "获取文件或目录的详细信息（大小、修改时间等）",
 		func(in FileInfoInput) (string, error) { return FileInfo(in.Path) })
 	RegisterPathTool("filesystem", "read_binary_file", "读取二进制文件（返回 base64/hex 编码内容 + 元信息）",
-		func(in ReadBinaryFileInput) (string, error) { return ReadBinaryFile(in.Path, in.Offset, in.MaxBytes, in.Encoding) })
-	RegisterPathTool("filesystem", "edit_file_lines", "替换文件指定行范围的内容（需提供原文校验）", handleEditFileLines)
+		func(in ReadBinaryFileInput) (string, error) {
+			return ReadBinaryFile(in.Path, in.Offset, in.MaxBytes, in.Encoding)
+		})
+	RegisterPathTool("filesystem", "edit_file_lines", "替换文件指定行范围的内容（需提供原文校验），oldText换行符必须使用\n", handleEditFileLines)
 	RegisterPathTool("filesystem", "insert_file_lines", "在文件指定行后插入新内容", handleInsertFileLines)
 	RegisterPathTool("filesystem", "delete_file_lines", "删除文件指定行范围（不允许删除全部行）", handleDeleteFileLines)
 }

@@ -36,7 +36,7 @@ type ChatParams struct {
 	UseMCP      bool
 	GeneralMode bool
 	SessionID   string
-	TaskID      string // 可选：指定已有的任务 ID（由 TaskManager 评估后传入）
+	MessageID   int64 // 可选：指定已有的消息 ID（作为任务标识）
 }
 
 // AgentEvent 智能体事件
@@ -172,7 +172,7 @@ func buildMessages(messages []ChatMessage, attachments []ChatAttachment, systemP
 // 由 parseStepsFromMarkdown 拦截解析后逐个执行，执行结果回填给 LLM 进入下一轮。
 // 事件通过 emit 回调实时推送。
 func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, tools []ToolSpec,
-	emit func(StreamEvent), sessionID string, assistantMessageID *int64, recentHistory string, taskID string) []ChatMessage {
+	emit func(StreamEvent), sessionID string, assistantMessageID *int64, recentHistory string, messageID int64) []ChatMessage {
 
 	working := append([]ChatMessage{}, messages...)
 	round := 0
@@ -305,8 +305,8 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			return e
 		})
 		// 统一 Token 追踪：通过 TaskManager 记录 agent 维度的 token 用量
-		if resp != nil && resp.Usage != nil && taskID != "" {
-			GetTaskManager().addTokenUsage(taskID, "agent", resp.Usage)
+		if resp != nil && resp.Usage != nil && messageID > 0 {
+			GetTaskManager().addTokenUsage(messageID, "agent", resp.Usage)
 		}
 		if err != nil {
 			// 【不结束循环】LLM 调用异常时回填错误提示并 continue，而不是 return 结束。
@@ -553,12 +553,12 @@ func SetToolCaller(fn func(name string, args map[string]any, sessionID string, m
 
 // ChatStreamResult 流式对话结果
 type ChatStreamResult struct {
-	Events        <-chan StreamEvent
-	TaskID        string    `json:"taskId"`
-	State         TaskState `json:"state"`
-	DependsOnTask string    `json:"dependsOnTask,omitempty"`
-	Evaluation    string    `json:"evaluation,omitempty"`
-	EvalNote      string    `json:"evalNote,omitempty"` // 评估备注：注入给智能体的先验上下文
+	Events           <-chan StreamEvent
+	MessageID        int64     `json:"messageId"`
+	State            TaskState `json:"state"`
+	DependsOnMessage int64     `json:"dependsOnMessage,omitempty"`
+	Evaluation       string    `json:"evaluation,omitempty"`
+	EvalNote         string    `json:"evalNote,omitempty"` // 评估备注：注入给智能体的先验上下文
 }
 
 // ChatStream 流式对话，返回事件通道
@@ -579,41 +579,13 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 
 	// ── 任务管理：提交 / 评估 / 排队 ──
 	tm := GetTaskManager()
-	taskID := params.TaskID
+	messageID := params.MessageID
 	var submitResult *TaskSubmitResult
 
-	if taskID == "" {
-		// 提取用户输入文本用于评估
-		userInput := ""
-		for _, m := range params.Messages {
-			if m.Role == "user" {
-				if s, ok := m.Content.(string); ok {
-					userInput = s
-				}
-			}
-		}
-		// 提交任务到管理器（自动 LLM 评估）
-		submitResult = tm.Submit(params.SessionID, userInput)
-		taskID = submitResult.TaskID
-
-		// 如果任务被排队，返回排队事件并结束
-		if submitResult.State == TaskStateQueued {
-			out := make(chan StreamEvent, 4)
-			out <- StreamEvent{
-				Type:    "task_queued",
-				Message: fmt.Sprintf("任务与正在运行的任务属于同一项目，已排队等待任务 %s 完成后自动执行", submitResult.DependsOnTask),
-				Reason:  submitResult.Evaluation,
-			}
-			close(out)
-			return &ChatStreamResult{
-				Events:        out,
-				TaskID:        taskID,
-				State:         TaskStateQueued,
-				DependsOnTask: submitResult.DependsOnTask,
-				Evaluation:    submitResult.Evaluation,
-				EvalNote:      submitResult.EvalNote,
-			}, nil
-		}
+	if messageID == 0 {
+		// messageID 为 0，说明是普通对话（非队列任务），直接执行
+		// 任务将由 ChatStream 内部自动管理
+		fmt.Printf("[ChatStream] messageID 为 0，作为普通对话处理\n")
 	}
 
 	client := NewLLMClient(cfg)
@@ -641,9 +613,9 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	evalNote := ""
 	if submitResult != nil {
 		evalNote = submitResult.EvalNote
-	} else if taskID != "" {
+	} else if messageID > 0 {
 		// 从队列中启动的任务，从 TaskManager 获取评估备注
-		if t := tm.GetTask(taskID); t != nil {
+		if t := tm.GetTask(messageID); t != nil {
 			evalNote = t.EvalNote
 		}
 	}
@@ -678,44 +650,44 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 
 	out := make(chan StreamEvent, 64)
 
-	// 注册实时任务：支持 taskID 和 sessionID 双键查找
+	// 注册实时任务：支持 messageID 和 sessionID 双键查找
 	var liveMsgID int64
 	if assistantMessageID != nil {
 		liveMsgID = *assistantMessageID
 	}
 	RegisterLiveTask(params.SessionID, liveMsgID, taskCancel)
-	if taskID != "" {
-		RegisterLiveTaskByID(taskID, liveMsgID, taskCancel)
-		tm.StartTask(taskID, liveMsgID, taskCancel)
+	if messageID > 0 {
+		RegisterLiveTaskByID(fmt.Sprintf("%d", messageID), liveMsgID, taskCancel)
+		tm.StartTask(messageID, taskCancel)
 	}
 
 	go func() {
 		defer close(out)
 		defer func() {
 			FinishLiveTask(params.SessionID)
-			if taskID != "" {
-				FinishLiveTaskByID(taskID)
+			if messageID > 0 {
+				FinishLiveTaskByID(fmt.Sprintf("%d", messageID))
 			}
 			taskCancel()
 			// 任务完成通知：触发依赖链启动排队任务
-			if taskID != "" {
-				tm.CompleteTask(taskID, 0) // totalRounds 在 agentLoop 结束时由 done 事件记录
+			if messageID > 0 {
+				tm.CompleteTask(messageID, 0) // totalRounds 在 agentLoop 结束时由 done 事件记录
 			}
 			// 延迟移除注册，保证前端仍能回放最终事件
 			if params.SessionID != "" {
 				sid := params.SessionID
 				time.AfterFunc(10*time.Minute, func() { RemoveLiveTask(sid) })
 			}
-			if taskID != "" {
-				tid := taskID
-				time.AfterFunc(10*time.Minute, func() { RemoveLiveTaskByID(tid) })
+			if messageID > 0 {
+				mid := fmt.Sprintf("%d", messageID)
+				time.AfterFunc(10*time.Minute, func() { RemoveLiveTaskByID(mid) })
 			}
 		}()
 
 		emit := func(ev StreamEvent) {
 			PushLiveEvent(params.SessionID, ev)
-			if taskID != "" {
-				PushLiveEventByID(taskID, ev)
+			if messageID > 0 {
+				PushLiveEventByID(fmt.Sprintf("%d", messageID), ev)
 			}
 			select {
 			case out <- ev:
@@ -737,7 +709,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 					fmt.Printf("[Chat Stream] ✓ final_text received: msgID=%v, contentLen=%d\n", assistantMessageID, len(ev.Data.Content))
 				}
 				emit(ev)
-			}, params.SessionID, assistantMessageID, recentHistory, taskID)
+			}, params.SessionID, assistantMessageID, recentHistory, messageID)
 		}
 
 		if hasTextOutput {
@@ -783,17 +755,17 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 			return
 		}
 		// 流式文本的 token 也记入 agent 维度
-		if usage != nil && taskID != "" {
-			tm.addTokenUsage(taskID, "agent", usage)
+		if usage != nil && messageID > 0 {
+			tm.addTokenUsage(messageID, "agent", usage)
 		}
 		updateContent(streamedText)
 		emit(StreamEvent{Type: "done", Reason: "stop", Usage: usage})
 	}()
 
 	result := &ChatStreamResult{
-		Events: out,
-		TaskID: taskID,
-		State:  TaskStateRunning,
+		Events:    out,
+		MessageID: messageID,
+		State:     TaskStateRunning,
 	}
 	if submitResult != nil {
 		result.Evaluation = submitResult.Evaluation

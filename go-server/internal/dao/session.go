@@ -315,11 +315,46 @@ func CreateMessage(sessionID, role string, content *string) (int64, error) {
 	return res.LastInsertId()
 }
 
+// GetLatestMessage 获取会话中指定角色的最新消息
+func GetLatestMessage(sessionID, role string) (*SessionMessage, error) {
+	d := db.MustGet()
+	var m SessionMessage
+	var content sql.NullString
+	err := d.QueryRow(`SELECT id, role, content, created_at FROM chat_messages 
+		WHERE session_id = ? AND role = ? ORDER BY id DESC LIMIT 1`, 
+		sessionID, role).Scan(&m.ID, &m.Role, &content, &m.CreatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	m.Content = content.String
+	return &m, nil
+}
+
 // UpdateMessageContent 更新消息内容
 func UpdateMessageContent(messageID int64, content string) error {
 	d := db.MustGet()
 	_, err := d.Exec(`UPDATE chat_messages SET content = ? WHERE id = ?`, content, messageID)
 	return err
+}
+
+// GetMessageContent 根据消息 ID 获取消息内容
+func GetMessageContent(messageID int64) (string, error) {
+	d := db.MustGet()
+	var content sql.NullString
+	err := d.QueryRow(`SELECT content FROM chat_messages WHERE id = ?`, messageID).Scan(&content)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return "", nil
+		}
+		return "", err
+	}
+	if content.Valid {
+		return content.String, nil
+	}
+	return "", nil
 }
 
 // SessionMessage 会话消息（简化版，供 LLM 上下文使用）

@@ -41,43 +41,38 @@ func handleFileTree(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, tree)
 }
 
-func handleFileContent(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		path := queryStr(r, "path")
-		if path == "" {
-			writeError(w, http.StatusBadRequest, "Missing path parameter")
-			return
-		}
-		content, err := service.ReadFileContent(path)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeOK(w, map[string]any{"content": content})
-
-	case http.MethodPut:
-		var body struct {
-			Path    string `json:"path"`
-			Content string `json:"content"`
-		}
-		if err := readJSON(r, &body); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if body.Path == "" {
-			writeError(w, http.StatusBadRequest, "Missing path or content")
-			return
-		}
-		if err := service.WriteFileContent(body.Path, body.Content); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeOK(w, map[string]any{"success": true})
-
-	default:
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+func handleFileContentGet(w http.ResponseWriter, r *http.Request) {
+	path := queryStr(r, "path")
+	if path == "" {
+		writeError(w, http.StatusBadRequest, "Missing path parameter")
+		return
 	}
+	content, err := service.ReadFileContent(path)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"content": content})
+}
+
+func handleFileContentPut(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.Path == "" {
+		writeError(w, http.StatusBadRequest, "Missing path or content")
+		return
+	}
+	if err := service.WriteFileContent(body.Path, body.Content); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"success": true})
 }
 
 // ======================== Git ========================
@@ -203,11 +198,7 @@ func handleGitRemote(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleGitRemoteDelete(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	name := pathTail(r, "/api/git/remote/")
+	name := r.PathValue("name")
 	if name == "" {
 		writeError(w, http.StatusBadRequest, "缺少远程仓库名称")
 		return

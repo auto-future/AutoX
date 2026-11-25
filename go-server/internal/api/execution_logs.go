@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/AutoX/go-server/internal/dao"
 )
@@ -29,11 +28,6 @@ import (
 //	endTime     结束时间（ISO 字符串）
 //	order       排序：desc（默认，最新在前）/ asc
 func handleExecutionLogs(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
 	page := queryInt(r, "page", 1)
 	if page < 1 {
 		page = 1
@@ -82,11 +76,6 @@ func handleExecutionLogs(w http.ResponseWriter, r *http.Request) {
 //
 //	GET 运行日志统计（事件类型分布、工具调用排行、错误数等）
 func handleExecutionLogsStats(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
 	params := dao.ExecutionLogQuery{
 		SessionID: queryStr(r, "sessionId"),
 		EventType: queryStr(r, "eventType"),
@@ -110,11 +99,6 @@ func handleExecutionLogsStats(w http.ResponseWriter, r *http.Request) {
 //
 //	GET 返回筛选下拉选项（事件类型、工具名、会话列表）
 func handleExecutionLogsOptions(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
 	opts, err := dao.GetExecutionLogOptions()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -127,22 +111,12 @@ func handleExecutionLogsOptions(w http.ResponseWriter, r *http.Request) {
 //
 //	GET 单条日志详情（含完整 tool_args / result）
 func handleExecutionLogByID(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
-	tail := pathTail(r, "/api/execution-logs/")
-	if tail == "" {
+	idStr := r.PathValue("id")
+	if idStr == "" {
 		writeError(w, http.StatusBadRequest, "缺少日志 ID")
 		return
 	}
-	// 排除子路径（stats / options 已在路由中单独注册，这里只处理纯数字 ID）
-	if strings.Contains(tail, "/") {
-		writeError(w, http.StatusNotFound, "not found")
-		return
-	}
-	id, err := strconv.ParseInt(tail, 10, 64)
+	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "日志 ID 无效")
 		return

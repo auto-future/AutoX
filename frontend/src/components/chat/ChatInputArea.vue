@@ -15,11 +15,11 @@
 
     <!-- 任务队列（按状态分组展示） -->
     <div v-if="messageQueue.length > 0" class="message-queue">
-      <!-- 排队中 -->
+      <!-- 运行中 -->
       <div v-if="runningItems.length > 0" class="queue-section">
         <div class="queue-header running">
           <LoadingOutlined spin />
-          <span class="queue-title">排队中 ({{ runningItems.length }})</span>
+          <span class="queue-title">运行中 ({{ runningItems.length }})</span>
         </div>
         <div class="queue-list">
           <div v-for="item in runningItems" :key="item.id" class="queue-item running">
@@ -50,7 +50,7 @@
         <div class="queue-list">
           <div v-for="item in waitingItems" :key="item.id" class="queue-item waiting">
             <span class="queue-item-text" :title="item.text">{{ item.text }}</span>
-            <span v-if="item.dependsOn" class="queue-item-dep">等待: {{ item.dependsOn.slice(-8) }}</span>
+            <span v-if="item.dependsOn" class="queue-item-dep">等待: #{{ item.dependsOn }}</span>
             <a-button
               type="text"
               size="small"
@@ -185,8 +185,8 @@ interface QueueItem {
   text: string
   files: File[]
   state?: 'waiting' | 'evaluating' | 'running' | 'done' | 'failed'
-  taskId?: string
-  dependsOn?: string
+  messageId?: number
+  dependsOn?: number
   evaluation?: string
   createdAt?: string
 }
@@ -200,7 +200,7 @@ const props = defineProps<{
   activeProviderId: string
   providers: Array<{ id: string; name: string; model: string }>
   messageQueue: QueueItem[]
-  currentTaskId: string
+  currentMessageId: number
   isImage: (f: File) => boolean
   formatSize: (n: number) => string
 }>()

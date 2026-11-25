@@ -70,8 +70,8 @@ export function useChatSession() {
     text: string
     files: File[]
     state?: 'waiting' | 'evaluating' | 'running' | 'done' | 'failed'  // 队列状态
-    taskId?: string         // 后端任务 ID
-    dependsOn?: string      // 依赖的任务 ID
+    messageId?: number        // 后端消息 ID（作为任务标识）
+    dependsOn?: number      // 依赖的消息 ID
     evaluation?: string     // LLM 评估原因
     createdAt?: string
   }
@@ -79,12 +79,12 @@ export function useChatSession() {
   let queueEventSource: EventSource | null = null  // 队列事件 SSE 订阅
 
   // ====== 任务跟踪 ======
-  const currentTaskId = ref<string>('')   // 当前占有流式 UI 的任务 ID
+  const currentMessageId = ref<number>(0)   // 当前占有流式 UI 的消息 ID
   const runningTasks = ref<Array<{        // 运行中 + 排队任务列表（用于多任务面板）
-    taskId: string
+    messageId: number
     userInput: string
     state: string
-    dependsOnTask?: string
+    dependsOn?: number
     evaluation?: string
     evalNote?: string
   }>>([])
@@ -107,10 +107,10 @@ export function useChatSession() {
     _stableCacheHtml: string
     _stableCacheCount: number
   }
-  const taskStreamStates = new Map<string, TaskStreamState>()
-  const taskToUserMsgId = new Map<string, number>()   // taskID → userMessage.id
-  const taskToAssistantMsgId = new Map<string, number>() // taskID → assistantMessage.id
-  const activeTaskId = ref<string>('')  // 当前占有流式 UI 的任务
+  const taskStreamStates = new Map<number, TaskStreamState>()
+  const taskToUserMsgId = new Map<number, number>()   // messageId → userMessage.id
+  const taskToAssistantMsgId = new Map<number, number>() // messageId → assistantMessage.id
+  const activeMessageId = ref<number>(0)  // 当前占有流式 UI 的消息
   let initialSseAborted = false  // 标记初始 SSE 是否已让位给按任务订阅
 
   /** 当前正在流式运行或有后台任务的用户消息 id 列表（侧边栏多任务运行指示器） */
@@ -122,7 +122,7 @@ export function useChatSession() {
       }
     }
     for (const task of runningTasks.value) {
-      const uid = taskToUserMsgId.get(task.taskId)
+      const uid = taskToUserMsgId.get(task.messageId)
       if (uid != null && !ids.includes(uid)) ids.push(uid)
     }
     return ids
@@ -139,7 +139,7 @@ export function useChatSession() {
 
   /** 保存当前活跃任务的流式状态到 Map */
   function saveActiveTaskState() {
-    const tid = activeTaskId.value
+    const tid = activeMessageId.value
     if (!tid) return
     let ts = taskStreamStates.get(tid)
     if (!ts) {
@@ -155,8 +155,8 @@ export function useChatSession() {
   }
 
   /** 恢复指定任务的流式状态到全局响应式变量 */
-  function restoreTaskState(taskId: string) {
-    const ts = taskStreamStates.get(taskId)
+  function restoreTaskState(messageId: number) {
+    const ts = taskStreamStates.get(messageId)
     if (ts) {
       streaming.value = ts.streaming
       streamingText.value = ts.streamingText
@@ -172,18 +172,18 @@ export function useChatSession() {
       streamingTextRaw = ''
       agentEventsRaw = []
     }
-    activeTaskId.value = taskId
-    currentTaskId.value = taskId
+    activeMessageId.value = messageId
+    currentMessageId.value = messageId
   }
 
   /** 初始化新任务的流式状态并开始占用 UI */
-  function setupTaskForStreaming(taskId: string, userMsgId: number) {
-    if (!taskStreamStates.has(taskId)) {
-      taskStreamStates.set(taskId, createEmptyTaskState(userMsgId))
+  function setupTaskForStreaming(messageId: number, userMsgId: number) {
+    if (!taskStreamStates.has(messageId)) {
+      taskStreamStates.set(messageId, createEmptyTaskState(userMsgId))
     }
-    taskToUserMsgId.set(taskId, userMsgId)
+    taskToUserMsgId.set(messageId, userMsgId)
     // 保存当前活跃任务状态
-    if (activeTaskId.value && activeTaskId.value !== taskId) {
+    if (activeMessageId.value && activeMessageId.value !== messageId) {
       saveActiveTaskState()
     }
     // 清空全局流式状态并初始化新任务
@@ -195,10 +195,10 @@ export function useChatSession() {
     agentEventsRaw = []
     resetStreamBuffers()
     setLiteMarkdownMode(true)
-    const ts = taskStreamStates.get(taskId)!
+    const ts = taskStreamStates.get(messageId)!
     ts.streaming = true
-    activeTaskId.value = taskId
-    currentTaskId.value = taskId
+    activeMessageId.value = messageId
+    currentMessageId.value = messageId
   }
 
   /** 从后端加载运行中/排队任务列表（页面刷新后恢复） */
@@ -208,17 +208,17 @@ export function useChatSession() {
       runningTasks.value = tasks
         .filter(t => t.state === 'running' || t.state === 'queued' || t.state === 'pending')
         .map(t => ({
-          taskId: t.id,
+          messageId: t.messageId,
           userInput: t.userInput,
           state: t.state,
-          dependsOnTask: t.dependsOnTask,
+          dependsOn: t.dependsOn,
           evaluation: t.evalNote || '',
           evalNote: t.evalNote || '',
         }))
-      // 构建 taskID → messageID 映射
+      // 构建 messageId → messageID 映射
       for (const t of tasks) {
         if (t.messageId) {
-          taskToAssistantMsgId.set(t.id, t.messageId)
+          taskToAssistantMsgId.set(t.messageId, t.messageId)
         }
       }
       // 为运行中/排队任务建立 taskToUserMsgId 和 taskStreamStates 映射（用于侧边栏运行状态指示器）
@@ -226,27 +226,27 @@ export function useChatSession() {
         t => t.state === 'running' || t.state === 'queued' || t.state === 'pending'
       )
       if (activeTasks.length > 0 && allUserMessages.value.length > 0) {
-        // 收集已有映射的 taskId，避免覆盖活跃的流式状态
-        const mappedTaskIds = new Set<string>()
-        for (const [tid] of taskToUserMsgId) mappedTaskIds.add(tid)
+        // 收集已有映射的 messageId，避免覆盖活跃的流式状态
+        const mappedMessageIds = new Set<number>()
+        for (const [mid] of taskToUserMsgId) mappedMessageIds.add(mid)
 
         // 优先按 assistantMessageId 精确匹配：任务的 messageId 对应助手消息，
         // 助手消息前面的用户消息就是该任务的用户输入
         for (const task of activeTasks) {
-          if (mappedTaskIds.has(task.taskId)) continue
-          const assistantMsgId = taskToAssistantMsgId.get(task.taskId)
+          if (mappedMessageIds.has(task.messageId)) continue
+          const assistantMsgId = taskToAssistantMsgId.get(task.messageId)
           if (assistantMsgId) {
             const userMsg = allUserMessages.value.find(
               m => m.assistantMessageId === assistantMsgId
             )
             if (userMsg) {
-              taskToUserMsgId.set(task.taskId, userMsg.id)
-              if (!taskStreamStates.has(task.taskId)) {
+              taskToUserMsgId.set(task.messageId, userMsg.id)
+              if (!taskStreamStates.has(task.messageId)) {
                 const ts = createEmptyTaskState(userMsg.id)
                 ts.streaming = task.state === 'running'
-                taskStreamStates.set(task.taskId, ts)
+                taskStreamStates.set(task.messageId, ts)
               }
-              mappedTaskIds.add(task.taskId)
+              mappedMessageIds.add(task.messageId)
             }
           }
         }
@@ -257,14 +257,14 @@ export function useChatSession() {
         )
         let userIdx = 0
         for (const task of activeTasks) {
-          if (mappedTaskIds.has(task.taskId)) continue
+          if (mappedMessageIds.has(task.messageId)) continue
           if (userIdx < unassignedUserMsgs.length) {
             const uid = unassignedUserMsgs[userIdx].id
-            taskToUserMsgId.set(task.taskId, uid)
-            if (!taskStreamStates.has(task.taskId)) {
+            taskToUserMsgId.set(task.messageId, uid)
+            if (!taskStreamStates.has(task.messageId)) {
               const ts = createEmptyTaskState(uid)
               ts.streaming = task.state === 'running'
-              taskStreamStates.set(task.taskId, ts)
+              taskStreamStates.set(task.messageId, ts)
             }
             userIdx++
           }
@@ -281,10 +281,10 @@ export function useChatSession() {
       const items = await api.getMessageQueue(currentSessionId.value)
       messageQueue.value = items.map((item: any) => ({
         id: item.id,
-        text: item.text,
+        text: '',  // 文本已从 chat_messages 关联，前端不再存储
         files: [],
         state: item.state || 'waiting',
-        taskId: item.taskId,
+        messageId: item.messageId,
         dependsOn: item.dependsOn,
         createdAt: item.createdAt,
       }))
@@ -347,10 +347,12 @@ export function useChatSession() {
         return
       }
       await loadMessageQueue()
+      // 同步刷新侧边栏用户消息列表（新用户输入可能已写入数据库）
+      await loadUserMessages()
       // 检查是否有新进入 running 的项，需要订阅任务 SSE
       for (const item of messageQueue.value) {
-        if (item.state === 'running' && item.taskId && !taskStreamStates.has(item.taskId)) {
-          attachLiveTaskByTaskId(item.taskId)
+        if (item.state === 'running' && item.messageId && !taskStreamStates.has(item.messageId)) {
+          attachLiveTaskByMessageId(item.messageId)
         }
       }
     }, 2000)
@@ -370,8 +372,8 @@ export function useChatSession() {
   function handleQueueEvent(event: {
     type: string
     queueId: number
-    taskId?: string
-    dependsOn?: string
+    messageId?: number
+    dependsOn?: number
     evaluation?: string
     error?: string
   }) {
@@ -381,20 +383,22 @@ export function useChatSession() {
         // 评估完成，排队等待
         if (item) {
           item.state = 'waiting'  // 回到等待中（等待依赖完成）
-          item.taskId = event.taskId
+          item.messageId = event.messageId
           item.dependsOn = event.dependsOn
           item.evaluation = event.evaluation
         }
+        // 评估完成后用户消息已写入数据库，刷新侧边栏列表
+        loadUserMessages()
         break
       case 'queue_item_running':
         // 开始执行
         if (item) {
           item.state = 'running'
-          item.taskId = event.taskId
+          item.messageId = event.messageId
         }
         // 订阅任务 SSE 开始接收流式输出
-        if (event.taskId) {
-          attachLiveTaskByTaskId(event.taskId)
+        if (event.messageId) {
+          attachLiveTaskByMessageId(event.messageId)
         }
         break
       case 'queue_item_done':
@@ -525,14 +529,14 @@ export function useChatSession() {
   let streamController: AbortController | null = null
   let streamingSessionId: string | null = null // 当前流关联的会话 ID，用于过滤过期回调
   let pollTimer: ReturnType<typeof setInterval> | null = null
-  const liveSubs = new Map<string, () => void>() // 多任务 SSE 订阅（taskId → closeFn，session 回退用 '__session__'）
+  const liveSubs = new Map<string, () => void>() // 多任务 SSE 订阅（messageId.toString() → closeFn，session 回退用 '__session__'）
   const taskRunning = ref(false) // 后端智能体是否仍在后台执行
 
   /** 当前正在运行的用户消息 id（流式中或后台任务轮询中），用于侧边栏展示「运行中」状态与停止按钮 */
   const runningUserMessageId = computed<number | null>(() => {
     // 优先从按任务隔离的状态中查找当前活跃任务
-    if (activeTaskId.value) {
-      const uid = taskToUserMsgId.get(activeTaskId.value)
+    if (activeMessageId.value) {
+      const uid = taskToUserMsgId.get(activeMessageId.value)
       if (uid != null) return uid
     }
     if (!streaming.value && !taskRunning.value) return null
@@ -607,7 +611,7 @@ export function useChatSession() {
         if (key === '__session__') {
           attachLiveTaskBySessionId(currentSessionId.value)
         } else {
-          attachLiveTaskByTaskId(key)
+          attachLiveTaskByMessageId(Number(key))
         }
       }
     }
@@ -615,38 +619,39 @@ export function useChatSession() {
   }
 
   /**
-   * 按 taskID 订阅后端活跃任务的实时事件（GET SSE，支持刷新后重连回放）。
+   * 按 messageId 订阅后端活跃任务的实时事件（GET SSE，支持刷新后重连回放）。
    * 每个任务独立订阅，互不干扰；任务不存在（404）时退回轮询。
    */
-  function attachLiveTaskByTaskId(taskId: string) {
+  function attachLiveTaskByMessageId(messageId: number) {
+    const midStr = String(messageId)
     // 仅清理轮询和该任务的旧订阅，不影响其他活跃任务的订阅
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-    unsubscribeLive(taskId)
+    unsubscribeLive(midStr)
     taskRunning.value = true
-    console.log('[Live] 按 taskID 订阅任务:', taskId)
+    console.log('[Live] 按 messageId 订阅任务:', messageId)
 
-    const ts = taskStreamStates.get(taskId)
+    const ts = taskStreamStates.get(messageId)
     if (!ts) {
-      console.warn('[Live] 任务状态不存在:', taskId)
+      console.warn('[Live] 任务状态不存在:', messageId)
       return
     }
 
     // 主动监控该任务：设置 streaming = true，事件写入独立缓冲而非 messageLogs
     ts.streaming = true
     // 如果当前没有其他活跃任务，同步到全局响应式状态
-    if (!activeTaskId.value) {
-      restoreTaskState(taskId)
+    if (!activeMessageId.value) {
+      restoreTaskState(messageId)
     }
 
     // 确定该任务对应的助手消息 id（用于写入步骤历史）
     const resolveAssistantId = (): number | undefined => {
-      const aid = taskToAssistantMsgId.get(taskId)
+      const aid = taskToAssistantMsgId.get(messageId)
       if (aid) return aid
       const uid = ts.userMessageId
       if (uid != null) {
         const userMsg = userMessages.value.find(m => m.id === uid)
         if (userMsg?.assistantMessageId != null) {
-          taskToAssistantMsgId.set(taskId, userMsg.assistantMessageId)
+          taskToAssistantMsgId.set(messageId, userMsg.assistantMessageId)
           return userMsg.assistantMessageId
         }
         return -uid // 占位 id
@@ -654,7 +659,7 @@ export function useChatSession() {
       return undefined
     }
 
-    liveSubs.set(taskId, api.subscribeTaskLive(taskId, {
+    liveSubs.set(midStr, api.subscribeTaskLive(messageId, {
       onOpen: () => {
         if (currentSessionId.value !== sessionId) return
         // 后端每次连接从头回放全部事件，清空缓冲避免重复
@@ -697,7 +702,7 @@ export function useChatSession() {
         ts._eventsRaw.push(step)
         taskFlushState(ts, false)
         // 如果该任务是当前活跃任务，同步更新全局响应式状态
-        if (activeTaskId.value === taskId) {
+        if (activeMessageId.value === messageId) {
           agentEventsRaw = ts._eventsRaw
           scheduleStreamFlush()
         }
@@ -705,15 +710,15 @@ export function useChatSession() {
       },
       onDone: async () => {
         if (currentSessionId.value !== sessionId) return
-        console.log('[Live] 任务完成:', taskId)
-        unsubscribeLive(taskId)
+        console.log('[Live] 任务完成:', messageId)
+        unsubscribeLive(midStr)
         // 清理该任务的流式状态
         ts.streaming = false
-        taskStreamStates.delete(taskId)
-        taskToUserMsgId.delete(taskId)
-        if (activeTaskId.value === taskId) {
-          activeTaskId.value = ''
-          currentTaskId.value = ''
+        taskStreamStates.delete(messageId)
+        taskToUserMsgId.delete(messageId)
+        if (activeMessageId.value === messageId) {
+          activeMessageId.value = 0
+          currentMessageId.value = 0
           streaming.value = false
           streamingText.value = ''
           agentEvents.value = []
@@ -730,12 +735,12 @@ export function useChatSession() {
         scrollToBottom()
       },
       onUnavailable: () => {
-        console.log('[Live] 任务不存在，退回轮询:', taskId)
-        unsubscribeLive(taskId)
+        console.log('[Live] 任务不存在，退回轮询:', messageId)
+        unsubscribeLive(midStr)
         if (liveSubs.size === 0) startPolling(sessionId)
       },
       onError: (err) => {
-        console.warn('[Live] 订阅出错:', taskId, err)
+        console.warn('[Live] 订阅出错:', messageId, err)
       },
     }))
 
@@ -743,28 +748,28 @@ export function useChatSession() {
   }
 
   /** 任务级别的节流刷新 */
-  const taskFlushTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const taskFlushTimers = new Map<number, ReturnType<typeof setTimeout>>()
   function taskFlushState(ts: TaskStreamState, immediate: boolean) {
-    const taskId = [...taskStreamStates.entries()].find(([_, v]) => v === ts)?.[0]
-    if (!taskId) return
+    const mid = [...taskStreamStates.entries()].find(([_, v]) => v === ts)?.[0]
+    if (mid === undefined) return
     const doFlush = () => {
-      taskFlushTimers.delete(taskId)
+      taskFlushTimers.delete(mid)
       if (ts.streamingText !== ts._textRaw) ts.streamingText = ts._textRaw
       if (ts.agentEvents.length !== ts._eventsRaw.length) ts.agentEvents = ts._eventsRaw.slice()
     }
     if (immediate) {
-      const t = taskFlushTimers.get(taskId)
+      const t = taskFlushTimers.get(mid)
       if (t) clearTimeout(t)
       doFlush()
       return
     }
-    if (taskFlushTimers.has(taskId)) return
-    taskFlushTimers.set(taskId, setTimeout(doFlush, STREAM_FLUSH_INTERVAL))
+    if (taskFlushTimers.has(mid)) return
+    taskFlushTimers.set(mid, setTimeout(doFlush, STREAM_FLUSH_INTERVAL))
   }
 
   /**
-   * 回退方案：按 sessionID 订阅任务实时事件（用于无法确定 taskID 的场景）。
-   * 注意：多任务并行时应优先使用 attachLiveTaskByTaskId。
+   * 回退方案：按 sessionID 订阅任务实时事件（用于无法确定 messageId 的场景）。
+   * 注意：多任务并行时应优先使用 attachLiveTaskByMessageId。
    */
   function attachLiveTaskBySessionId(targetSessionId: string) {
     // 仅清理轮询和 session 级旧订阅，不影响按 taskID 的活跃订阅
@@ -953,18 +958,18 @@ export function useChatSession() {
     subscribeQueueEvents(newSessionId)
 
     // 为队列中正在运行的任务建立 SSE 订阅
-    const runningQueueItems = messageQueue.value.filter(item => item.state === 'running' && item.taskId)
+    const runningQueueItems = messageQueue.value.filter(item => item.state === 'running' && item.messageId)
     if (runningQueueItems.length > 0) {
       for (const item of runningQueueItems) {
-        if (item.taskId) {
-          if (!taskToUserMsgId.has(item.taskId)) {
+        if (item.messageId) {
+          if (!taskToUserMsgId.has(item.messageId)) {
             const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id ?? Date.now()
-            taskToUserMsgId.set(item.taskId, uid)
+            taskToUserMsgId.set(item.messageId, uid)
             const ts = createEmptyTaskState(uid)
             ts.streaming = true
-            taskStreamStates.set(item.taskId, ts)
+            taskStreamStates.set(item.messageId, ts)
           }
-          attachLiveTaskByTaskId(item.taskId)
+          attachLiveTaskByMessageId(item.messageId)
         }
       }
     } else if (pendingIncompleteTask.value) {
@@ -973,16 +978,16 @@ export function useChatSession() {
       const activeRunningTasks = runningTasks.value.filter(t => t.state === 'running')
       if (activeRunningTasks.length > 0) {
         for (const rt of activeRunningTasks) {
-          if (!taskToUserMsgId.has(rt.taskId)) {
+          if (!taskToUserMsgId.has(rt.messageId)) {
             const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id
             if (uid) {
-              taskToUserMsgId.set(rt.taskId, uid)
+              taskToUserMsgId.set(rt.messageId, uid)
               const ts = createEmptyTaskState(uid)
               ts.streaming = false
-              taskStreamStates.set(rt.taskId, ts)
+              taskStreamStates.set(rt.messageId, ts)
             }
           }
-          attachLiveTaskByTaskId(rt.taskId)
+          attachLiveTaskByMessageId(rt.messageId)
         }
       } else {
         attachLiveTaskBySessionId(currentSessionId.value)
@@ -1143,7 +1148,7 @@ export function useChatSession() {
 
     // ── 1. 取消当前 SSE 订阅，保存活跃任务状态 ──
     // 多任务模式下不关闭所有订阅，仅保存当前活跃任务状态
-    if (activeTaskId.value) {
+    if (activeMessageId.value) {
       saveActiveTaskState()
     }
 
@@ -1152,30 +1157,30 @@ export function useChatSession() {
 
     // ── 2. 检查选中的用户输入是否对应一个正在运行的任务 ──
     const selectedItem = userMessages.value[index]
-    let targetTaskId = ''
+    let targetMessageId = 0
     if (selectedItem) {
-      for (const [taskId, ts] of taskStreamStates) {
+      for (const [mid, ts] of taskStreamStates) {
         if (ts.streaming && ts.userMessageId === selectedItem.id) {
-          targetTaskId = taskId
+          targetMessageId = mid
           break
         }
       }
     }
 
-    if (targetTaskId) {
+    if (targetMessageId) {
       // ── 3a. 切换到运行中的任务：先恢复状态 + 加载历史，再重新订阅 SSE ──
-      restoreTaskState(targetTaskId)
+      restoreTaskState(targetMessageId)
       await loadSelectedSteps()
       // 历史加载完毕，重新建立 SSE 订阅（服务端会回放已有事件，onOpen 清空缓冲后重新接收）
-      attachLiveTaskByTaskId(targetTaskId)
+      attachLiveTaskByMessageId(targetMessageId)
     } else {
       // ── 3b. 切换到非运行中的任务：清空流式 UI + 加载历史 ──
       streaming.value = false
       streamingText.value = ''
       agentEvents.value = []
       activeToolCalls.value = []
-      activeTaskId.value = ''
-      currentTaskId.value = ''
+      activeMessageId.value = 0
+      currentMessageId.value = 0
       resetStreamBuffers()
       setLiteMarkdownMode(false)
       await loadSelectedSteps()
@@ -1583,11 +1588,25 @@ export function useChatSession() {
         item.id = result.id
       }
       console.log('[Queue] 消息已加入队列:', result.id)
-      // 确保队列轮询已启动
+      // 确保 SSE 订阅已建立（实时接收 queue_item_running 等状态变更事件）
+      subscribeQueueEvents(sessionId)
+      // 确保队列轮询已启动（兜底，每 2 秒从 DB 同步状态）
       startQueuePolling()
+      // 立即同步一次队列状态（避免 2 秒轮询间隔内快速完成的任务状态丢失）
+      await loadMessageQueue()
+      // 刷新侧边栏用户消息列表 + 对话区（用户消息已写入数据库）
+      await loadUserMessages()
+      await loadHistory()
+      // 自动选中最新一条
+      if (allUserMessages.value.length > 0 && selectedUserIndex.value === null) {
+        selectedUserIndex.value = 0
+      }
+      await loadSelectedSteps()
+      scrollToBottom()
     } catch (e: any) {
-      console.error('[Queue] 加入队列失败:', e)
-      message.error(`加入队列失败: ${e.message || '未知错误'}`)
+      const serverMsg = e.response?.data?.error || e.message || '未知错误'
+      console.error('[Queue] 加入队列失败:', serverMsg, e)
+      message.error(`加入队列失败: ${serverMsg}`)
       messageQueue.value = messageQueue.value.filter(q => q.id !== localId)
     }
   }
@@ -1649,18 +1668,18 @@ export function useChatSession() {
       streamController.abort()
       streamController = null
     }
-    // 停止当前活跃任务（按 taskID 停止）
-    const stopTaskId = activeTaskId.value || currentTaskId.value
-    const stopPromise = stopTaskId
-      ? api.stopTask(stopTaskId).catch((e) => {
+    // 停止当前活跃任务（按 messageId 停止）
+    const stopMessageId = activeMessageId.value || currentMessageId.value
+    const stopPromise = stopMessageId
+      ? api.stopTask(stopMessageId).catch((e) => {
           console.warn('[Stop] 停止任务失败:', e)
         })
       : api.stopChat(currentSessionId.value).catch((e) => {
           console.warn('[Stop] 停止后台任务失败:', e)
         })
     // 仅停止当前活跃任务的 SSE 订阅，不影响其他并行任务
-    if (stopTaskId) {
-      unsubscribeLive(stopTaskId)
+    if (stopMessageId) {
+      unsubscribeLive(String(stopMessageId))
     }
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
     streamingSessionId = null
@@ -1679,10 +1698,10 @@ export function useChatSession() {
       // 前端的中断提示只是临时 UI 状态。
     }
     // 清理活跃任务的按任务状态
-    if (stopTaskId) {
-      cleanupTaskState(stopTaskId, true)
+    if (stopMessageId) {
+      cleanupTaskState(stopMessageId, true)
     }
-    activeTaskId.value = ''
+    activeMessageId.value = 0
     streaming.value = false
     setLiteMarkdownMode(false)
     streamingText.value = ''
@@ -1701,36 +1720,36 @@ export function useChatSession() {
   }
 
   /**
-   * 按用户消息 id 查找对应的 taskId，停止该特定任务。
+   * 按用户消息 id 查找对应的 messageId，停止该特定任务。
    * 用于侧边栏每个运行中任务独立的停止按钮。
    */
   function handleStopTaskByUserMessage(item: UserMessageItem) {
-    // 查找该用户消息对应的 taskId
-    let targetTaskId = ''
-    for (const [taskId, ts] of taskStreamStates) {
+    // 查找该用户消息对应的 messageId
+    let targetMessageId = 0
+    for (const [messageId, ts] of taskStreamStates) {
       if (ts.userMessageId === item.id) {
-        targetTaskId = taskId
+        targetMessageId = messageId
         break
       }
     }
-    if (!targetTaskId) {
-      for (const [taskId, uid] of taskToUserMsgId) {
+    if (!targetMessageId) {
+      for (const [messageId, uid] of taskToUserMsgId) {
         if (uid === item.id) {
-          targetTaskId = taskId
+          targetMessageId = messageId
           break
         }
       }
     }
-    if (!targetTaskId) {
-      // 找不到 taskID，回退到通用停止
+    if (!targetMessageId) {
+      // 找不到 messageId，回退到通用停止
       handleStopStreaming()
       return
     }
 
-    const isActive = activeTaskId.value === targetTaskId
+    const isActive = activeMessageId.value === targetMessageId
 
     // 停止后端任务（等待完成以确保 stopped 状态已写入数据库）
-    const stopPromise = api.stopTask(targetTaskId).catch((e) => {
+    const stopPromise = api.stopTask(targetMessageId).catch((e) => {
       console.warn('[Stop] 停止任务失败:', e)
     })
 
@@ -1741,7 +1760,7 @@ export function useChatSession() {
         streamController = null
       }
       // 仅关闭该任务的 SSE 订阅，不影响其他活跃任务
-      unsubscribeLive(targetTaskId)
+      unsubscribeLive(String(targetMessageId))
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
       streamingSessionId = null
       scheduleStreamFlush(true)
@@ -1758,7 +1777,7 @@ export function useChatSession() {
         // assistant 消息由后端 ChatStream 持久化，前端中断提示只是临时 UI 状态，
         // stopPromise 完成后 loadHistory 会从数据库重建。
       }
-      activeTaskId.value = ''
+      activeMessageId.value = 0
       streaming.value = false
       setLiteMarkdownMode(false)
       streamingText.value = ''
@@ -1771,7 +1790,7 @@ export function useChatSession() {
     }
 
     // 清理该任务的按任务状态
-    cleanupTaskState(targetTaskId, false)
+    cleanupTaskState(targetMessageId, false)
     scrollToBottom()
     message.info('已中断执行')
 
@@ -1781,14 +1800,14 @@ export function useChatSession() {
     })
   }
 
-  /** 清理指定 taskID 的按任务状态 */
-  function cleanupTaskState(taskId: string, isFullReset: boolean) {
-    unsubscribeLive(taskId)
-    taskStreamStates.delete(taskId)
-    taskToUserMsgId.delete(taskId)
-    runningTasks.value = runningTasks.value.filter(t => t.taskId !== taskId)
+  /** 清理指定 messageId 的按任务状态 */
+  function cleanupTaskState(messageId: number, isFullReset: boolean) {
+    unsubscribeLive(String(messageId))
+    taskStreamStates.delete(messageId)
+    taskToUserMsgId.delete(messageId)
+    runningTasks.value = runningTasks.value.filter(t => t.messageId !== messageId)
     if (isFullReset) {
-      taskToAssistantMsgId.delete(taskId)
+      taskToAssistantMsgId.delete(messageId)
     }
   }
 
@@ -1871,20 +1890,23 @@ export function useChatSession() {
       startQueuePolling()
     }
 
+    // 建立队列事件 SSE 订阅，确保能实时收到 queue_item_running 等状态变更事件
+    subscribeQueueEvents(currentSessionId.value)
+
     // 为队列中正在运行的任务建立 SSE 订阅（用于接收流式输出）
-    const runningQueueItems = messageQueue.value.filter(item => item.state === 'running' && item.taskId)
+    const runningQueueItems = messageQueue.value.filter(item => item.state === 'running' && item.messageId)
     if (runningQueueItems.length > 0) {
       for (const item of runningQueueItems) {
-        if (item.taskId) {
+        if (item.messageId) {
           // 确保 taskToUserMsgId 和 taskStreamStates 已初始化
-          if (!taskToUserMsgId.has(item.taskId)) {
+          if (!taskToUserMsgId.has(item.messageId)) {
             const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id ?? Date.now()
-            taskToUserMsgId.set(item.taskId, uid)
+            taskToUserMsgId.set(item.messageId, uid)
             const ts = createEmptyTaskState(uid)
             ts.streaming = true
-            taskStreamStates.set(item.taskId, ts)
+            taskStreamStates.set(item.messageId, ts)
           }
-          attachLiveTaskByTaskId(item.taskId)
+          attachLiveTaskByMessageId(item.messageId)
         }
       }
     } else if (pendingIncompleteTask.value) {
@@ -1893,16 +1915,16 @@ export function useChatSession() {
       if (activeRunningTasks.length > 0) {
         for (const rt of activeRunningTasks) {
           // 确保 taskToUserMsgId 和 taskStreamStates 已初始化
-          if (!taskToUserMsgId.has(rt.taskId)) {
+          if (!taskToUserMsgId.has(rt.messageId)) {
             const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id
             if (uid) {
-              taskToUserMsgId.set(rt.taskId, uid)
+              taskToUserMsgId.set(rt.messageId, uid)
               const ts = createEmptyTaskState(uid)
-              ts.streaming = false  // 刷新后重连，由 attachLiveTaskByTaskId 设为 true
-              taskStreamStates.set(rt.taskId, ts)
+              ts.streaming = false  // 刷新后重连，由 attachLiveTaskByMessageId 设为 true
+              taskStreamStates.set(rt.messageId, ts)
             }
           }
-          attachLiveTaskByTaskId(rt.taskId)
+          attachLiveTaskByMessageId(rt.messageId)
         }
       } else {
         // 回退：按 sessionID 订阅
@@ -1963,10 +1985,10 @@ export function useChatSession() {
     sessionList,
     messageQueue,
     // 任务跟踪
-    currentTaskId,
+    currentMessageId,
     runningTasks,
     taskStreamStates,
-    activeTaskId,
+    activeMessageId,
     loadSessionList,
     handleSessionChange,
     handleDeleteSession,

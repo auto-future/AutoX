@@ -99,7 +99,7 @@
       :active-provider-id="aiConfig.activeProviderId"
       :providers="aiConfig.providers"
       :message-queue="messageQueue"
-      :current-task-id="currentTaskId"
+      :current-message-id="currentMessageId"
       :is-image="isImage"
       :format-size="formatSize"
       @update:inputText="(v) => (inputText = v)"
@@ -177,7 +177,7 @@ const {
   historyLoading,
   sessionList,
   messageQueue,
-  currentTaskId,
+  currentMessageId,
   runningTasks,
   handleSessionChange,
   handleDeleteSession,

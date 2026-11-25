@@ -370,7 +370,7 @@ export const api = {
     onRetrieval?: (info: { matchedChunks: number; services: string[]; chains: number }) => void
     onTool?: (event: { type: string; tool: string; args?: Record<string, unknown>; result?: string; error?: string }) => void
     onAgent?: (event: { type: string; round: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
-    onTaskInfo?: (info: { taskId: string; state: string; dependsOnTask?: string; evaluation?: string; evalNote?: string }) => void
+    onTaskInfo?: (info: { messageId: number; state: string; dependsOnMessage?: number; evaluation?: string; evalNote?: string }) => void
     onTaskQueued?: (info: { message: string; reason: string }) => void
     onDone: () => void
     onError: (error: string) => void
@@ -533,11 +533,11 @@ export const api = {
   },
 
   /**
-   * 按 taskID 订阅任务的实时事件（GET SSE，支持页面刷新后重连回放）。
-   * 与 subscribeLive（按 sessionID）不同，本方法按独立任务 ID 订阅，
+   * 按 messageId 订阅任务的实时事件（GET SSE，支持页面刷新后重连回放）。
+   * 与 subscribeLive（按 sessionID）不同，本方法按独立消息 ID 订阅，
    * 多任务并行时各任务的事件互不干扰。
    */
-  subscribeTaskLive(taskId: string, handlers: {
+  subscribeTaskLive(messageId: number, handlers: {
     onAgent?: (event: { type: string; round: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
     onDone?: () => void
     onUnavailable?: () => void
@@ -555,7 +555,7 @@ export const api = {
       handlers.onDone?.()
     }
 
-    fetch(`/api/tasks/${encodeURIComponent(taskId)}/live`, {
+    fetch(`/api/tasks/${encodeURIComponent(messageId)}/live`, {
       method: 'GET',
       headers: { Accept: 'text/event-stream' },
       signal: probeController.signal,
@@ -566,7 +566,7 @@ export const api = {
         handlers.onUnavailable?.()
         return
       }
-      es = new EventSource(`/api/tasks/${encodeURIComponent(taskId)}/live`)
+      es = new EventSource(`/api/tasks/${encodeURIComponent(messageId)}/live`)
       es.onopen = () => {
         if (!closed) handlers.onOpen?.()
       }
@@ -1161,7 +1161,8 @@ export const api = {
 
   /** 获取会话的消息队列 */
   async getMessageQueue(sessionId: string): Promise<{
-    id: number; sessionId: string; text: string; attachments: string; sortOrder: number; createdAt: string
+    id: number; sessionId: string; messageId: number; attachments: string;
+    state: string; dependsOn?: number; sortOrder: number; createdAt: string; updatedAt: string
   }[]> {
     const { data } = await http.get('/message-queue', { params: { sessionId } })
     return data
@@ -1212,8 +1213,8 @@ export const api = {
 
   /** 获取所有任务列表（含 token 统计） */
   async getTasks(limit?: number): Promise<{
-    id: string; sessionId: string; userInput: string; state: string;
-    dependsOnTask?: string; projectGroup?: string; evalNote?: string; messageId?: number;
+    messageId: number; sessionId: string; userInput: string; state: string;
+    dependsOn?: number; projectGroup?: string; evalNote?: string;
     createdAt: string; startedAt?: string; finishedAt?: string;
     totalRounds: number;
     evalPromptTokens: number; evalCompletionTokens: number;
@@ -1225,14 +1226,14 @@ export const api = {
   },
 
   /** 获取单个任务详情（含 token 统计） */
-  async getTask(taskId: string): Promise<{ task: any; stats: any }> {
-    const { data } = await http.get(`/tasks/${taskId}`)
+  async getTask(messageId: number): Promise<{ task: any; stats: any }> {
+    const { data } = await http.get(`/tasks/${messageId}`)
     return data
   },
 
   /** 停止任务 */
-  async stopTask(taskId: string): Promise<{ ok: boolean }> {
-    const { data } = await http.delete(`/tasks/${taskId}`)
+  async stopTask(messageId: number): Promise<{ ok: boolean }> {
+    const { data } = await http.delete(`/tasks/${messageId}`)
     return data
   },
 

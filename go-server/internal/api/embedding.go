@@ -33,60 +33,51 @@ type embeddingConfig struct {
 	APIKey   string `json:"apiKey"`
 }
 
-// handleEmbeddingConfig GET 读取 / PUT 更新 Embedding 配置
-func handleEmbeddingConfig(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		cfg := embeddingConfig{
-			Endpoint: service.GetConfigValueString("bge_endpoint", ""),
-			Model:    service.GetConfigValueString("bge_model", ""),
-			APIKey:   service.GetConfigValueString("bge_api_key", ""),
-		}
-		engine := service.GetEmbeddingEngine()
-		writeOK(w, map[string]any{
-			"endpoint":   cfg.Endpoint,
-			"model":      cfg.Model,
-			"apiKey":     cfg.APIKey,
-			"available":  engine.Available(),
-			"dimension":  engine.Dimension(),
-			"modelsDir":  config.BGEModelsDir(),
-			"hasModel":   IsBuiltinModelDownloaded(),
-			"models": map[string]any{
-				DefaultBuiltinModel: map[string]any{
-					"downloaded": IsBuiltinModelDownloaded(),
-				},
-			},
-		})
-
-	case http.MethodPut:
-		var body embeddingConfig
-		if err := readJSON(r, &body); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		body.Endpoint = strings.TrimSpace(body.Endpoint)
-		body.Model = strings.TrimSpace(body.Model)
-
-		_ = service.SetConfigValue("bge_endpoint", body.Endpoint)
-		_ = service.SetConfigValue("bge_model", body.Model)
-		_ = service.SetConfigValue("bge_api_key", body.APIKey)
-
-		service.ReloadEmbeddingConfig()
-
-		writeOK(w, map[string]any{"ok": true})
-
-	default:
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+// handleEmbeddingConfigGet GET /api/config/embedding
+func handleEmbeddingConfigGet(w http.ResponseWriter, r *http.Request) {
+	cfg := embeddingConfig{
+		Endpoint: service.GetConfigValueString("bge_endpoint", ""),
+		Model:    service.GetConfigValueString("bge_model", ""),
+		APIKey:   service.GetConfigValueString("bge_api_key", ""),
 	}
+	engine := service.GetEmbeddingEngine()
+	writeOK(w, map[string]any{
+		"endpoint":  cfg.Endpoint,
+		"model":     cfg.Model,
+		"apiKey":    cfg.APIKey,
+		"available": engine.Available(),
+		"dimension": engine.Dimension(),
+		"modelsDir": config.BGEModelsDir(),
+		"hasModel":  IsBuiltinModelDownloaded(),
+		"models": map[string]any{
+			DefaultBuiltinModel: map[string]any{
+				"downloaded": IsBuiltinModelDownloaded(),
+			},
+		},
+	})
+}
+
+// handleEmbeddingConfigPut PUT /api/config/embedding
+func handleEmbeddingConfigPut(w http.ResponseWriter, r *http.Request) {
+	var body embeddingConfig
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body.Endpoint = strings.TrimSpace(body.Endpoint)
+	body.Model = strings.TrimSpace(body.Model)
+
+	_ = service.SetConfigValue("bge_endpoint", body.Endpoint)
+	_ = service.SetConfigValue("bge_model", body.Model)
+	_ = service.SetConfigValue("bge_api_key", body.APIKey)
+
+	service.ReloadEmbeddingConfig()
+
+	writeOK(w, map[string]any{"ok": true})
 }
 
 // handleEmbeddingTest 测试 Embedding 服务连通性
 func handleEmbeddingTest(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
 	var body struct {
 		Endpoint string `json:"endpoint"`
 		Model    string `json:"model"`
@@ -174,10 +165,10 @@ func handleEmbeddingTest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeOK(w, map[string]any{
-		"ok":         true,
-		"status":     resp.StatusCode,
-		"elapsedMs":  elapsed,
-		"dimension":  dimension,
+		"ok":        true,
+		"status":    resp.StatusCode,
+		"elapsedMs": elapsed,
+		"dimension": dimension,
 	})
 }
 
@@ -231,11 +222,6 @@ var (
 
 // handleEmbeddingDownloadModel 触发模型下载
 func handleEmbeddingDownloadModel(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
 	downloadMu.Lock()
 	if downloadStatus.Running {
 		downloadMu.Unlock()
@@ -255,11 +241,6 @@ func handleEmbeddingDownloadModel(w http.ResponseWriter, r *http.Request) {
 
 // handleEmbeddingDownloadStatus 查询下载进度
 func handleEmbeddingDownloadStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
 	downloadMu.Lock()
 	status := downloadStatus
 	downloadMu.Unlock()
