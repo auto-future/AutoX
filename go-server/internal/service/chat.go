@@ -659,8 +659,20 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	if messageID > 0 {
 		RegisterLiveTaskByID(fmt.Sprintf("%d", messageID), liveMsgID, taskCancel)
 		tm.StartTask(messageID, taskCancel)
-		// 更新数据库状态: evaluating → running
-		dao.UpdateMessageState(messageID, dao.QueueStateEvaluating)
+		// 检查是否有其他运行中的任务
+		runningTasks := tm.GetRunningTasks()
+		hasOtherRunning := false
+		for _, t := range runningTasks {
+			if t.MessageID != messageID {
+				hasOtherRunning = true
+				break
+			}
+		}
+		if hasOtherRunning {
+			// 有其他运行中任务，经过评估流程
+			dao.UpdateMessageState(messageID, dao.QueueStateEvaluating)
+		}
+		// 直接设置为 running
 		dao.UpdateMessageState(messageID, dao.QueueStateRunning)
 	}
 
