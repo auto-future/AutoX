@@ -659,6 +659,8 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	if messageID > 0 {
 		RegisterLiveTaskByID(fmt.Sprintf("%d", messageID), liveMsgID, taskCancel)
 		tm.StartTask(messageID, taskCancel)
+		// 更新数据库状态为 running
+		dao.UpdateMessageState(messageID, dao.QueueStateRunning)
 	}
 
 	go func() {
