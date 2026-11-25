@@ -295,7 +295,6 @@ CREATE INDEX IF NOT EXISTS idx_tool_call_stats_tool ON tool_call_stats(tool_name
 CREATE INDEX IF NOT EXISTS idx_tool_call_stats_created ON tool_call_stats(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_mcp_servers_enabled ON mcp_servers(enabled);
 CREATE INDEX IF NOT EXISTS idx_message_queue_session ON message_queue(session_id, sort_order);
-CREATE INDEX IF NOT EXISTS idx_message_queue_state ON message_queue(state);
 `
 
 func initTables(d *sql.DB) error {
@@ -326,6 +325,7 @@ func initTables(d *sql.DB) error {
 	// 迁移后创建依赖新列的索引（不能在 schema 中创建，因为旧库可能缺少这些列）
 	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_message ON message_queue(message_id)")
 	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_depends ON message_queue(depends_on)")
+	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_state ON message_queue(state)")
 	// 迁移：删除已废弃的 task_records 和 token_stats 表
 	d.Exec("DROP TABLE IF EXISTS token_stats")
 	d.Exec("DROP TABLE IF EXISTS task_records")
