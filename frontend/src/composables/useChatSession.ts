@@ -1568,12 +1568,13 @@ export function useChatSession() {
     }
 
     // 1. 添加到前端队列展示（乐观更新）
+    // 默认设置为 running，因为无运行中任务时后端会直接执行
     const localId = Date.now()
     const newItem: QueuedMessage = {
       id: localId,
       text,
       files,
-      state: 'waiting',
+      state: 'running',
       createdAt: new Date().toISOString(),
     }
     messageQueue.value.push(newItem)
