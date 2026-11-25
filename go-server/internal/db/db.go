@@ -534,21 +534,12 @@ func migrateMessageQueue(d *sql.DB) error {
 			return fmt.Errorf("migrate message_queue column %s: %w", c.name, e)
 		}
 	}
-	// 删除废弃的 task_id 列（如果存在）
-	d.Exec("ALTER TABLE message_queue DROP COLUMN IF EXISTS task_id")
-	// 删除废弃的 text 列（如果存在）
-	// 如果 DROP COLUMN 失败（旧 SQLite 版本），则重建表
-	if _, e := d.Exec("ALTER TABLE message_queue DROP COLUMN IF EXISTS text"); e != nil {
-		fmt.Printf("[DB] DROP COLUMN text 失败，尝试重建表: %v\n", e)
-		if e := rebuildMessageQueueWithoutText(d); e != nil {
-			return fmt.Errorf("rebuild message_queue without text: %w", e)
-		}
-	}
-	return nil
+	// 重建表以移除废弃的 task_id 和 text 列
+	return rebuildMessageQueueTable(d)
 }
 
-// rebuildMessageQueueWithoutText 重建 message_queue 表以移除 text 列
-func rebuildMessageQueueWithoutText(d *sql.DB) error {
+// rebuildMessageQueueTable 重建 message_queue 表以移除废弃列
+func rebuildMessageQueueTable(d *sql.DB) error {
 	tx, e := d.Begin()
 	if e != nil {
 		return e
@@ -579,7 +570,7 @@ func rebuildMessageQueueWithoutText(d *sql.DB) error {
 	}
 	for _, s := range stmts {
 		if _, e := tx.Exec(s); e != nil {
-			return fmt.Errorf("rebuild message_queue: %w (stmt: %s)", e, s[:50])
+			return fmt.Errorf("rebuild message_queue: %w", e)
 		}
 	}
 	return tx.Commit()
