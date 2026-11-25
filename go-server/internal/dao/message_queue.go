@@ -26,6 +26,7 @@ type MessageQueueItem struct {
 	ID         int64      `json:"id"`
 	SessionID  string     `json:"sessionId"`
 	MessageID  int64      `json:"messageId"` // 关联 chat_messages.id，同时作为任务标识
+	Text       string     `json:"text"`      // 用户输入内容（从 chat_messages.content 获取）
 	Attachment string     `json:"attachments"` // JSON 字符串
 	State      QueueState `json:"state"`
 	DependsOn  int64      `json:"dependsOn,omitempty"` // 依赖的 message_id
@@ -78,11 +79,15 @@ func CreateQueueItem(sessionID string, messageID int64, attachments []QueueAttac
 func scanQueueItem(rows *sql.Rows) (MessageQueueItem, error) {
 	var item MessageQueueItem
 	var dependsOn sql.NullInt64
-	err := rows.Scan(&item.ID, &item.SessionID, &item.MessageID, &item.Attachment,
-		&item.State, &dependsOn, &item.SortOrder,
+	var content sql.NullString
+	err := rows.Scan(&item.ID, &item.SessionID, &item.MessageID, &content,
+		&item.Attachment, &item.State, &dependsOn, &item.SortOrder,
 		&item.CreatedAt, &item.UpdatedAt)
 	if err != nil {
 		return item, err
+	}
+	if content.Valid {
+		item.Text = content.String
 	}
 	if dependsOn.Valid {
 		item.DependsOn = dependsOn.Int64
@@ -94,11 +99,15 @@ func scanQueueItem(rows *sql.Rows) (MessageQueueItem, error) {
 func scanQueueItemRow(row *sql.Row) (MessageQueueItem, error) {
 	var item MessageQueueItem
 	var dependsOn sql.NullInt64
-	err := row.Scan(&item.ID, &item.SessionID, &item.MessageID, &item.Attachment,
-		&item.State, &dependsOn, &item.SortOrder,
+	var content sql.NullString
+	err := row.Scan(&item.ID, &item.SessionID, &item.MessageID, &content,
+		&item.Attachment, &item.State, &dependsOn, &item.SortOrder,
 		&item.CreatedAt, &item.UpdatedAt)
 	if err != nil {
 		return item, err
+	}
+	if content.Valid {
+		item.Text = content.String
 	}
 	if dependsOn.Valid {
 		item.DependsOn = dependsOn.Int64
@@ -106,8 +115,8 @@ func scanQueueItemRow(row *sql.Row) (MessageQueueItem, error) {
 	return item, nil
 }
 
-// queueItemJoinQuery 队列项查询模板（JOIN chat_messages 获取 state）
-const queueItemJoinQuery = `SELECT mq.id, mq.session_id, mq.message_id, mq.attachments, cm.state, mq.depends_on, mq.sort_order, mq.created_at, mq.updated_at
+// queueItemJoinQuery 队列项查询模板（JOIN chat_messages 获取 state 和 content）
+const queueItemJoinQuery = `SELECT mq.id, mq.session_id, mq.message_id, cm.content, mq.attachments, cm.state, mq.depends_on, mq.sort_order, mq.created_at, mq.updated_at
 	FROM message_queue mq JOIN chat_messages cm ON cm.id = mq.message_id`
 
 // ListQueueItems 获取会话的未完成队列项（按 sort_order 升序）

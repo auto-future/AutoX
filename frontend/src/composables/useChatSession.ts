@@ -281,7 +281,7 @@ export function useChatSession() {
       const items = await api.getMessageQueue(currentSessionId.value)
       messageQueue.value = items.map((item: any) => ({
         id: item.id,
-        text: '',  // 文本已从 chat_messages 关联，前端不再存储
+        text: item.text || '',  // 从后端 API 获取用户输入内容
         files: [],
         state: item.state || 'waiting',
         messageId: item.messageId,
