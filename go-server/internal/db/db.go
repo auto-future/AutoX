@@ -543,6 +543,8 @@ func migrateMessageQueue(d *sql.DB) error {
 func migrateStateToChatMessages(d *sql.DB) {
 	// 确保 chat_messages 有 state 列
 	ensureColumn(d, "chat_messages", "state", "TEXT NOT NULL DEFAULT 'done'")
+	// 修正旧数据: completed → done
+	d.Exec(`UPDATE chat_messages SET state = 'done' WHERE state = 'completed'`)
 	// 检查 message_queue 是否有 state 列
 	rows, e := d.Query("PRAGMA table_info(message_queue)")
 	if e != nil {
