@@ -631,9 +631,17 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	if params.SessionID != "" {
 		dao.EnsureSession(params.SessionID)
 		emptyContent := ""
-		if id, err := dao.CreateMessage(params.SessionID, "assistant", &emptyContent); err == nil {
+		// 助手消息关联用户消息 ID（messageID）
+		var id int64
+		var err error
+		if messageID > 0 {
+			id, err = dao.CreateMessageWithParent(params.SessionID, "assistant", &emptyContent, messageID)
+		} else {
+			id, err = dao.CreateMessage(params.SessionID, "assistant", &emptyContent)
+		}
+		if err == nil {
 			assistantMessageID = &id
-			fmt.Printf("[Chat Stream] ✓ 创建助手消息: %d\n", id)
+			fmt.Printf("[Chat Stream] ✓ 创建助手消息: %d (parent=%d)\n", id, messageID)
 		} else {
 			fmt.Printf("[Chat Stream] ✗ 创建助手消息失败: sessionID=%s, err=%v\n", params.SessionID, err)
 		}

@@ -302,13 +302,25 @@ func ClearAllSessions() error {
 
 // CreateMessage 创建消息，返回自增 ID
 func CreateMessage(sessionID, role string, content *string) (int64, error) {
+	return CreateMessageWithParent(sessionID, role, content, 0)
+}
+
+// CreateMessageWithParent 创建消息并关联父消息（助手消息关联用户消息 ID）
+func CreateMessageWithParent(sessionID, role string, content *string, parentID int64) (int64, error) {
 	d := db.MustGet()
 	var c any
 	if content != nil {
 		c = *content
 	}
-	res, err := d.Exec(`INSERT INTO chat_messages (session_id, role, content, state) VALUES (?, ?, ?, 'done')`,
-		sessionID, role, c)
+	var res sql.Result
+	var err error
+	if parentID > 0 {
+		res, err = d.Exec(`INSERT INTO chat_messages (session_id, role, content, state, parent_id) VALUES (?, ?, ?, 'done', ?)`,
+			sessionID, role, c, parentID)
+	} else {
+		res, err = d.Exec(`INSERT INTO chat_messages (session_id, role, content, state) VALUES (?, ?, ?, 'done')`,
+			sessionID, role, c)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -431,15 +443,22 @@ func GetRecentHistory(sessionID string, limit int) []RecentHistoryEntry {
 		return nil
 	}
 
-	// 对每条用户消息，查找紧随其后的助手消息 ID
+	// 对每条用户消息，通过 parent_id 直接查找关联的助手消息
 	entries := make([]RecentHistoryEntry, 0, len(users))
 	for _, u := range users {
 		var assistantID int64
+		// 优先使用 parent_id 关联（新数据）
 		err := d.QueryRow(`SELECT id FROM chat_messages
-			WHERE session_id = ? AND id > ? AND role = 'assistant'
-			ORDER BY id ASC LIMIT 1`, sessionID, u.ID).Scan(&assistantID)
+			WHERE parent_id = ? AND role = 'assistant'
+			ORDER BY id ASC LIMIT 1`, u.ID).Scan(&assistantID)
 		if err != nil {
-			continue
+			// 回退到旧逻辑：查找紧随其后的助手消息（旧数据没有 parent_id）
+			err = d.QueryRow(`SELECT id FROM chat_messages
+				WHERE session_id = ? AND id > ? AND role = 'assistant'
+				ORDER BY id ASC LIMIT 1`, sessionID, u.ID).Scan(&assistantID)
+			if err != nil {
+				continue
+			}
 		}
 
 		// 从 execution_logs 获取 final_text（优先，因为是真正的最终回答）
