@@ -583,6 +583,19 @@ func rebuildMessageQueueTable(d *sql.DB) error {
 	}
 	defer tx.Rollback()
 
+	// 先清理无效的外键引用，避免重建时 FOREIGN KEY 约束失败
+	cleanStmts := []string{
+		// 删除 message_id 无效的记录（无法关联到 chat_messages 的队列项无意义）
+		`DELETE FROM message_queue WHERE message_id IS NULL OR message_id = 0 OR message_id NOT IN (SELECT id FROM chat_messages)`,
+		// 将 depends_on 中无效的值设为 NULL
+		`UPDATE message_queue SET depends_on = NULL WHERE depends_on IS NOT NULL AND depends_on NOT IN (SELECT id FROM chat_messages)`,
+	}
+	for _, s := range cleanStmts {
+		if _, e := tx.Exec(s); e != nil {
+			return fmt.Errorf("clean message_queue before rebuild: %w", e)
+		}
+	}
+
 	stmts := []string{
 		`CREATE TABLE message_queue_new (
 			id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -595,7 +608,7 @@ func rebuildMessageQueueTable(d *sql.DB) error {
 			updated_at  TEXT DEFAULT (datetime('now'))
 		)`,
 		`INSERT INTO message_queue_new (id, session_id, message_id, attachments, depends_on, sort_order, created_at, updated_at)
-		 SELECT id, session_id, COALESCE(message_id, 0), COALESCE(attachments, '[]'), depends_on, sort_order, created_at, COALESCE(updated_at, datetime('now'))
+		 SELECT id, session_id, message_id, COALESCE(attachments, '[]'), depends_on, sort_order, created_at, COALESCE(updated_at, datetime('now'))
 		 FROM message_queue`,
 		`DROP TABLE message_queue`,
 		`ALTER TABLE message_queue_new RENAME TO message_queue`,
