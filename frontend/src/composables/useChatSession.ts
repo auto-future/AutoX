@@ -352,6 +352,18 @@ export function useChatSession() {
       // 检查是否有新进入 running 的项，需要订阅任务 SSE
       for (const item of messageQueue.value) {
         if (item.state === 'running' && item.messageId && !taskStreamStates.has(item.messageId)) {
+          // 初始化任务流式状态
+          let userMsgId = 0
+          if (item.text) {
+            const userMsg = allUserMessages.value.find(m => m.content === item.text)
+            if (userMsg) userMsgId = userMsg.id
+          }
+          const ts = createEmptyTaskState(userMsgId)
+          ts.streaming = true
+          taskStreamStates.set(item.messageId, ts)
+          if (userMsgId) {
+            taskToUserMsgId.set(item.messageId, userMsgId)
+          }
           attachLiveTaskByMessageId(item.messageId)
         }
       }
@@ -395,6 +407,22 @@ export function useChatSession() {
         if (item) {
           item.state = 'running'
           item.messageId = event.messageId
+        }
+        // 初始化任务流式状态（如果不存在）
+        if (event.messageId && !taskStreamStates.has(event.messageId)) {
+          // 查找对应的用户消息 ID（从队列项或用户消息列表）
+          let userMsgId = 0
+          if (item?.text) {
+            // 从 allUserMessages 查找匹配的用户消息
+            const userMsg = allUserMessages.value.find(m => m.content === item.text)
+            if (userMsg) userMsgId = userMsg.id
+          }
+          const ts = createEmptyTaskState(userMsgId)
+          ts.streaming = true
+          taskStreamStates.set(event.messageId, ts)
+          if (userMsgId) {
+            taskToUserMsgId.set(event.messageId, userMsgId)
+          }
         }
         // 订阅任务 SSE 开始接收流式输出
         if (event.messageId) {
