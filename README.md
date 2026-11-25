@@ -96,6 +96,30 @@ AutoX 调度结果：
 | 向量检索 | BGE (multilingual-e5-small / bge-m3) | ONNX 本地推理或 HTTP 服务调用 |
 | 协议支持 | MCP (Model Context Protocol) | 标准化 AI 工具扩展协议 |
 
+### 🧠 智能体架构设计
+
+AutoX 的核心是一个**通用自主智能体（Autonomous Agent）**，采用 ReAct（Reasoning + Acting）决策循环，不依赖 LLM 原生的 Function Calling，通过 Markdown Step 代码块实现模型无关的工具调用。
+
+<p align="center">
+  <a href="docs/agent-design.html">
+    <img src="docs/agent-architecture.svg" alt="通用自主智能体系统架构图" width="900">
+  </a>
+</p>
+
+> 📖 **详细设计文档**：包含循环机制、工具调用方式、对话检索、系统提示词设计、上下文压缩策略等完整说明。  
+> 在线查看：[docs/agent-design.html](docs/agent-design.html)
+
+**核心设计要点**：
+
+| 设计点 | 实现方式 | 优势 |
+|--------|----------|------|
+| 工具调用 | Markdown ` ```step ` JSON 代码块 | 模型无关、可调试、易扩展 |
+| 循环控制 | LLM 自主决策 + `finish_task` 终止 | 避免硬编码轮次限制 |
+| 错误处理 | 解析错误回填 + LLM 自我纠正 | 不依赖模型完美输出 |
+| 上下文管理 | 请求前四级压缩 + 语义检索回补 | 支持百轮以上长对话 |
+| 记忆检索 | 向量语义搜索 + 多 scope 隔离 | 精准召回历史信息 |
+| 异步等待 | `wait_for` + 信箱机制 | 避免轮询消耗上下文 |
+
 ### 🚀 快速开始
 
 #### 一、Windows 桌面端（推荐）
@@ -308,6 +332,30 @@ AutoX scheduling result:
 | Desktop | Wails v2 | Build native desktop apps with Go + Web tech |
 | Vector Search | BGE (multilingual-e5-small / bge-m3) | Local ONNX inference or HTTP service |
 | Protocol | MCP (Model Context Protocol) | Standardized AI tool extension protocol |
+
+### 🧠 Agent Architecture Design
+
+The core of AutoX is a **general-purpose autonomous agent** that adopts the ReAct (Reasoning + Acting) decision loop. It does not rely on the LLM's native Function Calling, achieving model-agnostic tool invocation through Markdown Step code blocks.
+
+<p align="center">
+  <a href="docs/agent-design.html">
+    <img src="docs/agent-architecture.svg" alt="Autonomous Agent System Architecture" width="900">
+  </a>
+</p>
+
+> 📖 **Detailed Design Document**: Covers loop mechanism, tool invocation, memory retrieval, system prompt design, context compression strategy, and more.  
+> View online: [docs/agent-design.html](docs/agent-design.html)
+
+**Key Design Highlights**:
+
+| Design Point | Implementation | Advantage |
+|--------------|----------------|-----------|
+| Tool Invocation | Markdown ` ```step ` JSON blocks | Model-agnostic, debuggable, extensible |
+| Loop Control | LLM self-decision + `finish_task` termination | No hardcoded round limits |
+| Error Handling | Parse error feedback + LLM self-correction | No need for perfect model output |
+| Context Management | Pre-request 4-level compression + semantic retrieval | Supports 100+ round conversations |
+| Memory Retrieval | Vector semantic search + multi-scope isolation | Precise historical recall |
+| Async Waiting | `wait_for` + mailbox mechanism | Avoids polling overhead |
 
 ### 🚀 Quick Start
 
