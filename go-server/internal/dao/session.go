@@ -307,7 +307,7 @@ func CreateMessage(sessionID, role string, content *string) (int64, error) {
 	if content != nil {
 		c = *content
 	}
-	res, err := d.Exec(`INSERT INTO chat_messages (session_id, role, content) VALUES (?, ?, ?)`,
+	res, err := d.Exec(`INSERT INTO chat_messages (session_id, role, content, state) VALUES (?, ?, ?, 'done')`,
 		sessionID, role, c)
 	if err != nil {
 		return 0, err
