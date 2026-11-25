@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
   role       TEXT NOT NULL,
   content    TEXT,
-  state      TEXT NOT NULL DEFAULT 'completed',
+  state      TEXT NOT NULL DEFAULT 'done',
   created_at TEXT DEFAULT (datetime('now'))
 );
 
@@ -542,7 +542,7 @@ func migrateMessageQueue(d *sql.DB) error {
 // migrateStateToChatMessages 将 message_queue 表的 state 数据同步到 chat_messages 表
 func migrateStateToChatMessages(d *sql.DB) {
 	// 确保 chat_messages 有 state 列
-	ensureColumn(d, "chat_messages", "state", "TEXT NOT NULL DEFAULT 'completed'")
+	ensureColumn(d, "chat_messages", "state", "TEXT NOT NULL DEFAULT 'done'")
 	// 检查 message_queue 是否有 state 列
 	rows, e := d.Query("PRAGMA table_info(message_queue)")
 	if e != nil {
