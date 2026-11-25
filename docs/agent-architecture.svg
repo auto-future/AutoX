@@ -1,0 +1,301 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 900" width="1400" height="900">
+  <defs>
+    <!-- Gradients -->
+    <linearGradient id="gradUser" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#dbeafe;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#bfdbfe;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="gradFrontend" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#e0e7ff;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#c7d2fe;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="gradApi" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#fef3c7;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#fde68a;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="gradCore" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#f3e8ff;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#e9d5ff;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="gradTools" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#dcfce7;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#bbf7d0;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="gradData" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#e2e8f0;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#cbd5e1;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="gradExternal" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#fee2e2;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#fecaca;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="gradSide" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#fef9c3;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#fde047;stop-opacity:0.3" />
+    </linearGradient>
+    <!-- Drop shadow -->
+    <filter id="shadow" x="-2%" y="-2%" width="108%" height="108%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#000" flood-opacity="0.08"/>
+    </filter>
+    <!-- Arrow marker -->
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrowUp" viewBox="0 0 10 10" refX="0" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 10 0 L 0 5 L 10 10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1400" height="900" fill="#f8fafc"/>
+
+  <!-- Title -->
+  <text x="700" y="36" text-anchor="middle" font-size="22" font-weight="700" fill="#1e293b">通用自主智能体系统架构</text>
+  <text x="700" y="58" text-anchor="middle" font-size="13" fill="#64748b">Autonomous Agent Architecture</text>
+
+  <!-- ====== Layer 1: User Input ====== -->
+  <rect x="180" y="75" width="1040" height="58" rx="10" fill="url(#gradUser)" filter="url(#shadow)" stroke="#93c5fd" stroke-width="1.5"/>
+  <text x="700" y="95" text-anchor="middle" font-size="12" font-weight="700" fill="#1e40af">用户输入层 User Input</text>
+  
+  <rect x="240" y="103" width="130" height="22" rx="6" fill="#fff" stroke="#60a5fa" stroke-width="1"/>
+  <text x="305" y="118" text-anchor="middle" font-size="11" fill="#1d4ed8">文本输入 Text</text>
+  
+  <rect x="390" y="103" width="130" height="22" rx="6" fill="#fff" stroke="#60a5fa" stroke-width="1"/>
+  <text x="455" y="118" text-anchor="middle" font-size="11" fill="#1d4ed8">图片上传 Image</text>
+  
+  <rect x="540" y="103" width="130" height="22" rx="6" fill="#fff" stroke="#60a5fa" stroke-width="1"/>
+  <text x="605" y="118" text-anchor="middle" font-size="11" fill="#1d4ed8">文件附件 File</text>
+  
+  <rect x="690" y="103" width="130" height="22" rx="6" fill="#fff" stroke="#60a5fa" stroke-width="1"/>
+  <text x="755" y="118" text-anchor="middle" font-size="11" fill="#1d4ed8">异步事件 Async</text>
+  
+  <rect x="840" y="103" width="130" height="22" rx="6" fill="#fff" stroke="#60a5fa" stroke-width="1"/>
+  <text x="905" y="118" text-anchor="middle" font-size="11" fill="#1d4ed8">停止信号 Stop</text>
+  
+  <rect x="990" y="103" width="130" height="22" rx="6" fill="#fff" stroke="#60a5fa" stroke-width="1"/>
+  <text x="1055" y="118" text-anchor="middle" font-size="11" fill="#1d4ed8">信箱消息 Mailbox</text>
+
+  <!-- Arrow down -->
+  <line x1="700" y1="133" x2="700" y2="150" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- ====== Layer 2: Frontend ====== -->
+  <rect x="380" y="152" width="640" height="42" rx="10" fill="url(#gradFrontend)" filter="url(#shadow)" stroke="#818cf8" stroke-width="1.5"/>
+  <text x="700" y="172" text-anchor="middle" font-size="12" font-weight="700" fill="#3730a3">前端层 Frontend</text>
+  <text x="700" y="187" text-anchor="middle" font-size="11" fill="#4338ca">Vue3 + SSE 实时事件流</text>
+
+  <line x1="700" y1="194" x2="700" y2="210" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- ====== Layer 3: API Gateway ====== -->
+  <rect x="420" y="212" width="560" height="42" rx="10" fill="url(#gradApi)" filter="url(#shadow)" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="700" y="232" text-anchor="middle" font-size="12" font-weight="700" fill="#92400e">API 网关层 API Gateway</text>
+  <text x="700" y="247" text-anchor="middle" font-size="11" fill="#a16207">Go HTTP Router / Message Queue API / Live Stream API</text>
+
+  <line x1="700" y1="254" x2="700" y2="270" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- ====== Layer 4: Core Services ====== -->
+  <rect x="180" y="272" width="1040" height="130" rx="12" fill="url(#gradCore)" filter="url(#shadow)" stroke="#a855f7" stroke-width="2"/>
+  <text x="700" y="290" text-anchor="middle" font-size="13" font-weight="700" fill="#6b21a8">核心服务层 Core Services</text>
+
+  <!-- TaskManager -->
+  <rect x="200" y="302" width="220" height="90" rx="10" fill="#fff" stroke="#f97316" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="310" y="322" text-anchor="middle" font-size="12" font-weight="700" fill="#c2410c">任务管理器</text>
+  <text x="310" y="338" text-anchor="middle" font-size="11" fill="#7c2d12">TaskManager</text>
+  <text x="310" y="356" text-anchor="middle" font-size="10" fill="#78716c">• 任务评估 (Evaluating)</text>
+  <text x="310" y="370" text-anchor="middle" font-size="10" fill="#78716c">• 依赖管理 (DependsOn)</text>
+  <text x="310" y="384" text-anchor="middle" font-size="10" fill="#78716c">• Token 用量追踪</text>
+
+  <!-- QueueMonitor -->
+  <rect x="440" y="302" width="220" height="90" rx="10" fill="#fff" stroke="#22c55e" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="550" y="322" text-anchor="middle" font-size="12" font-weight="700" fill="#15803d">队列监控</text>
+  <text x="550" y="338" text-anchor="middle" font-size="11" fill="#166534">QueueMonitor</text>
+  <text x="550" y="356" text-anchor="middle" font-size="10" fill="#78716c">• FIFO 顺序处理</text>
+  <text x="550" y="370" text-anchor="middle" font-size="10" fill="#78716c">• 快速路径 (无任务直跑)</text>
+  <text x="550" y="384" text-anchor="middle" font-size="10" fill="#78716c">• 状态流转推送</text>
+
+  <!-- AgentLoop -->
+  <rect x="680" y="302" width="220" height="90" rx="10" fill="#fff" stroke="#8b5cf6" stroke-width="2" filter="url(#shadow)"/>
+  <text x="790" y="322" text-anchor="middle" font-size="12" font-weight="700" fill="#6d28d9">智能体循环 ★</text>
+  <text x="790" y="338" text-anchor="middle" font-size="11" fill="#7c3aed">AgentLoop (ReAct)</text>
+  <text x="790" y="356" text-anchor="middle" font-size="10" fill="#78716c">• think → execute → observe</text>
+  <text x="790" y="370" text-anchor="middle" font-size="10" fill="#78716c">• 上下文压缩 (四级防线)</text>
+  <text x="790" y="384" text-anchor="middle" font-size="10" fill="#78716c">• finish_task 终止循环</text>
+
+  <!-- LiveStream -->
+  <rect x="920" y="302" width="280" height="90" rx="10" fill="#fff" stroke="#3b82f6" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="1060" y="322" text-anchor="middle" font-size="12" font-weight="700" fill="#1d4ed8">流式推送</text>
+  <text x="1060" y="338" text-anchor="middle" font-size="11" fill="#1e40af">LiveStream</text>
+  <text x="1060" y="356" text-anchor="middle" font-size="10" fill="#78716c">• SSE 实时推送到前端</text>
+  <text x="1060" y="370" text-anchor="middle" font-size="10" fill="#78716c">• sessionID + messageID 双键</text>
+  <text x="1060" y="384" text-anchor="middle" font-size="10" fill="#78716c">• 任务与 HTTP 连接解耦</text>
+
+  <!-- Arrows between core services -->
+  <line x1="420" y1="347" x2="440" y2="347" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="660" y1="347" x2="680" y2="347" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="900" y1="347" x2="920" y2="347" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <line x1="700" y1="402" x2="700" y2="420" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- ====== Layer 5: Tools Layer ====== -->
+  <rect x="180" y="422" width="1040" height="120" rx="12" fill="url(#gradTools)" filter="url(#shadow)" stroke="#22c55e" stroke-width="2"/>
+  <text x="700" y="440" text-anchor="middle" font-size="13" font-weight="700" fill="#14532d">工具层 Tools Layer</text>
+
+  <!-- Core Meta Tools -->
+  <rect x="200" y="448" width="460" height="84" rx="10" fill="#fff" stroke="#86efac" stroke-width="1.5"/>
+  <text x="240" y="462" font-size="11" font-weight="700" fill="#15803d">核心元工具 Core Meta Tools</text>
+  
+  <rect x="210" y="472" width="80" height="48" rx="8" fill="#f0fdf4" stroke="#4ade80" stroke-width="1"/>
+  <text x="250" y="492" text-anchor="middle" font-size="11" font-weight="600" fill="#166534">think</text>
+  <text x="250" y="508" text-anchor="middle" font-size="9" fill="#65a30d">思考/决策</text>
+  
+  <rect x="300" y="472" width="90" height="48" rx="8" fill="#f0fdf4" stroke="#4ade80" stroke-width="1"/>
+  <text x="345" y="492" text-anchor="middle" font-size="11" font-weight="600" fill="#166534">searchMemory</text>
+  <text x="345" y="508" text-anchor="middle" font-size="9" fill="#65a30d">语义检索</text>
+  
+  <rect x="400" y="472" width="80" height="48" rx="8" fill="#f0fdf4" stroke="#4ade80" stroke-width="1"/>
+  <text x="440" y="492" text-anchor="middle" font-size="11" font-weight="600" fill="#166534">wait_for</text>
+  <text x="440" y="508" text-anchor="middle" font-size="9" fill="#65a30d">异步等待</text>
+  
+  <rect x="490" y="472" width="80" height="48" rx="8" fill="#f0fdf4" stroke="#4ade80" stroke-width="1"/>
+  <text x="530" y="492" text-anchor="middle" font-size="11" font-weight="600" fill="#166534">finish_task</text>
+  <text x="530" y="508" text-anchor="middle" font-size="9" fill="#65a30d">结束循环</text>
+  
+  <rect x="580" y="472" width="70" height="48" rx="8" fill="#dcfce7" stroke="#22c55e" stroke-width="2"/>
+  <text x="615" y="492" text-anchor="middle" font-size="11" font-weight="700" fill="#14532d">executeTool</text>
+  <text x="615" y="508" text-anchor="middle" font-size="9" fill="#15803d">统一执行入口</text>
+
+  <!-- MCP Registry -->
+  <rect x="680" y="448" width="520" height="84" rx="10" fill="#fff" stroke="#86efac" stroke-width="1.5"/>
+  <text x="710" y="462" font-size="11" font-weight="700" fill="#15803d">MCP 工具注册表 MCP Tool Registry</text>
+  
+  <rect x="690" y="470" width="100" height="28" rx="6" fill="#f0fdf4" stroke="#4ade80" stroke-width="1"/>
+  <text x="740" y="488" text-anchor="middle" font-size="10" fill="#166534">filesystem</text>
+  
+  <rect x="798" y="470" width="80" height="28" rx="6" fill="#f0fdf4" stroke="#4ade80" stroke-width="1"/>
+  <text x="838" y="488" text-anchor="middle" font-size="10" fill="#166534">shell</text>
+  
+  <rect x="886" y="470" width="80" height="28" rx="6" fill="#f0fdf4" stroke="#4ade80" stroke-width="1"/>
+  <text x="926" y="488" text-anchor="middle" font-size="10" fill="#166534">ssh</text>
+  
+  <rect x="974" y="470" width="90" height="28" rx="6" fill="#f0fdf4" stroke="#4ade80" stroke-width="1"/>
+  <text x="1019" y="488" text-anchor="middle" font-size="10" fill="#166534">process</text>
+  
+  <rect x="1072" y="470" width="118" height="28" rx="6" fill="#f0fdf4" stroke="#4ade80" stroke-width="1"/>
+  <text x="1131" y="488" text-anchor="middle" font-size="10" fill="#166534">search (embedding)</text>
+  
+  <rect x="690" y="504" width="100" height="22" rx="6" fill="#ecfdf5" stroke="#86efac" stroke-width="1"/>
+  <text x="740" y="519" text-anchor="middle" font-size="9" fill="#15803d">+ 外部 MCP Server</text>
+  
+  <rect x="798" y="504" width="100" height="22" rx="6" fill="#ecfdf5" stroke="#86efac" stroke-width="1"/>
+  <text x="848" y="519" text-anchor="middle" font-size="9" fill="#15803d">+ 动态注册</text>
+
+  <!-- Arrow executeTool -> MCP -->
+  <line x1="650" y1="496" x2="680" y2="496" stroke="#16a34a" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <line x1="700" y1="542" x2="700" y2="560" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- ====== Layer 6: Data Layer ====== -->
+  <rect x="180" y="562" width="1040" height="100" rx="12" fill="url(#gradData)" filter="url(#shadow)" stroke="#64748b" stroke-width="2"/>
+  <text x="700" y="580" text-anchor="middle" font-size="13" font-weight="700" fill="#334155">数据层 Data Layer</text>
+
+  <!-- SQLite -->
+  <rect x="200" y="588" width="300" height="62" rx="10" fill="#fff" stroke="#94a3b8" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="260" y="608" font-size="12" font-weight="700" fill="#334155">SQLite 数据库</text>
+  <text x="260" y="624" font-size="10" fill="#64748b">chat_messages · execution_logs · message_queue</text>
+  <text x="260" y="638" font-size="10" fill="#64748b">chat_sessions · tool_call_stats · change_logs</text>
+  <!-- DB icon -->
+  <ellipse cx="460" cy="618" rx="22" ry="14" fill="#e2e8f0" stroke="#64748b" stroke-width="1.5"/>
+  <ellipse cx="460" cy="610" rx="22" ry="14" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+  <line x1="438" y1="610" x2="438" y2="618" stroke="#64748b" stroke-width="1.5"/>
+  <line x1="482" y1="610" x2="482" y2="618" stroke="#64748b" stroke-width="1.5"/>
+
+  <!-- Vector Store -->
+  <rect x="520" y="588" width="320" height="62" rx="10" fill="#fff" stroke="#94a3b8" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="560" y="608" font-size="12" font-weight="700" fill="#334155">向量存储 Vector Store</text>
+  <text x="560" y="624" font-size="10" fill="#64748b">ONNX Embedding (本地运行)</text>
+  <text x="560" y="638" font-size="10" fill="#64748b">语义检索 · 余弦相似度 · 跨会话召回</text>
+  <!-- Network icon -->
+  <circle cx="820" cy="618" r="14" fill="#ccfbf1" stroke="#14b8a6" stroke-width="1.5"/>
+  <circle cx="815" cy="618" r="4" fill="#14b8a6"/>
+  <circle cx="825" cy="612" r="4" fill="#14b8a6"/>
+  <circle cx="825" cy="624" r="4" fill="#14b8a6"/>
+  <line x1="815" y1="618" x2="825" y2="612" stroke="#14b8a6" stroke-width="1"/>
+  <line x1="815" y1="618" x2="825" y2="624" stroke="#14b8a6" stroke-width="1"/>
+
+  <!-- Persistence -->
+  <rect x="860" y="588" width="340" height="62" rx="10" fill="#fff" stroke="#94a3b8" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="900" y="608" font-size="12" font-weight="700" fill="#334155">持久化存储 Persistence</text>
+  <text x="900" y="624" font-size="10" fill="#64748b">历史归档 (execution_logs)</text>
+  <text x="900" y="638" font-size="10" fill="#64748b">系统提示词热加载 (.data/prompts/)</text>
+
+  <line x1="700" y1="662" x2="700" y2="680" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- ====== Layer 7: External Services ====== -->
+  <rect x="180" y="682" width="1040" height="70" rx="12" fill="url(#gradExternal)" filter="url(#shadow)" stroke="#f87171" stroke-width="2"/>
+  <text x="700" y="700" text-anchor="middle" font-size="13" font-weight="700" fill="#991b1b">外部服务 External Services</text>
+
+  <rect x="300" y="710" width="360" height="32" rx="8" fill="#fff" stroke="#fca5a5" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="480" y="730" text-anchor="middle" font-size="12" font-weight="600" fill="#b91c1c">LLM API Provider (OpenAI / Claude / Gemini / 自定义)</text>
+
+  <rect x="700" y="710" width="400" height="32" rx="8" fill="#fff" stroke="#fca5a5" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="900" y="730" text-anchor="middle" font-size="12" font-weight="600" fill="#b91c1c">MCP Servers (Streamable HTTP / SSE)</text>
+
+  <!-- ====== Side Panels ====== -->
+  <!-- Left: Context Manager -->
+  <rect x="20" y="272" width="140" height="240" rx="10" fill="url(#gradSide)" filter="url(#shadow)" stroke="#eab308" stroke-width="1.5"/>
+  <text x="90" y="294" text-anchor="middle" font-size="11" font-weight="700" fill="#854d0e">上下文管理</text>
+  <text x="90" y="310" text-anchor="middle" font-size="10" fill="#a16207">Context Manager</text>
+  
+  <rect x="32" y="322" width="116" height="26" rx="6" fill="#fff" stroke="#fde047" stroke-width="1"/>
+  <text x="90" y="339" text-anchor="middle" font-size="10" fill="#854d0e">Token 估算</text>
+  
+  <rect x="32" y="354" width="116" height="26" rx="6" fill="#fff" stroke="#fde047" stroke-width="1"/>
+  <text x="90" y="371" text-anchor="middle" font-size="10" fill="#854d0e">四级压缩</text>
+  
+  <rect x="32" y="386" width="116" height="26" rx="6" fill="#fff" stroke="#fde047" stroke-width="1"/>
+  <text x="90" y="403" text-anchor="middle" font-size="10" fill="#854d0e">历史归档</text>
+  
+  <rect x="32" y="418" width="116" height="26" rx="6" fill="#fff" stroke="#fde047" stroke-width="1"/>
+  <text x="90" y="435" text-anchor="middle" font-size="10" fill="#854d0e">动态注入</text>
+  
+  <rect x="32" y="450" width="116" height="26" rx="6" fill="#fff" stroke="#fde047" stroke-width="1"/>
+  <text x="90" y="467" text-anchor="middle" font-size="10" fill="#854d0e">工具 Schema</text>
+
+  <!-- Arrows from context manager to agent loop -->
+  <line x1="160" y1="380" x2="200" y2="347" stroke="#ca8a04" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+  <!-- Right: Memory Retrieval -->
+  <rect x="1240" y="272" width="140" height="240" rx="10" fill="url(#gradSide)" filter="url(#shadow)" stroke="#eab308" stroke-width="1.5"/>
+  <text x="1310" y="294" text-anchor="middle" font-size="11" font-weight="700" fill="#854d0e">记忆检索</text>
+  <text x="1310" y="310" text-anchor="middle" font-size="10" fill="#a16207">Memory Retrieval</text>
+  
+  <rect x="1252" y="322" width="116" height="26" rx="6" fill="#fff" stroke="#fde047" stroke-width="1"/>
+  <text x="1310" y="339" text-anchor="middle" font-size="10" fill="#854d0e">scope=chat</text>
+  
+  <rect x="1252" y="354" width="116" height="26" rx="6" fill="#fff" stroke="#fde047" stroke-width="1"/>
+  <text x="1310" y="371" text-anchor="middle" font-size="10" fill="#854d0e">scope=tools</text>
+  
+  <rect x="1252" y="386" width="116" height="26" rx="6" fill="#fff" stroke="#fde047" stroke-width="1"/>
+  <text x="1310" y="403" text-anchor="middle" font-size="10" fill="#854d0e">scope=servers</text>
+  
+  <rect x="1252" y="418" width="116" height="26" rx="6" fill="#fff" stroke="#fde047" stroke-width="1"/>
+  <text x="1310" y="435" text-anchor="middle" font-size="10" fill="#854d0e">向量相似度</text>
+  
+  <rect x="1252" y="450" width="116" height="26" rx="6" fill="#fff" stroke="#fde047" stroke-width="1"/>
+  <text x="1310" y="467" text-anchor="middle" font-size="10" fill="#854d0e">跨会话召回</text>
+
+  <!-- Arrows from memory to agent loop -->
+  <line x1="1240" y1="380" x2="1200" y2="347" stroke="#ca8a04" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+  <!-- Bottom legend -->
+  <rect x="20" y="770" width="1360" height="110" rx="10" fill="#fff" stroke="#e2e8f0" stroke-width="1" filter="url(#shadow)"/>
+  <text x="40" y="794" font-size="12" font-weight="700" fill="#334155">架构设计要点 Architecture Highlights</text>
+  
+  <text x="40" y="820" font-size="11" fill="#475569">① <tspan font-weight="600" fill="#7c3aed">模型无关</tspan>：不依赖 LLM 原生 tool_calls，任何支持文本补全的模型均可接入</text>
+  <text x="40" y="842" font-size="11" fill="#475569">② <tspan font-weight="600" fill="#7c3aed">状态外置</tspan>：智能体无状态，工作记忆保存在对话消息列表中，持久化到数据库</text>
+  <text x="40" y="864" font-size="11" fill="#475569">③ <tspan font-weight="600" fill="#7c3aed">上下文可控</tspan>：每次请求前主动四级压缩（单条截断 → 归档 → 激进截断 → 裁剪提示词）</text>
+  
+  <text x="720" y="820" font-size="11" fill="#475569">④ <tspan font-weight="600" fill="#7c3aed">错误自愈</tspan>：解析失败 / 工具调用失败时，错误信息回填给 LLM 自我纠正</text>
+  <text x="720" y="842" font-size="11" fill="#475569">⑤ <tspan font-weight="600" fill="#7c3aed">任务解耦</tspan>：context.WithoutCancel 实现任务与 HTTP 连接解耦，刷新页面不中断</text>
+  <text x="720" y="864" font-size="11" fill="#475569">⑥ <tspan font-weight="600" fill="#7c3aed">动态工具</tspan>：MCP 协议支持外部工具动态注册，searchMemory 查询后统一入口执行</text>
+
+</svg>
