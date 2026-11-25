@@ -288,6 +288,15 @@ export function useChatSession() {
         dependsOn: item.dependsOn,
         createdAt: item.createdAt,
       }))
+      // 如果没有运行中的任务，waiting 项直接显示为 running（避免页面刷新后闪现 waiting）
+      const hasRunning = messageQueue.value.some(q => q.state === 'running')
+      if (!hasRunning) {
+        for (const item of messageQueue.value) {
+          if (item.state === 'waiting') {
+            item.state = 'running'
+          }
+        }
+      }
     } catch (e) {
       console.warn('[Queue] 加载消息队列失败:', e)
     }
@@ -380,6 +389,26 @@ export function useChatSession() {
     }
   }
 
+  /** 为队列项初始化任务流式状态并订阅 SSE */
+  function initTaskStreamForQueueItem(item: QueuedMessage | undefined, messageId: number) {
+    if (messageId && !taskStreamStates.has(messageId)) {
+      let userMsgId = 0
+      if (item?.text) {
+        const userMsg = allUserMessages.value.find(m => m.content === item.text)
+        if (userMsg) userMsgId = userMsg.id
+      }
+      const ts = createEmptyTaskState(userMsgId)
+      ts.streaming = true
+      taskStreamStates.set(messageId, ts)
+      if (userMsgId) {
+        taskToUserMsgId.set(messageId, userMsgId)
+      }
+    }
+    if (messageId) {
+      attachLiveTaskByMessageId(messageId)
+    }
+  }
+
   /** 处理队列事件 */
   function handleQueueEvent(event: {
     type: string
@@ -391,42 +420,32 @@ export function useChatSession() {
   }) {
     const item = messageQueue.value.find(q => q.id === event.queueId)
     switch (event.type) {
-      case 'queue_item_queued':
+      case 'queue_item_queued': {
         // 评估完成，排队等待
+        // 如果没有其他运行中的任务，直接跳过 waiting 进入 running
+        const hasOtherRunning = messageQueue.value.some(q => q.id !== event.queueId && q.state === 'running')
+        const targetState = hasOtherRunning ? 'waiting' : 'running'
         if (item) {
-          item.state = 'waiting'  // 回到等待中（等待依赖完成）
+          item.state = targetState
           item.messageId = event.messageId
           item.dependsOn = event.dependsOn
           item.evaluation = event.evaluation
         }
+        if (targetState === 'running' && event.messageId) {
+          initTaskStreamForQueueItem(item, event.messageId)
+        }
         // 评估完成后用户消息已写入数据库，刷新侧边栏列表
         loadUserMessages()
         break
+      }
       case 'queue_item_running':
         // 开始执行
         if (item) {
           item.state = 'running'
           item.messageId = event.messageId
         }
-        // 初始化任务流式状态（如果不存在）
-        if (event.messageId && !taskStreamStates.has(event.messageId)) {
-          // 查找对应的用户消息 ID（从队列项或用户消息列表）
-          let userMsgId = 0
-          if (item?.text) {
-            // 从 allUserMessages 查找匹配的用户消息
-            const userMsg = allUserMessages.value.find(m => m.content === item.text)
-            if (userMsg) userMsgId = userMsg.id
-          }
-          const ts = createEmptyTaskState(userMsgId)
-          ts.streaming = true
-          taskStreamStates.set(event.messageId, ts)
-          if (userMsgId) {
-            taskToUserMsgId.set(event.messageId, userMsgId)
-          }
-        }
-        // 订阅任务 SSE 开始接收流式输出
         if (event.messageId) {
-          attachLiveTaskByMessageId(event.messageId)
+          initTaskStreamForQueueItem(item, event.messageId)
         }
         break
       case 'queue_item_done':
