@@ -42,6 +42,7 @@ type Message struct {
 	ID          int64        `json:"id"`
 	Role        string       `json:"role"`
 	Content     any          `json:"content"`
+	State       string       `json:"state"`       // 消息状态：waiting/evaluating/running/done/failed
 	CreatedAt   string       `json:"createdAt"`
 	Attachments []Attachment `json:"attachments,omitempty"`
 }
@@ -148,7 +149,7 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 	}
 
 	// 消息（按自增 id 排序，保证插入顺序）
-	rows, err := d.Query(`SELECT id, role, content, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC`, sessionID)
+	rows, err := d.Query(`SELECT id, role, content, state, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -156,12 +157,18 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 	for rows.Next() {
 		var m Message
 		var content sql.NullString
-		if err := rows.Scan(&m.ID, &m.Role, &content, &m.CreatedAt); err != nil {
+		var state sql.NullString
+		if err := rows.Scan(&m.ID, &m.Role, &content, &state, &m.CreatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if content.Valid {
 			m.Content = content.String
+		}
+		if state.Valid {
+			m.State = state.String
+		} else {
+			m.State = "done" // 默认状态
 		}
 		s.Messages = append(s.Messages, m)
 	}

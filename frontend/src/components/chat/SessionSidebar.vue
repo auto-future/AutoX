@@ -38,11 +38,14 @@
               </template>
               <template #description>
                 <span class="user-message-time">{{ formatTime(item.createdAt) }}</span>
-                <a-tag v-if="isRunning(item.id)" color="processing" size="small">运行中</a-tag>
+                <a-tag v-if="item.state === 'running'" color="processing" size="small">运行中</a-tag>
+                <a-tag v-else-if="item.state === 'evaluating'" color="blue" size="small">评估中</a-tag>
+                <a-tag v-else-if="item.state === 'waiting'" color="orange" size="small">等待中</a-tag>
+                <a-tag v-else-if="item.state === 'failed'" color="error" size="small">失败</a-tag>
                 <a-tag v-else-if="item.hasStopped" color="default" size="small">已停止</a-tag>
-                <a-tag v-else-if="item.hasExecution" color="green" size="small">已执行</a-tag>
+                <a-tag v-else-if="item.hasExecution || item.state === 'done'" color="green" size="small">已执行</a-tag>
                 <a-button
-                  v-if="isRunning(item.id)"
+                  v-if="item.state === 'running' || isRunning(item.id)"
                   type="link"
                   danger
                   size="small"

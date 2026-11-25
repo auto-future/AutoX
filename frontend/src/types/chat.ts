@@ -51,6 +51,7 @@ export interface UserMessageItem {
   hasExecution: boolean
   hasStopped?: boolean
   assistantMessageId?: number
+  state?: 'waiting' | 'evaluating' | 'running' | 'done' | 'failed'  // 消息状态
 }
 
 /** 会话列表项 */

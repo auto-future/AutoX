@@ -1233,6 +1233,7 @@ export function useChatSession() {
               hasExecution,
               hasStopped,
               assistantMessageId: nextAssistant?.id,
+              state: m.state || 'done',  // 从后端获取消息状态
             }
           })
           .reverse()

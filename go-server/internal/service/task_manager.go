@@ -197,6 +197,21 @@ func (tm *TaskManager) Submit(messageID int64, sessionID, userInput string) *Tas
 	}
 }
 
+// SubmitWithoutEval 提交任务时跳过 LLM 评估（无运行中任务时直接就绪）
+func (tm *TaskManager) SubmitWithoutEval(messageID int64, sessionID, userInput string) {
+	task := &Task{
+		MessageID: messageID,
+		SessionID: sessionID,
+		UserInput: userInput,
+		State:     TaskStateReady,
+		CreatedAt: time.Now(),
+	}
+	tm.mu.Lock()
+	tm.tasks[messageID] = task
+	tm.mu.Unlock()
+	fmt.Printf("[TaskManager] 创建任务(跳过评估): messageID=%d (session=%s)\n", messageID, sessionID)
+}
+
 // evaluate 调用 LLM 评估新任务是否与当前运行的任务属于同一项目。
 //
 // 检索每个运行中任务的对话历史和执行日志（操作的文件/工具），
