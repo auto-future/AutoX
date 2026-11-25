@@ -102,9 +102,13 @@ func ReadFile(path string, startLine, endLine *int) (string, error) {
 	// 不指定行号：读取前200行
 	if startLine == nil && endLine == nil {
 		b.WriteString("文件内容预览（最多 200 行）：\n")
-		b.WriteString(strings.Join(lines[0:200], "\n"))
+		end := 200
+		if total < end {
+			end = total
+		}
+		b.WriteString(strings.Join(lines[0:end], "\n"))
 		b.WriteString("\n")
-		b.WriteString(fmt.Sprintf("已读取 %d 行，文件共 %d 行\n", 200, total))
+		b.WriteString(fmt.Sprintf("已读取 %d 行，文件共 %d 行\n", end, total))
 		return b.String(), nil
 	}
 
