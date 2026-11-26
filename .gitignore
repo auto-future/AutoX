@@ -16,7 +16,9 @@ go-server/acm-config.json
 
 # Data & databases
 .data/
-app.db\napp.db-shm\napp.db-wal
+app.db
+app.db-shm
+app.db-wal
 
 # Models (too large for GitHub)
 models/
