@@ -458,7 +458,7 @@ type ReadFileInput struct {
 
 type WriteFileInput struct {
 	Path        string `json:"path" jsonschema:"文件路径"`
-	Content     string `json:"content" jsonschema:"文件完整内容"`
+	Content     string `json:"content" jsonschema:"文件完整内容。多行时换行符使用 JSON 标准转义 \\n（只需1个反斜杠，不是2个或4个）"`
 	Description string `json:"description,omitempty" jsonschema:"变更说明（记录到修改日志）"`
 }
 
@@ -491,15 +491,15 @@ type EditFileLinesInput struct {
 	Path        string `json:"path" jsonschema:"文件路径"`
 	StartLine   int    `json:"startLine" jsonschema:"起始行号（从1开始）"`
 	EndLine     int    `json:"endLine" jsonschema:"结束行号（从1开始）"`
-	OldText     string `json:"oldText" jsonschema:"目标行的预期原文（用于安全校验）"`
-	NewText     string `json:"newText" jsonschema:"替换后的新文本"`
+	OldText     string `json:"oldText" jsonschema:"目标行的预期原文（用于安全校验）。换行符使用 JSON 标准转义 \\n（只需1个反斜杠）"`
+	NewText     string `json:"newText" jsonschema:"替换后的新文本。换行符使用 JSON 标准转义 \\n（只需1个反斜杠）"`
 	Description string `json:"description,omitempty" jsonschema:"变更说明"`
 }
 
 type InsertFileLinesInput struct {
 	Path        string `json:"path" jsonschema:"文件路径"`
 	Line        int    `json:"line" jsonschema:"在此行之后插入（0表示文件开头）"`
-	Content     string `json:"content" jsonschema:"要插入的文本内容"`
+	Content     string `json:"content" jsonschema:"要插入的文本内容。多行时换行符使用 JSON 标准转义 \\n（只需1个反斜杠）"`
 	Description string `json:"description,omitempty" jsonschema:"变更说明"`
 }
 
@@ -527,7 +527,7 @@ func init() {
 		func(in ReadBinaryFileInput) (string, error) {
 			return ReadBinaryFile(in.Path, in.Offset, in.MaxBytes, in.Encoding)
 		})
-	RegisterPathTool("filesystem", "edit_file_lines", "替换文件指定行范围的内容（需提供原文校验），oldText换行符必须使用\n", handleEditFileLines)
+	RegisterPathTool("filesystem", "edit_file_lines", "替换文件指定行范围的内容（需提供原文校验）。oldText/newText 的换行符使用 JSON 标准转义 \\n（只需1个反斜杠）", handleEditFileLines)
 	RegisterPathTool("filesystem", "insert_file_lines", "在文件指定行后插入新内容", handleInsertFileLines)
 	RegisterPathTool("filesystem", "delete_file_lines", "删除文件指定行范围（不允许删除全部行）", handleDeleteFileLines)
 }

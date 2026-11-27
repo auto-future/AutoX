@@ -26,34 +26,34 @@ import (
 type TaskState string
 
 const (
-	TaskStatePending    TaskState = "pending"     // 刚创建，待评估
-	TaskStateEvaluating TaskState = "evaluating"  // 正在 LLM 评估
-	TaskStateReady      TaskState = "ready"       // 评估完成，可以运行
-	TaskStateRunning    TaskState = "running"     // 正在运行
-	TaskStateQueued     TaskState = "queued"      // 排队中（等待依赖任务完成）
-	TaskStateDone       TaskState = "done"        // 已完成
-	TaskStateFailed     TaskState = "failed"      // 失败
-	TaskStateStopped    TaskState = "stopped"      // 已停止
+	TaskStatePending    TaskState = "pending"    // 刚创建，待评估
+	TaskStateEvaluating TaskState = "evaluating" // 正在 LLM 评估
+	TaskStateReady      TaskState = "ready"      // 评估完成，可以运行
+	TaskStateRunning    TaskState = "running"    // 正在运行
+	TaskStateQueued     TaskState = "queued"     // 排队中（等待依赖任务完成）
+	TaskStateDone       TaskState = "done"       // 已完成
+	TaskStateFailed     TaskState = "failed"     // 失败
+	TaskStateStopped    TaskState = "stopped"    // 已停止
 )
 
 // Task 智能体任务
 type Task struct {
-	MessageID      int64     `json:"messageId"`      // 消息 ID（作为任务唯一标识）
-	SessionID      string    `json:"sessionId"`
-	UserInput      string    `json:"userInput"`
-	State          TaskState `json:"state"`
-	DependsOn      int64     `json:"dependsOn,omitempty"` // 依赖的 message_id
-	ProjectGroup   string    `json:"projectGroup,omitempty"` // 项目分组标识
-	EvalNote       string    `json:"evalNote,omitempty"` // 评估备注：注入给智能体的先验上下文
-	CreatedAt      time.Time `json:"createdAt"`
-	StartedAt      time.Time `json:"startedAt,omitempty"`
-	FinishedAt     time.Time `json:"finishedAt,omitempty"`
-	TotalRounds    int       `json:"totalRounds"`
+	MessageID    int64     `json:"messageId"` // 消息 ID（作为任务唯一标识）
+	SessionID    string    `json:"sessionId"`
+	UserInput    string    `json:"userInput"`
+	State        TaskState `json:"state"`
+	DependsOn    int64     `json:"dependsOn,omitempty"`    // 依赖的 message_id
+	ProjectGroup string    `json:"projectGroup,omitempty"` // 项目分组标识
+	EvalNote     string    `json:"evalNote,omitempty"`     // 评估备注：注入给智能体的先验上下文
+	CreatedAt    time.Time `json:"createdAt"`
+	StartedAt    time.Time `json:"startedAt,omitempty"`
+	FinishedAt   time.Time `json:"finishedAt,omitempty"`
+	TotalRounds  int       `json:"totalRounds"`
 
 	// Token 统计（分维度）
-	EvalPromptTokens     int `json:"evalPromptTokens"`
-	EvalCompletionTokens int `json:"evalCompletionTokens"`
-	AgentPromptTokens    int `json:"agentPromptTokens"`
+	EvalPromptTokens      int `json:"evalPromptTokens"`
+	EvalCompletionTokens  int `json:"evalCompletionTokens"`
+	AgentPromptTokens     int `json:"agentPromptTokens"`
 	AgentCompletionTokens int `json:"agentCompletionTokens"`
 
 	// 内部字段（不序列化）
@@ -93,14 +93,14 @@ type TaskSubmitResult struct {
 
 // TaskTokenStats 任务 token 统计
 type TaskTokenStats struct {
-	MessageID        int64  `json:"messageId"`
-	EvalTokens       int    `json:"evalTokens"`
-	EvalPrompt       int    `json:"evalPrompt"`
-	EvalCompletion   int    `json:"evalCompletion"`
-	AgentTokens      int    `json:"agentTokens"`
-	AgentPrompt      int    `json:"agentPrompt"`
-	AgentCompletion  int    `json:"agentCompletion"`
-	TotalTokens      int    `json:"totalTokens"`
+	MessageID       int64 `json:"messageId"`
+	EvalTokens      int   `json:"evalTokens"`
+	EvalPrompt      int   `json:"evalPrompt"`
+	EvalCompletion  int   `json:"evalCompletion"`
+	AgentTokens     int   `json:"agentTokens"`
+	AgentPrompt     int   `json:"agentPrompt"`
+	AgentCompletion int   `json:"agentCompletion"`
+	TotalTokens     int   `json:"totalTokens"`
 }
 
 // EvalResult LLM 评估结果
@@ -232,15 +232,15 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 	for i, rt := range runningTasks {
 		fmt.Fprintf(&taskList, "### 运行中的任务 %d\n", i+1)
 		fmt.Fprintf(&taskList, "- 消息ID: %d\n", rt.MessageID)
-		fmt.Fprintf(&taskList, "- 用户输入: %s\n", truncateRunes(rt.UserInput, 200))
+		fmt.Fprintf(&taskList, "- 用户输入: %s\n", rt.UserInput)
 
 		// 检索该任务的对话历史（最近 3 轮）
 		entries := dao.GetRecentHistory(rt.SessionID, 3)
 		if len(entries) > 0 {
 			taskList.WriteString("- 对话上下文:\n")
 			for _, e := range entries {
-				fmt.Fprintf(&taskList, "  · 用户: %s\n", truncateRunes(e.UserContent, 100))
-				fmt.Fprintf(&taskList, "    结果: %s\n", truncateRunes(e.Result, 150))
+				fmt.Fprintf(&taskList, "  · 用户: %s\n", e.UserContent)
+				fmt.Fprintf(&taskList, "    结果: %s\n", e.Result)
 			}
 		}
 
@@ -263,12 +263,12 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 
 	// ── 构建新任务的上下文 ──
 	var newTaskContext strings.Builder
-	fmt.Fprintf(&newTaskContext, "用户请求: %s\n", truncateRunes(task.UserInput, 200))
+	fmt.Fprintf(&newTaskContext, "用户请求: %s\n", task.UserInput)
 	newEntries := dao.GetRecentHistory(task.SessionID, 3)
 	if len(newEntries) > 0 {
 		newTaskContext.WriteString("对话上下文:\n")
 		for _, e := range newEntries {
-			fmt.Fprintf(&newTaskContext, "  · 用户: %s\n", truncateRunes(e.UserContent, 100))
+			fmt.Fprintf(&newTaskContext, "  · 用户: %s\n", e.UserContent)
 		}
 	}
 

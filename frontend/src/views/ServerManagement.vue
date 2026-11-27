@@ -227,6 +227,7 @@ let term: Terminal | null = null
 let fitAddon: FitAddon | null = null
 let termWs: WebSocket | null = null
 let termResizeObserver: ResizeObserver | null = null
+let termContextMenuHandler: ((e: MouseEvent) => void) | null = null
 
 
 const formData = ref({
@@ -486,6 +487,59 @@ function initTerminal(server: Server) {
   // 尺寸变化
   term.onResize(() => sendResize())
 
+
+  // ── 复制粘贴支持 ──
+
+  // 1. 自定义键盘事件：Ctrl+C 复制选中文本，Ctrl+V 粘贴剪贴板内容
+  term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
+    const ctrlOrCmd = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey
+
+    // Ctrl+C：复制终端选中文本
+    if (ctrlOrCmd && e.key === 'c' && term?.hasSelection()) {
+      const selected = term?.getSelection()
+      if (selected) {
+        navigator.clipboard.writeText(selected).catch(() => { /* ignore */ })
+      }
+      return false
+    }
+
+    // Ctrl+V：粘贴剪贴板到终端
+    if (ctrlOrCmd && e.key === 'v') {
+      navigator.clipboard.readText()
+        .then((text) => {
+          if (termWs && termWs.readyState === WebSocket.OPEN) {
+            termWs.send(JSON.stringify({ type: 'input', data: text }))
+          }
+        })
+        .catch(() => { /* ignore */ })
+      return false
+    }
+
+    return true
+  })
+
+  // 2. 右键粘贴：点击右键时复制选中文本（如有），然后粘贴剪贴板内容
+  termContextMenuHandler = async (e: MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+
+    // 如果有选中文本，先复制到剪贴板
+    if (term?.hasSelection()) {
+      const selected = term?.getSelection()
+      if (selected) {
+        await navigator.clipboard.writeText(selected).catch(() => { /* ignore */ })
+      }
+    }
+
+    // 粘贴剪贴板内容到终端
+    try {
+      const text = await navigator.clipboard.readText()
+      if (text && termWs && termWs.readyState === WebSocket.OPEN) {
+        termWs.send(JSON.stringify({ type: 'input', data: text }))
+      }
+    } catch { /* 剪贴板读取失败，忽略 */ }
+  }
+  terminalContainer.value.addEventListener('contextmenu', termContextMenuHandler)
   // 容器尺寸变化时自适应
   window.addEventListener('resize', handleTermResize)
 }
@@ -543,6 +597,11 @@ function onTerminalOpenChange(open: boolean) {
 
 function disposeTerminal() {
   window.removeEventListener('resize', handleTermResize)
+  // 移除右键粘贴事件监听
+  if (termContextMenuHandler && terminalContainer.value) {
+    try { terminalContainer.value.removeEventListener('contextmenu', termContextMenuHandler) } catch { /* ignore */ }
+  }
+  termContextMenuHandler = null
   if (termResizeObserver) {
     try { termResizeObserver.disconnect() } catch { /* ignore */ }
     termResizeObserver = null
