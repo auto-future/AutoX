@@ -168,7 +168,7 @@ func processQueueItem(item dao.MessageQueueItem) {
 		executeQueueItem(item, submitResult)
 
 	case TaskStateQueued:
-		if err := dao.UpdateQueueItemDepends(item.MessageID, dao.QueueStateWaiting, submitResult.DependsOnMessage); err != nil {
+		if err := dao.UpdateQueueItemDependsEval(item.MessageID, dao.QueueStateWaiting, submitResult.DependsOnMessage, submitResult.Evaluation); err != nil {
 			log.Printf("[QueueMonitor] 更新状态为 waiting(依赖) 失败: %v", err)
 			return
 		}

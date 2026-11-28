@@ -286,6 +286,7 @@ export function useChatSession() {
         state: item.state || 'waiting',
         messageId: item.messageId,
         dependsOn: item.dependsOn,
+        evaluation: item.evaluation || '',
         createdAt: item.createdAt,
       }))
       // 如果没有运行中的任务，waiting 项直接显示为 running（避免页面刷新后闪现 waiting）

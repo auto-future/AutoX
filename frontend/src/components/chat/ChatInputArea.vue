@@ -51,6 +51,7 @@
           <div v-for="item in waitingItems" :key="item.id" class="queue-item waiting">
             <span class="queue-item-text" :title="item.text">{{ item.text }}</span>
             <span v-if="item.dependsOn" class="queue-item-dep">等待: #{{ item.dependsOn }}</span>
+            <span v-if="item.evaluation" class="queue-item-eval" :title="item.evaluation">{{ item.evaluation }}</span>
             <a-button
               type="text"
               size="small"

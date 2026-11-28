@@ -271,6 +271,7 @@ CREATE TABLE IF NOT EXISTS message_queue (
   message_id  INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
   attachments TEXT NOT NULL DEFAULT '[]',
   depends_on  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
+  evaluation  TEXT NOT NULL DEFAULT '',
   sort_order  INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT DEFAULT (datetime('now')),
   updated_at  TEXT DEFAULT (datetime('now'))
@@ -530,6 +531,7 @@ func migrateMessageQueue(d *sql.DB) error {
 	cols := []struct{ name, typ string }{
 		{"message_id", "INTEGER"},
 		{"depends_on", "INTEGER"},
+		{"evaluation", "TEXT NOT NULL DEFAULT ''"},
 		{"updated_at", "TEXT DEFAULT (datetime('now'))"},
 	}
 	for _, c := range cols {
@@ -603,12 +605,13 @@ func rebuildMessageQueueTable(d *sql.DB) error {
 			message_id  INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
 			attachments TEXT NOT NULL DEFAULT '[]',
 			depends_on  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
+			evaluation  TEXT NOT NULL DEFAULT '',
 			sort_order  INTEGER NOT NULL DEFAULT 0,
 			created_at  TEXT DEFAULT (datetime('now')),
 			updated_at  TEXT DEFAULT (datetime('now'))
 		)`,
-		`INSERT INTO message_queue_new (id, session_id, message_id, attachments, depends_on, sort_order, created_at, updated_at)
-		 SELECT id, session_id, message_id, COALESCE(attachments, '[]'), depends_on, sort_order, created_at, COALESCE(updated_at, datetime('now'))
+		`INSERT INTO message_queue_new (id, session_id, message_id, attachments, depends_on, evaluation, sort_order, created_at, updated_at)
+		 SELECT id, session_id, message_id, COALESCE(attachments, '[]'), depends_on, COALESCE(evaluation, ''), sort_order, created_at, COALESCE(updated_at, datetime('now'))
 		 FROM message_queue`,
 		`DROP TABLE message_queue`,
 		`ALTER TABLE message_queue_new RENAME TO message_queue`,
