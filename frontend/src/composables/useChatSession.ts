@@ -1409,14 +1409,25 @@ export function useChatSession() {
           }
         }
 
-        // 修复中间部分的孤立用户消息（非末尾，属于历史异常）
+        // 修复中间部分的孤立用户消息：
+        // 多任务场景下，等待中任务还没有助手消息，导致两个用户消息连续出现。
+        // 为第一个用户消息创建占位助手消息（负 id），让步骤区域能正常展示，
+        // 任务开始执行后 ChatStream 创建真实助手消息，下次 loadHistory 会替换掉占位。
         for (let i = 0; i < displayMessages.value.length - 1; i++) {
           const curr = displayMessages.value[i]
           const next = displayMessages.value[i + 1]
           if (curr.role === 'user' && next?.role === 'user') {
-            const errMsg = '⚠️ **请求失败**: 历史消息丢失，请重新提问'
-            displayMessages.value.splice(i + 1, 0, { role: 'assistant', content: errMsg })
-            messages.value.splice(i + 1, 0, { role: 'assistant', content: errMsg })
+            // 为等待中任务创建占位助手消息（与末尾 hasIncompleteTask 逻辑一致）
+            if (curr.id != null) {
+              displayMessages.value.splice(i + 1, 0, {
+                id: -curr.id,
+                role: 'assistant',
+                content: '',
+                hasAgentEvents: true,
+              })
+            } else {
+              displayMessages.value.splice(i + 1, 0, { role: 'assistant', content: '' })
+            }
             i++
           }
         }
