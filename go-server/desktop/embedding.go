@@ -108,6 +108,14 @@ func startEmbeddingServerInner(dataDir string, cfgEndpoint string) error {
 		service.ReloadEmbeddingConfig()
 	}
 
+	// 打印 BGE 引擎连通性检测结果
+	eng := service.GetEmbeddingEngine()
+	if eng.Available() {
+		log.Printf("[Embedding] BGE 引擎连通性检测成功 (dimension=%d)", eng.Dimension())
+	} else {
+		log.Printf("[Embedding] BGE 引擎暂不可用，将在首次调用时自动重试")
+	}
+
 	return nil
 }
 

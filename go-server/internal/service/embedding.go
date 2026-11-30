@@ -288,6 +288,18 @@ func (e *BGEEngine) embedBatchHTTP(texts []string) ([][]float64, error) {
 	return out, nil
 }
 
+// checkHealth 检测 BGE embedding 服务连通性，返回 (是否可用, 描述信息)
+func (e *BGEEngine) checkHealth() (bool, string) {
+	// 尝试调用 Embed 一个简单测试文本
+	vec := e.Embed("ping")
+	if vec != nil && len(vec) > 0 {
+		dim := e.Dimension()
+		return true, fmt.Sprintf("BGE 服务可用 (endpoint=%s, model=%s, dimension=%d)", e.endpoint, e.model, dim)
+	}
+	return false, fmt.Sprintf("无法连接 BGE 服务 (endpoint=%s, model=%s)", e.endpoint, e.model)
+}
+
+
 // ======================== 引擎单例 ========================
 
 var (
@@ -299,8 +311,25 @@ var (
 func GetEmbeddingEngine() *BGEEngine {
 	engineOnce.Do(func() {
 		engine = NewBGEEngine("", "", "")
+		logEmbeddingStartup(engine)
 	})
 	return engine
+}
+
+// logEmbeddingStartup 打印 Embedding 引擎启动信息并做连通性检测
+func logEmbeddingStartup(e *BGEEngine) {
+	fmt.Printf("[Embedding] 引擎已初始化: endpoint=%s, model=%s\n", e.endpoint, e.model)
+
+	// 异步做连通性检测，避免阻塞启动流程
+	go func() {
+		ok, msg := e.checkHealth()
+		if ok {
+			fmt.Printf("[Embedding] 连通性检测成功: %s\n", msg)
+		} else {
+			fmt.Printf("[Embedding] 连通性检测失败: %s\n", msg)
+			fmt.Printf("[Embedding]   提示: 请确保 Embedding 服务已启动，或在设置页配置远程 endpoint\n")
+		}
+	}()
 }
 
 // ReloadEmbeddingConfig 重新加载 Embedding 配置（配置页保存后调用）

@@ -212,12 +212,10 @@ func (tm *TaskManager) SubmitWithoutEval(messageID int64, sessionID, userInput s
 	fmt.Printf("[TaskManager] 创建任务(跳过评估): messageID=%d (session=%s)\n", messageID, sessionID)
 }
 
-// evaluate 调用 LLM 评估新任务是否与当前运行的任务属于同一项目。
+// evaluate 调用 LLM 评估新任务是否与当前运行的任务属于同一项目工程。
 //
-// 检索每个运行中任务的对话历史和执行日志（操作的文件/工具），
-// 构建丰富上下文后让 LLM 同时完成两件事：
-//  1. 判定是否同项目（sameProject）
-//  2. 生成评估备注（evalNote）：摘要当前环境状态，作为新任务智能体的先验上下文
+// 通过检索运行中任务操作的文件路径，提取项目根目录，与新任务进行对比。
+// 只判断是否属于同一个项目工程（共享同一项目根目录或代码库），不做多余评估。
 func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 	runningTasks := tm.GetRunningTasks()
 	if len(runningTasks) == 0 {
@@ -227,34 +225,25 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 		}, nil
 	}
 
-	// ── 构建运行中任务的丰富上下文 ──
+	// ── 构建运行中任务的项目工程信息 ──
 	var taskList strings.Builder
 	for i, rt := range runningTasks {
 		fmt.Fprintf(&taskList, "### 运行中的任务 %d\n", i+1)
 		fmt.Fprintf(&taskList, "- 消息ID: %d\n", rt.MessageID)
 		fmt.Fprintf(&taskList, "- 用户输入: %s\n", rt.UserInput)
 
-		// 检索该任务的对话历史（最近 3 轮）
-		entries := dao.GetRecentHistory(rt.SessionID, 3)
-		if len(entries) > 0 {
-			taskList.WriteString("- 对话上下文:\n")
-			for _, e := range entries {
-				fmt.Fprintf(&taskList, "  · 用户: %s\n", e.UserContent)
-				fmt.Fprintf(&taskList, "    结果: %s\n", e.Result)
-			}
-		}
-
-		// 检索该任务的执行日志，提取操作的文件和工具
+		// 检索该任务的执行日志，提取操作的文件路径，推断项目工程
 		if rt.MessageID > 0 {
 			logs, err := dao.GetExecutionLogsByMessage(rt.SessionID, rt.MessageID)
 			if err == nil && len(logs) > 0 {
 				files := extractFilesFromLogs(logs)
-				tools := extractToolsFromLogs(logs)
 				if len(files) > 0 {
 					fmt.Fprintf(&taskList, "- 操作的文件: %s\n", strings.Join(files, ", "))
-				}
-				if len(tools) > 0 {
-					fmt.Fprintf(&taskList, "- 使用的工具: %s\n", strings.Join(tools, ", "))
+					// 提取项目根目录
+					roots := extractProjectRoots(files)
+					if len(roots) > 0 {
+						fmt.Fprintf(&taskList, "- 项目工程目录: %s\n", strings.Join(roots, ", "))
+					}
 				}
 			}
 		}
@@ -264,16 +253,22 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 	// ── 构建新任务的上下文 ──
 	var newTaskContext strings.Builder
 	fmt.Fprintf(&newTaskContext, "用户请求: %s\n", task.UserInput)
+	// 检索新任务对话历史中涉及的文件路径
 	newEntries := dao.GetRecentHistory(task.SessionID, 3)
 	if len(newEntries) > 0 {
-		newTaskContext.WriteString("对话上下文:\n")
+		newTaskContext.WriteString("最近对话:\n")
 		for _, e := range newEntries {
 			fmt.Fprintf(&newTaskContext, "  · 用户: %s\n", e.UserContent)
 		}
 	}
 
-	prompt := fmt.Sprintf(`你是一个任务分类助手。请判断以下新的用户请求是否与当前正在运行的任务属于同一个项目或密切相关的需求。
-同时，请为新任务生成一段简短的「评估备注」，摘要当前运行中任务的环境状态（涉及的文件、模块、进展），以便新任务的智能体启动时能快速了解上下文。
+	prompt := fmt.Sprintf(`你是一个项目工程分类助手。请判断以下新的用户请求是否与当前正在运行的任务属于同一个项目工程。
+
+判断标准：
+- "同一个项目工程" 意味着两个任务操作的是同一个项目目录下的代码/文件（如 D:\\code-project\\AutoX）
+- 如果文件路径前缀相同（同一个项目根目录），则属于同一个项目工程
+- 如果用户请求明确指向不同项目（如一个操作 AutoX，一个操作 bi-agent），则不属于同一项目工程
+- 如果无法从上下文确定项目工程归属，默认视为不同项目工程（允许并行执行）
 
 ## 当前正在运行的任务：
 %s
@@ -281,9 +276,9 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 ## 新的用户请求：
 %s
 
-请判断新的请求是否与某个正在运行的任务属于同一个项目（涉及相同的代码库、功能模块、或密切相关的开发需求）。
+请判断新的请求是否与某个正在运行的任务属于同一个项目工程。
 仅返回 JSON 对象，格式如下（不要包含其他内容）：
-{"sameProject": true/false, "runningMessage": 匹配的消息ID数字或0, "reason": "简要说明原因（20字以内）", "evalNote": "给新任务智能体的上下文备注，包含相关文件/模块/进展等关键信息（50字以内，无关联时留空）"}`,
+{"sameProject": true/false, "runningMessage": 匹配的消息ID数字或0, "reason": "简要说明原因（20字以内）"}`,
 		taskList.String(), newTaskContext.String())
 
 	// 通过统一 LLM 调用方法进行评估（token 记到该任务的 eval 维度）
@@ -307,7 +302,7 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 		return nil, fmt.Errorf("评估结果解析失败: %w", err)
 	}
 
-	fmt.Printf("[TaskManager] 评估完成: sameProject=%v, note=%s\n", result.SameProject, result.EvalNote)
+	fmt.Printf("[TaskManager] 评估完成: sameProject=%v, reason=%s\n", result.SameProject, result.Reason)
 	return &result, nil
 }
 
@@ -664,6 +659,65 @@ func extractFilesFromLogs(logs []dao.ExecutionLog) []string {
 		}
 	}
 	return files
+}
+
+// extractProjectRoots 从文件路径列表中提取项目根目录。
+// 通过分析路径中常见的项目标识目录（如 src/、go-server/、frontend/、go.mod、package.json 等），
+// 推断出项目工程的根目录路径。
+func extractProjectRoots(files []string) []string {
+	seen := map[string]bool{}
+	var roots []string
+
+	// 项目标识目录/文件的关键词
+	projectMarkers := []string{
+		"/src/", "/go-server/", "/frontend/", "/internal/", "/cmd/",
+		"go.mod", "package.json", "pom.xml", "build.gradle",
+		"Cargo.toml", "requirements.txt", "setup.py",
+	}
+
+	for _, f := range files {
+		// 统一使用正斜杠
+		normalized := strings.ReplaceAll(f, "\\", "/")
+
+		for _, marker := range projectMarkers {
+			idx := strings.Index(normalized, marker)
+			if idx > 0 {
+				root := normalized[:idx]
+				// 清理尾部斜杠
+				root = strings.TrimRight(root, "/")
+				if !seen[root] {
+					seen[root] = true
+					roots = append(roots, root)
+				}
+				break
+			}
+		}
+
+		// 限制返回数量
+		if len(roots) >= 5 {
+			break
+		}
+	}
+
+	// 如果通过标记没找到，尝试提取路径前缀（取前两级目录）
+	if len(roots) == 0 {
+		for _, f := range files {
+			normalized := strings.ReplaceAll(f, "\\", "/")
+			parts := strings.SplitN(normalized, "/", 4)
+			if len(parts) >= 3 {
+				root := strings.Join(parts[:3], "/")
+				if !seen[root] {
+					seen[root] = true
+					roots = append(roots, root)
+				}
+			}
+			if len(roots) >= 3 {
+				break
+			}
+		}
+	}
+
+	return roots
 }
 
 // extractToolsFromLogs 从执行日志中提取使用的工具名称（去重）。

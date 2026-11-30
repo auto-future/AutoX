@@ -101,7 +101,7 @@ func ReadFile(path string, startLine, endLine *int) (string, error) {
 	var b strings.Builder
 	// 不指定行号：读取前200行
 	if startLine == nil && endLine == nil {
-		b.WriteString("文件内容预览（最多 200 行）：\n")
+		b.WriteString("因为 start_line 和 end_line 未指定，默认返回前 200 行预览：\n")
 		end := 200
 		if total < end {
 			end = total
@@ -150,7 +150,11 @@ func WriteFile(path, content string) (string, error) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return fmt.Sprintf("写入文件失败: %v", err), nil
 	}
-	return fmt.Sprintf("文件已写入: %s (%d 字符)", path, len([]rune(content))), nil
+	lineCount := strings.Count(content, "\n")
+	if len(content) > 0 {
+		lineCount++
+	}
+	return fmt.Sprintf("文件已写入: %s (%d 字符, %d 行)", path, len([]rune(content)), lineCount), nil
 }
 
 // EditFileLines 替换指定行范围（需校验原始文本）
@@ -443,7 +447,7 @@ func ReadBinaryFile(path string, offset, maxBytes int64, encoding string) (strin
 		fmt.Sprintf("读取范围: offset=%d, 长度=%d 字节, 编码=%s", offset, toRead, encoding),
 	}
 	if toRead < fileSize-offset {
-		header = append(header, "⚠️ 文件较大，仅返回部分内容，可用 offset 继续分段读取")
+		header = append(header, "⚠️ 文件较大，仅返回部分内容，可再次调用 read_binary_file 并增大 offset 继续分段读取（仅 read_binary_file 支持 offset 参数）")
 	}
 	return strings.Join(header, "\n") + "\n\n" + body, nil
 }
@@ -457,14 +461,12 @@ type ReadFileInput struct {
 }
 
 type WriteFileInput struct {
-	Path        string `json:"path" jsonschema:"文件路径"`
-	Content     string `json:"content" jsonschema:"文件完整内容。多行时换行符使用 JSON 标准转义 \\n（只需1个反斜杠，不是2个或4个）"`
-	Description string `json:"description,omitempty" jsonschema:"变更说明（记录到修改日志）"`
+	Path    string `json:"path" jsonschema:"文件路径"`
+	Content string `json:"content" jsonschema:"文件完整内容。多行时换行符使用 JSON 标准转义 \\n（只需1个反斜杠，不是2个或4个）"`
 }
 
 type DeleteFileInput struct {
-	Path        string `json:"path" jsonschema:"文件路径"`
-	Description string `json:"description,omitempty" jsonschema:"变更说明"`
+	Path string `json:"path" jsonschema:"文件路径"`
 }
 
 type ListDirectoryInput struct {
@@ -488,26 +490,23 @@ type ReadBinaryFileInput struct {
 }
 
 type EditFileLinesInput struct {
-	Path        string `json:"path" jsonschema:"文件路径"`
-	StartLine   int    `json:"startLine" jsonschema:"起始行号（从1开始）"`
-	EndLine     int    `json:"endLine" jsonschema:"结束行号（从1开始）"`
-	OldText     string `json:"oldText" jsonschema:"目标行的预期原文（用于安全校验）。换行符使用 JSON 标准转义 \\n（只需1个反斜杠）"`
-	NewText     string `json:"newText" jsonschema:"替换后的新文本。换行符使用 JSON 标准转义 \\n（只需1个反斜杠）"`
-	Description string `json:"description,omitempty" jsonschema:"变更说明"`
+	Path      string `json:"path" jsonschema:"文件路径"`
+	StartLine int    `json:"startLine" jsonschema:"起始行号（从1开始）"`
+	EndLine   int    `json:"endLine" jsonschema:"结束行号（从1开始）"`
+	OldText   string `json:"oldText" jsonschema:"目标行的预期原文（用于安全校验）。换行符使用 JSON 标准转义 \\n（只需1个反斜杠）"`
+	NewText   string `json:"newText" jsonschema:"替换后的新文本。换行符使用 JSON 标准转义 \\n（只需1个反斜杠）"`
 }
 
 type InsertFileLinesInput struct {
-	Path        string `json:"path" jsonschema:"文件路径"`
-	Line        int    `json:"line" jsonschema:"在此行之后插入（0表示文件开头）"`
-	Content     string `json:"content" jsonschema:"要插入的文本内容。多行时换行符使用 JSON 标准转义 \\n（只需1个反斜杠）"`
-	Description string `json:"description,omitempty" jsonschema:"变更说明"`
+	Path    string `json:"path" jsonschema:"文件路径"`
+	Line    int    `json:"line" jsonschema:"在此行之后插入（0表示文件开头）"`
+	Content string `json:"content" jsonschema:"要插入的文本内容。多行时换行符使用 JSON 标准转义 \\n（只需1个反斜杠）"`
 }
 
 type DeleteFileLinesInput struct {
-	Path        string `json:"path" jsonschema:"文件路径"`
-	StartLine   int    `json:"startLine" jsonschema:"起始行号（从1开始）"`
-	EndLine     int    `json:"endLine" jsonschema:"结束行号（从1开始）"`
-	Description string `json:"description,omitempty" jsonschema:"变更说明"`
+	Path      string `json:"path" jsonschema:"文件路径"`
+	StartLine int    `json:"startLine" jsonschema:"起始行号（从1开始）"`
+	EndLine   int    `json:"endLine" jsonschema:"结束行号（从1开始）"`
 }
 
 // ======================== MCP 工具自注册 ========================
@@ -562,7 +561,7 @@ func handleWriteFile(in WriteFileInput) (string, error) {
 	}
 	_, _ = service.LogChange(service.LogChangeParams{
 		FilePath: in.Path, ChangeType: changeType,
-		Description: in.Description, OldCode: oldCode, NewCode: in.Content,
+		Description: "write_file 操作", OldCode: oldCode, NewCode: in.Content,
 	})
 	return result, nil
 }
@@ -580,7 +579,7 @@ func handleDeleteFile(in DeleteFileInput) (string, error) {
 	}
 	_, _ = service.LogChange(service.LogChangeParams{
 		FilePath: in.Path, ChangeType: "delete",
-		Description: in.Description, OldCode: oldCode, NewCode: "",
+		Description: "delete_file 操作", OldCode: oldCode, NewCode: "",
 	})
 	return fmt.Sprintf("文件已删除: %s", in.Path), nil
 }
@@ -602,12 +601,8 @@ func handleEditFileLines(in EditFileLinesInput) (string, error) {
 		if data, err := os.ReadFile(in.Path); err == nil {
 			newCode = string(data)
 		}
-		desc := in.Description
-		if desc == "" {
-			desc = "edit_file_lines 操作"
-		}
 		_, _ = service.LogChange(service.LogChangeParams{
-			FilePath: in.Path, ChangeType: "update", Description: desc, OldCode: oldCode, NewCode: newCode,
+			FilePath: in.Path, ChangeType: "update", Description: "edit_file_lines 操作", OldCode: oldCode, NewCode: newCode,
 		})
 	}
 	return result, nil
@@ -630,12 +625,8 @@ func handleInsertFileLines(in InsertFileLinesInput) (string, error) {
 		if data, err := os.ReadFile(in.Path); err == nil {
 			newCode = string(data)
 		}
-		desc := in.Description
-		if desc == "" {
-			desc = "insert_file_lines 操作"
-		}
 		_, _ = service.LogChange(service.LogChangeParams{
-			FilePath: in.Path, ChangeType: "update", Description: desc, OldCode: oldCode, NewCode: newCode,
+			FilePath: in.Path, ChangeType: "update", Description: "insert_file_lines 操作", OldCode: oldCode, NewCode: newCode,
 		})
 	}
 	return result, nil
@@ -658,12 +649,8 @@ func handleDeleteFileLines(in DeleteFileLinesInput) (string, error) {
 		if data, err := os.ReadFile(in.Path); err == nil {
 			newCode = string(data)
 		}
-		desc := in.Description
-		if desc == "" {
-			desc = "delete_file_lines 操作"
-		}
 		_, _ = service.LogChange(service.LogChangeParams{
-			FilePath: in.Path, ChangeType: "update", Description: desc, OldCode: oldCode, NewCode: newCode,
+			FilePath: in.Path, ChangeType: "update", Description: "delete_file_lines 操作", OldCode: oldCode, NewCode: newCode,
 		})
 	}
 	return result, nil

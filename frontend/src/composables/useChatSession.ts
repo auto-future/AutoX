@@ -1729,18 +1729,18 @@ export function useChatSession() {
       streamController.abort()
       streamController = null
     }
-    // 停止当前活跃任务（按 messageId 停止）
+    // 停止当前活跃任务（按 messageId 精确停止，不波及同一会话的其他并行任务）
     const stopMessageId = activeMessageId.value || currentMessageId.value
-    const stopPromise = stopMessageId
-      ? api.stopTask(stopMessageId).catch((e) => {
-          console.warn('[Stop] 停止任务失败:', e)
-        })
-      : api.stopChat(currentSessionId.value).catch((e) => {
-          console.warn('[Stop] 停止后台任务失败:', e)
-        })
-    // 仅停止当前活跃任务的 SSE 订阅，不影响其他并行任务
+    let stopPromise: Promise<unknown> = Promise.resolve()
     if (stopMessageId) {
+      stopPromise = api.stopTask(stopMessageId).catch((e) => {
+        console.warn('[Stop] 停止任务失败:', e)
+      })
+      // 仅停止当前活跃任务的 SSE 订阅，不影响其他并行任务
       unsubscribeLive(String(stopMessageId))
+    } else {
+      // 没有可停止的活跃任务：不做任何后端停止操作，避免误停其他并行任务
+      console.warn('[Stop] 没有活跃任务可停止，跳过后端 API 调用')
     }
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
     streamingSessionId = null
@@ -1771,7 +1771,9 @@ export function useChatSession() {
     retrievalInfo.value = null
     resetStreamBuffers()
     scrollToBottom()
-    message.info('已中断执行')
+    if (stopMessageId) {
+      message.info('已中断执行')
+    }
     // 停止时只从前端队列移除运行中的项，不清空整个队列（保留等待中的任务）
     messageQueue.value = messageQueue.value.filter(item => item.state !== 'running' && item.state !== 'evaluating')
     // 等待后端停止完成后再刷新历史（确保 stopped 状态已写入数据库）
@@ -1802,8 +1804,15 @@ export function useChatSession() {
       }
     }
     if (!targetMessageId) {
-      // 找不到 messageId，回退到通用停止
-      handleStopStreaming()
+      // 尝试通过 assistantMessageId 直接作为 messageId 停止（后端任务系统使用 messageId）
+      if (item.assistantMessageId && item.assistantMessageId > 0) {
+        targetMessageId = item.assistantMessageId
+      }
+    }
+    if (!targetMessageId) {
+      // 无法确定要停止的任务：只清理前端相关状态，不调用后端 API 避免误停其他任务
+      console.warn('[Stop] 无法找到对应的 messageId，跳过后端 API 调用', item)
+      message.warning('无法确定要停止的任务，请刷新页面后重试')
       return
     }
 

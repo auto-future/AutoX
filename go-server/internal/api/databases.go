@@ -75,6 +75,8 @@ func handleDatabasesCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// 数据库连接变更后，使向量缓存失效
+	service.GetDbConnEmbeddingStore().Invalidate()
 	maskPassword(c)
 	writeOK(w, c)
 }
@@ -131,6 +133,8 @@ func handleDatabaseUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "数据库连接不存在")
 		return
 	}
+	// 数据库连接变更后，使向量缓存失效
+	service.GetDbConnEmbeddingStore().Invalidate()
 	maskPassword(c)
 	writeOK(w, c)
 }
@@ -146,6 +150,8 @@ func handleDatabaseDelete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	// 数据库连接变更后，使向量缓存失效
+	service.GetDbConnEmbeddingStore().Invalidate()
 	writeOK(w, map[string]any{"ok": true})
 }
 

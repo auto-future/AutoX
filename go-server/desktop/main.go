@@ -168,7 +168,10 @@ func main() {
 	service.StartQueueMonitor()
 	defer service.StopQueueMonitor()
 
-	// ── 4.5 启动本地 Embedding 服务（非首次运行时自动启动）──
+	// ── 4.5 初始化 Embedding 引擎并打印状态 ──
+	service.GetEmbeddingEngine() // 触发引擎初始化，异步检测连通性并打印日志
+
+	// ── 4.6 启动本地 Embedding 服务（非首次运行时自动启动）──
 	if !isFirstRun() {
 		StartEmbeddingServerIfReady()
 	}

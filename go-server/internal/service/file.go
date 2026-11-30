@@ -12,18 +12,6 @@ import (
 
 // ======================== 文件树 ========================
 
-var ignoredDirs = map[string]bool{
-	"node_modules": true, ".git": true, ".idea": true, "dist": true, "__pycache__": true,
-	"images": true, ".vscode": true, ".next": true, ".nuxt": true, ".output": true,
-	".cache": true, ".turbo": true, ".vercel": true, ".netlify": true,
-}
-
-var ignoredExts = map[string]bool{
-	".jar": true, ".tar": true, ".gz": true, ".tgz": true, ".zip": true, ".png": true,
-	".jpg": true, ".jpeg": true, ".ico": true, ".woff": true, ".woff2": true, ".ttf": true,
-	".eot": true, ".docx": true, ".xlsx": true,
-}
-
 // FileTreeNode 文件树节点
 type FileTreeNode struct {
 	Name     string          `json:"name"`
@@ -53,19 +41,13 @@ func BuildFileTree(dirPath string) []*FileTreeNode {
 	nodes := []*FileTreeNode{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if ignoredDirs[name] {
-			continue
-		}
-		if ignoredExts[strings.ToLower(filepath.Ext(name))] {
-			continue
-		}
 		full := filepath.Join(actualDir, name)
 		if entry.IsDir() {
 			nodes = append(nodes, &FileTreeNode{Name: name, Path: full, Type: "directory"})
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil || info.Size() > 500*1024 {
+		if err != nil {
 			continue
 		}
 		size := info.Size()

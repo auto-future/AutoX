@@ -34,12 +34,16 @@ func handleSearchMemory(args map[string]any, sessionID string) (string, error) {
 		return searchTools(query), nil
 	case "servers":
 		return searchServers(query, limit), nil
+	case "databases":
+		return searchDatabases(query, limit), nil
 	case "all":
 		var b strings.Builder
 		b.WriteString("=== 对话与步骤 ===\n")
 		b.WriteString(searchChat(query, sessionID, limit, includeCurrent))
 		b.WriteString("\n\n=== 服务器 ===\n")
 		b.WriteString(searchServers(query, limit))
+		b.WriteString("\n\n=== 数据库连接 ===\n")
+		b.WriteString(searchDatabases(query, limit))
 		return b.String(), nil
 	}
 	return fmt.Sprintf("未知的搜索范围: %s", scope), nil
@@ -239,6 +243,128 @@ func searchServers(query string, limit int) string {
 	}
 	if count == 0 {
 		return fmt.Sprintf("未找到与\"%s\"相关的服务器。", query)
+	}
+	return b.String()
+}
+
+// searchDatabases 语义搜索已配置的数据库连接（使用 BGE 向量引擎）
+func searchDatabases(query string, limit int) string {
+	store := service.GetDbConnEmbeddingStore()
+	cache := store.GetEmbeddings()
+
+	if len(cache) == 0 {
+		// 缓存为空（可能无连接或 BGE 未就绪），降级为关键词搜索
+		return searchDatabasesFallback(query, limit)
+	}
+
+	// 向量化查询
+	queryVec := service.GetEmbeddingEngine().Embed(query)
+
+	// 向量不可用时降级为关键词匹配
+	if len(queryVec) == 0 {
+		return searchDatabasesFallback(query, limit)
+	}
+
+	const threshold = 0.2
+	type hit struct {
+		conn  dao.DbConnection
+		score float64
+	}
+	hitsMap := make(map[int64]hit) // 用 map 去重（向量命中 + 关键词命中可能重复）
+
+	// 1) 向量相似度匹配
+	for _, ce := range cache {
+		if len(ce.Embedding) == 0 {
+			continue
+		}
+		s := service.CosineSimilarity(queryVec, ce.Embedding)
+		if s > threshold {
+			hitsMap[ce.Conn.ID] = hit{conn: ce.Conn, score: s}
+		}
+	}
+
+	// 2) 同时用分词关键词辅助匹配，提高中文自然语言查询的召回率
+	// 关键词匹配的 score 统一设为 threshold（低于向量匹配结果）
+	keywords := dao.SplitKeywords(query)
+	for _, kw := range keywords {
+		keywordConns, err := dao.ListDbConnections(kw)
+		if err != nil {
+			continue
+		}
+		for _, c := range keywordConns {
+			if _, exists := hitsMap[c.ID]; !exists {
+				hitsMap[c.ID] = hit{conn: c, score: threshold}
+			}
+		}
+	}
+
+	if len(hitsMap) == 0 {
+		return fmt.Sprintf("未找到与\"%s\"相关的数据库连接。当前共 %d 个数据库连接。", query, len(cache))
+	}
+
+	// 转为切片并排序：向量命中排前面，关键词命中排后面
+	hits := make([]hit, 0, len(hitsMap))
+	for _, h := range hitsMap {
+		hits = append(hits, h)
+	}
+	sort.Slice(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
+	if limit > 0 && len(hits) > limit {
+		hits = hits[:limit]
+	}
+
+	var b strings.Builder
+	for _, h := range hits {
+		fmt.Fprintf(&b, "- [ID %d] %s (相关度 %.3f)\n  类型: %s | 地址: %s:%d\n  数据库: %s | 用户: %s\n  描述: %s\n",
+			h.conn.ID, h.conn.Name, h.score, h.conn.Type, h.conn.Host, h.conn.Port,
+			h.conn.Database, h.conn.Username, orEmpty(h.conn.Description))
+	}
+	return b.String()
+}
+
+// searchDatabasesFallback BGE 不可用时的关键词匹配降级方案
+// 对查询做分词后逐个匹配，避免完整自然语言查询无法命中具体字段
+func searchDatabasesFallback(query string, limit int) string {
+	// 先用原始 query 尝试精确 LIKE 匹配
+	conns, err := dao.ListDbConnections(query)
+	if err != nil {
+		return "读取数据库连接列表失败: " + err.Error()
+	}
+
+	// 如果未匹配到，对 query 分词后再逐个关键词匹配
+	if len(conns) == 0 {
+		keywords := dao.SplitKeywords(query)
+		if len(keywords) > 0 {
+			matchedMap := map[int64]dao.DbConnection{}
+			for _, kw := range keywords {
+				batch, err := dao.ListDbConnections(kw)
+				if err != nil {
+					continue
+				}
+				for _, c := range batch {
+					if _, exists := matchedMap[c.ID]; !exists {
+						matchedMap[c.ID] = c
+					}
+				}
+			}
+			for _, c := range matchedMap {
+				conns = append(conns, c)
+			}
+		}
+	}
+
+	if len(conns) == 0 {
+		return fmt.Sprintf("未找到与\"%s\"相关的数据库连接。", query)
+	}
+
+	var b strings.Builder
+	count := 0
+	for _, c := range conns {
+		fmt.Fprintf(&b, "- [ID %d] %s\n  类型: %s | 地址: %s:%d\n  数据库: %s | 用户: %s\n  描述: %s\n",
+			c.ID, c.Name, c.Type, c.Host, c.Port, c.Database, c.Username, orEmpty(c.Description))
+		count++
+		if count >= limit {
+			break
+		}
 	}
 	return b.String()
 }

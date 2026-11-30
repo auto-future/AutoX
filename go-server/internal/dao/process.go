@@ -191,3 +191,26 @@ func ResetAllProjectProcessStatus() error {
 	_, err = d.Exec(`UPDATE project_processes SET status = 'stopped', pid = NULL, updated_at = ? WHERE status = 'running'`, nowISO())
 	return err
 }
+
+// GetRunningProcesses 查询所有状态为 running 的进程（用于服务重启时恢复）。
+func GetRunningProcesses() ([]ProjectProcess, error) {
+	d, err := db.Get()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.Query(`SELECT `+processColumns+` FROM project_processes WHERE status = 'running' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []ProjectProcess{}
+	for rows.Next() {
+		p, err := scanProcess(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}

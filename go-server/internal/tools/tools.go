@@ -53,7 +53,7 @@ func ToolSpecs() []service.ToolSpec {
 			Type: "function",
 			Function: service.FunctionDef{
 				Name:        "searchMemory",
-				Description: "多维度搜索工具，支持搜索对话与步骤、可用工具、服务器列表。通过 scope 参数指定搜索范围，默认搜索全部。",
+				Description: "多维度搜索工具，支持搜索对话与步骤、可用工具、服务器列表、数据库连接列表。通过 scope 参数指定搜索范围，默认搜索全部。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -63,8 +63,8 @@ func ToolSpecs() []service.ToolSpec {
 						},
 						"scope": map[string]any{
 							"type":        "string",
-							"enum":        []string{"all", "chat", "tools", "servers"},
-							"description": "搜索范围：all=全部, chat=对话消息与执行步骤, tools=可用工具列表, servers=服务器列表",
+							"enum":        []string{"all", "chat", "tools", "servers", "databases"},
+							"description": "搜索范围：all=全部, chat=对话消息与执行步骤, tools=可用工具列表, servers=服务器列表, databases=数据库连接列表",
 						},
 						"limit": map[string]any{
 							"type":        "number",

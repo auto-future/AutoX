@@ -99,6 +99,10 @@ func main() {
 		log.Printf("[MCP] 初始化远程连接池失败: %v（稍后可通过 /api/mcp/servers/reload 重试）", err)
 	}
 
+
+	// Initialize Embedding engine (async health check will log status)
+	service.GetEmbeddingEngine()
+
 	// 启动队列监控线程
 	service.StartQueueMonitor()
 	defer service.StopQueueMonitor()
