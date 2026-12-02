@@ -215,11 +215,19 @@ export function useChatSession() {
           evaluation: t.evalNote || '',
           evalNote: t.evalNote || '',
         }))
-      // 构建 messageId → messageID 映射
+      // 构建 messageId → assistantMessageId 映射
+      // 注意：taskToAssistantMsgId 的 value 必须是助手消息 ID，不能直接用 messageId。
+      // 正确的助手消息 ID 将从 userMessages 的 assistantMessageId 字段获取。
+      // 这里先不预填充，让后续 resolveAssistantId() 和 loadUserMessages 建立正确映射。
       for (const t of tasks) {
-        if (t.messageId) {
-          taskToAssistantMsgId.set(t.messageId, t.messageId)
+        if (!t.messageId) continue
+        // 从 allUserMessages 中查找该用户消息对应的助手消息 ID
+        const userMsg = allUserMessages.value.find(m => m.id === t.messageId)
+        if (userMsg?.assistantMessageId != null) {
+          taskToAssistantMsgId.set(t.messageId, userMsg.assistantMessageId)
         }
+        // 如果找不到助手消息（排队任务尚未创建助手消息），不预填充，
+        // 等 resolveAssistantId 的回退逻辑（通过 taskToUserMsgId → userMessages → assistantMessageId）来补全。
       }
       // 为运行中/排队任务建立 taskToUserMsgId 和 taskStreamStates 映射（用于侧边栏运行状态指示器）
       const activeTasks = runningTasks.value.filter(
@@ -1121,11 +1129,13 @@ export function useChatSession() {
           if (allUserMessages.value.length === 0) {
             selectedUserIndex.value = null
             messageLogs.clear()
+            eventExpanded.value = {}
           } else {
             const keepIdx = prevSelectedId
               ? allUserMessages.value.findIndex((m) => m.id === prevSelectedId)
               : -1
             selectedUserIndex.value = keepIdx >= 0 ? keepIdx : 0
+            eventExpanded.value = {}
             await loadSelectedSteps()
           }
         } catch (e: any) {
@@ -1192,7 +1202,11 @@ export function useChatSession() {
    * 如果切回正在运行的任务，先加载历史再重新建立 SSE 订阅。
    */
   async function selectUserMessage(index: number) {
-    if (selectedUserIndex.value !== index) resetRowHeights()
+    if (selectedUserIndex.value !== index) {
+      resetRowHeights()
+      // 切换用户输入消息时，重置所有步骤的折叠状态
+      eventExpanded.value = {}
+    }
 
     // ── 1. 取消当前 SSE 订阅，保存活跃任务状态 ──
     // 多任务模式下不关闭所有订阅，仅保存当前活跃任务状态
