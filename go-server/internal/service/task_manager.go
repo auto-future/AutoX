@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -143,12 +144,19 @@ func (tm *TaskManager) Submit(messageID int64, sessionID, userInput string) *Tas
 	// LLM 评估：是否与当前运行中的任务属于同一项目
 	eval, err := tm.evaluate(task)
 	if err != nil {
-		// 评估失败，默认进入队列排队（不并行），等前面的任务完成后再评估
+		// 评估失败，默认排队依赖最早运行的任务（等待最早完成的即可解除）
 		fmt.Printf("[TaskManager] 任务 %d 评估失败: %v，默认排队\n", messageID, err)
 		runningTasks := tm.GetRunningTasks()
 		var depMessage int64
 		if len(runningTasks) > 0 {
-			depMessage = runningTasks[0].MessageID
+			// 取最早运行的任务（CreatedAt 最早）
+			earliest := runningTasks[0]
+			for _, rt := range runningTasks[1:] {
+				if rt.CreatedAt.Before(earliest.CreatedAt) {
+					earliest = rt
+				}
+			}
+			depMessage = earliest.MessageID
 		}
 		tm.mu.Lock()
 		task.State = TaskStateQueued
@@ -215,7 +223,7 @@ func (tm *TaskManager) SubmitWithoutEval(messageID int64, sessionID, userInput s
 // evaluate 调用 LLM 评估新任务是否与当前运行的任务属于同一项目工程。
 //
 // 通过检索运行中任务操作的文件路径，提取项目根目录，与新任务进行对比。
-// 只判断是否属于同一个项目工程（共享同一项目根目录或代码库），不做多余评估。
+// 对所有正在运行的任务逐一评估，匹配时返回最早运行的任务（使排队最早解除）。
 func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 	runningTasks := tm.GetRunningTasks()
 	if len(runningTasks) == 0 {
@@ -225,19 +233,25 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 		}, nil
 	}
 
+	// ── 按创建时间排序（最早→最新），确保稳定顺序 ──
+	sort.Slice(runningTasks, func(i, j int) bool {
+		return runningTasks[i].CreatedAt.Before(runningTasks[j].CreatedAt)
+	})
+
 	// ── 构建运行中任务的项目工程信息 ──
 	var taskList strings.Builder
 	for i, rt := range runningTasks {
-		fmt.Fprintf(&taskList, "### 运行中的任务 %d\n", i+1)
-		fmt.Fprintf(&taskList, "- 消息ID: %d\n", rt.MessageID)
+		fmt.Fprintf(&taskList, "### 运行中的任务 %d（消息ID: %d，开始时间: %s）\n", i+1, rt.MessageID, rt.CreatedAt.Format("15:04:05"))
 		fmt.Fprintf(&taskList, "- 用户输入: %s\n", rt.UserInput)
 
 		// 检索该任务的执行日志，提取操作的文件路径，推断项目工程
+		hasFileInfo := false
 		if rt.MessageID > 0 {
 			logs, err := dao.GetExecutionLogsByMessage(rt.SessionID, rt.MessageID)
 			if err == nil && len(logs) > 0 {
 				files := extractFilesFromLogs(logs)
 				if len(files) > 0 {
+					hasFileInfo = true
 					fmt.Fprintf(&taskList, "- 操作的文件: %s\n", strings.Join(files, ", "))
 					// 提取项目根目录
 					roots := extractProjectRoots(files)
@@ -246,6 +260,10 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 					}
 				}
 			}
+		}
+		// 如果没有执行日志，提示 LLM 根据用户输入推断项目归属
+		if !hasFileInfo && rt.UserInput != "" {
+			fmt.Fprintf(&taskList, "- （尚无文件操作记录，请根据用户输入推断项目归属）\n")
 		}
 		taskList.WriteString("\n")
 	}
@@ -262,23 +280,24 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 		}
 	}
 
-	prompt := fmt.Sprintf(`你是一个项目工程分类助手。请判断以下新的用户请求是否与当前正在运行的任务属于同一个项目工程。
+	prompt := fmt.Sprintf(`你是一个项目工程分类助手。请**逐一对比**以下新的用户请求与**每一个**当前正在运行的任务，判断是否属于同一个项目工程。
 
 判断标准：
 - "同一个项目工程" 意味着两个任务操作的是同一个项目目录下的代码/文件（如 D:\\code-project\\AutoX）
 - 如果文件路径前缀相同（同一个项目根目录），则属于同一个项目工程
 - 如果用户请求明确指向不同项目（如一个操作 AutoX，一个操作 bi-agent），则不属于同一项目工程
 - 如果无法从上下文确定项目工程归属，默认视为不同项目工程（允许并行执行）
+- **重要**：如果有多个运行中任务与新请求属于同一项目工程，请返回**消息ID最小**（即最早运行）的那个任务
 
-## 当前正在运行的任务：
+## 当前正在运行的任务（按时间排序，最上面的最早运行）：
 %s
 
 ## 新的用户请求：
 %s
 
-请判断新的请求是否与某个正在运行的任务属于同一个项目工程。
+请逐一核对每个运行中任务，判断新的请求是否与某个任务属于同一个项目工程。
 仅返回 JSON 对象，格式如下（不要包含其他内容）：
-{"sameProject": true/false, "runningMessage": 匹配的消息ID数字或0, "reason": "简要说明原因（20字以内）"}`,
+{"sameProject": true/false, "runningMessage": 匹配的消息ID数字（多个匹配时返回最早运行的那个ID）或0, "reason": "简要说明原因（20字以内）"}`,
 		taskList.String(), newTaskContext.String())
 
 	// 通过统一 LLM 调用方法进行评估（token 记到该任务的 eval 维度）
@@ -302,7 +321,32 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 		return nil, fmt.Errorf("评估结果解析失败: %w", err)
 	}
 
-	fmt.Printf("[TaskManager] 评估完成: sameProject=%v, reason=%s\n", result.SameProject, result.Reason)
+	// ── 二次确认：如果 LLM 返回的 runningMessage 不是最早的同项目运行中任务，
+	//    取所有运行中任务中消息ID最小的那个（确保依赖最早解除） ──
+	if result.SameProject && result.RunningMessage > 0 {
+		var earliestRunningID int64 = -1
+		for _, rt := range runningTasks {
+			if rt.MessageID == result.RunningMessage {
+				earliestRunningID = result.RunningMessage
+				break
+			}
+		}
+		// 如果 LLM 返回的 ID 不在运行中列表（任务可能已结束），取最小运行中 ID
+		if earliestRunningID == -1 && len(runningTasks) > 0 {
+			earliestRunningID = runningTasks[0].MessageID
+			fmt.Printf("[TaskManager] LLM 返回的 runningMessage=%d 不在运行中，回退到最早运行的任务 %d\n",
+				result.RunningMessage, earliestRunningID)
+			result.RunningMessage = earliestRunningID
+		} else if earliestRunningID == -1 {
+			// 完全没有运行中任务了
+			result.SameProject = false
+			result.RunningMessage = 0
+			result.Reason = "运行中任务已全部完成，可以直接执行"
+		}
+	}
+
+	fmt.Printf("[TaskManager] 评估完成: sameProject=%v, runningMessage=%d, reason=%s\n",
+		result.SameProject, result.RunningMessage, result.Reason)
 	return &result, nil
 }
 
