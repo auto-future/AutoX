@@ -107,6 +107,9 @@ func buildSystemPrompt() string {
 }
 
 // buildRecentHistory 构建最近对话历史上下文（注入系统提示词）
+// 注意：不截断用户输入和结果内容，完整保留历史对话上下文，
+// 确保智能体能正确识别用户的完整意图（特别是首次输入识别）。
+// 上下文长度控制由 EnsureContextWithinLimit 统一处理。
 func buildRecentHistory(sessionID string, limit int) string {
 	entries := dao.GetRecentHistory(sessionID, limit)
 	if len(entries) == 0 {
@@ -116,15 +119,7 @@ func buildRecentHistory(sessionID string, limit int) string {
 	b.WriteString("\n\n## 最近对话历史\n")
 	b.WriteString("以下是本会话中之前的对话记录，供你参考上下文（不要重复已完成的工作）：\n\n")
 	for i, e := range entries {
-		userText := e.UserContent
-		if len([]rune(userText)) > 200 {
-			userText = string([]rune(userText)[:200]) + "..."
-		}
-		resultText := e.Result
-		if len([]rune(resultText)) > 500 {
-			resultText = string([]rune(resultText)[:500]) + "..."
-		}
-		fmt.Fprintf(&b, "### 对话 %d\n- **用户**: %s\n- **结果**: %s\n\n", i+1, userText, resultText)
+		fmt.Fprintf(&b, "### 对话 %d\n- **用户**: %s\n- **结果**: %s\n\n", i+1, e.UserContent, e.Result)
 	}
 	return b.String()
 }
@@ -632,6 +627,16 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	if evalNote != "" {
 		systemPrompt += "\n\n## 任务评估备注\n以下是任务评估阶段检索到的当前环境状态，请参考这些信息来规划执行（避免重复探索已知内容）：\n" + evalNote
 		fmt.Printf("[Chat Stream] ✓ 已注入评估备注到系统提示词 (%d 字符)\n", len([]rune(evalNote)))
+	}
+
+	// ── 服务重启恢复：如果该用户输入之前已有关联的助手消息（说明服务重启前执行过），
+	// 查询之前最新的 3 条步骤信息，注入到系统提示词中，让 LLM 知道之前的进度。
+	if messageID > 0 && params.SessionID != "" {
+		prevStepInfo := dao.GetPreviousStepInfo(params.SessionID, messageID, 3)
+		if prevStepInfo != "" {
+			systemPrompt += prevStepInfo
+			fmt.Printf("[Chat Stream] ✓ 已注入之前的执行步骤到系统提示词（服务重启恢复）\n")
+		}
 	}
 
 	builtMessages := buildMessages(params.Messages, params.Attachments, systemPrompt)

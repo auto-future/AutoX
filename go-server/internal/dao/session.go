@@ -494,6 +494,124 @@ func GetRecentHistory(sessionID string, limit int) []RecentHistoryEntry {
 	return entries
 }
 
+// GetPreviousStepInfo 获取用户消息之前关联的助手消息的最新步骤信息（用于服务重启恢复）。
+// 查找通过 parent_id 关联到 userMessageID 的旧助手消息（可能有多个，每次重试都创建新的），
+// 获取最新的助手消息下最新的 limit 条执行步骤，格式化为可注入 LLM 的文本。
+// 返回空字符串表示没有之前的步骤（首次执行）。
+func GetPreviousStepInfo(sessionID string, userMessageID int64, limit int) string {
+	if sessionID == "" || userMessageID <= 0 || limit <= 0 {
+		return ""
+	}
+	d := db.MustGet()
+
+	// 查找通过 parent_id 关联到该用户消息的助手消息（可能有多个，取最新一条）
+	var oldAssistantID int64
+	err := d.QueryRow(`SELECT id FROM chat_messages
+		WHERE parent_id = ? AND role = 'assistant'
+		ORDER BY id DESC LIMIT 1`, userMessageID).Scan(&oldAssistantID)
+	if err != nil {
+		// 没有旧的助手消息，说明是首次执行
+		return ""
+	}
+
+	// 查询该旧助手消息的最新 N 条执行步骤（按 id 倒序，取最近的）
+	rows, err := d.Query(`SELECT event_type, round, tool_name, tool_args, result, content, error
+		FROM execution_logs
+		WHERE session_id = ? AND message_id = ?
+		  AND event_type IN ('action', 'observation', 'think', 'error')
+		ORDER BY id DESC LIMIT ?`, sessionID, oldAssistantID, limit)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+
+	type stepInfo struct {
+		eventType string
+		round     int
+		toolName  string
+		toolArgs  string
+		result    string
+		content   string
+		errMsg    string
+	}
+	var steps []stepInfo
+	for rows.Next() {
+		var s stepInfo
+		var toolName, toolArgs, result, content, errMsg sql.NullString
+		if scanErr := rows.Scan(&s.eventType, &s.round, &toolName, &toolArgs, &result, &content, &errMsg); scanErr != nil {
+			continue
+		}
+		if toolName.Valid {
+			s.toolName = toolName.String
+		}
+		if toolArgs.Valid {
+			s.toolArgs = toolArgs.String
+		}
+		if result.Valid {
+			s.result = result.String
+		}
+		if content.Valid {
+			s.content = content.String
+		}
+		if errMsg.Valid {
+			s.errMsg = errMsg.String
+		}
+		steps = append(steps, s)
+	}
+	if len(steps) == 0 {
+		return ""
+	}
+
+	// 反转为时间正序
+	for i, j := 0, len(steps)-1; i < j; i, j = i+1, j-1 {
+		steps[i], steps[j] = steps[j], steps[i]
+	}
+
+	// 格式化为文本
+	var b strings.Builder
+	b.WriteString("\n\n## ⚠️ 服务重启恢复提示\n")
+	b.WriteString("**系统在之前的执行过程中发生了重启**。以下是该用户输入之前已经执行的最后几步操作，请基于这些上下文继续执行未完成的任务（不要重复已完成的操作）：\n\n")
+	for i, s := range steps {
+		fmt.Fprintf(&b, "### 之前的步骤 %d（第 %d 轮）\n", i+1, s.round)
+		switch s.eventType {
+		case "action":
+			fmt.Fprintf(&b, "- **工具调用**: %s\n", s.toolName)
+			if s.toolArgs != "" {
+				// 截断过长的参数
+				argsPreview := s.toolArgs
+				if len(argsPreview) > 300 {
+					argsPreview = argsPreview[:300] + "..."
+				}
+				fmt.Fprintf(&b, "- **参数**: %s\n", argsPreview)
+			}
+		case "observation":
+			fmt.Fprintf(&b, "- **工具结果**: %s", s.toolName)
+			if s.result != "" {
+				resultPreview := s.result
+				if len(resultPreview) > 500 {
+					resultPreview = resultPreview[:500] + "..."
+				}
+				fmt.Fprintf(&b, "\n- **结果**: %s", resultPreview)
+			}
+			fmt.Fprintf(&b, "\n")
+		case "think":
+			if s.content != "" {
+				thoughtPreview := s.content
+				if len(thoughtPreview) > 300 {
+					thoughtPreview = thoughtPreview[:300] + "..."
+				}
+				fmt.Fprintf(&b, "- **思考**: %s\n", thoughtPreview)
+			}
+		case "error":
+			fmt.Fprintf(&b, "- **错误**: %s\n", s.errMsg)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("请继续执行之前的任务，不要重复上述已完成的操作。")
+	return b.String()
+}
+
+
 // ==================== 附件管理 ====================
 
 // CreateAttachment 创建附件

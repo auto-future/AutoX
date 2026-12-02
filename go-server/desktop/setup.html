@@ -17,6 +17,34 @@
     .titlebar-spacer { display: none; height: 40px; }
     html.acm-desktop .titlebar-spacer { display: block; }
 
+    /* ── 关闭按钮 ── */
+    .close-btn {
+      position: fixed;
+      top: 0;
+      right: 0;
+      width: 46px;
+      height: 40px;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 18px;
+      color: #6b7280;
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      z-index: 1000;
+      transition: background .15s, color .15s;
+      line-height: 1;
+      font-family: inherit;
+      outline: none;
+    }
+    html.acm-desktop .close-btn { display: flex; }
+    .close-btn:hover {
+      background: #c42b1c;
+      color: #fff;
+    }
+
     .page { max-width: 560px; margin: 60px auto 40px; padding: 0 24px; }
     html.acm-desktop .page { margin-top: 20px; }
 
@@ -141,6 +169,13 @@
 </head>
 <body>
   <div class="titlebar-spacer"></div>
+  <!-- 关闭按钮（桌面版可见） -->
+  <button class="close-btn" onclick="closeSetup()" title="关闭应用">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <line x1="3" y1="3" x2="13" y2="13"/>
+      <line x1="13" y1="3" x2="3" y2="13"/>
+    </svg>
+  </button>
 
   <div class="page">
     <div class="header">
@@ -209,6 +244,7 @@
       <div class="btn-row">
         <button class="btn btn-primary" onclick="saveLLMConfig()">保存并继续</button>
         <button class="btn btn-default" onclick="skipLLMConfig()">跳过（稍后在设置页配置）</button>
+        <button class="btn btn-default" onclick="prevStep()">上一步</button>
       </div>
     </div>
 
@@ -235,6 +271,7 @@
             下载模型
           </button>
           <button class="btn btn-default btn-sm" onclick="skipModel()">跳过（稍后在设置页下载）</button>
+          <button class="btn btn-default btn-sm" onclick="prevStep()">上一步</button>
         </div>
       </div>
 
@@ -253,6 +290,7 @@
       <div id="modelDoneArea" class="hidden">
         <div class="btn-row">
           <button class="btn btn-primary" onclick="goToComplete()">继续</button>
+          <button class="btn btn-default" onclick="prevStep()">上一步</button>
         </div>
       </div>
     </div>
@@ -266,6 +304,7 @@
           <span class="spinner hidden" id="enterSpinner"></span>
           进入主界面
         </button>
+        <button class="btn btn-default" onclick="prevStep()">上一步</button>
       </div>
     </div>
 
@@ -278,6 +317,7 @@
 const ORIGIN = '{{SERVER_ADDR}}' || window.location.origin
 let hasModel = {{HAS_MODEL}}
 let currentDataDir = '{{DATA_DIR}}'
+let needRestart = false
 let modelsDir = '{{MODELS_DIR}}'
 let downloadTimer = null
 
@@ -291,12 +331,14 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('dataDirInput').value = currentDataDir
   document.getElementById('modelsDir').textContent = modelsDir
 
-  // 始终从 step 1 开始；若模型已下载，step 3 会自动显示“继续”按钮
+  // 始终从 step 1 开始；若模型已下载，step 3 会自动显示"继续"按钮
   showStep(1)
 })
 
 // ── 步骤切换 ──
+let currentStep = 1
 function showStep(n) {
+  currentStep = n
   const steps = ['step1','step2','step3','step4']
   const lines = ['line1','line2','line3']
   steps.forEach((id, i) => {
@@ -318,6 +360,22 @@ function showStep(n) {
   if (n === 3) refreshModelStatus()
 }
 
+function prevStep() {
+  if (currentStep > 1) showStep(currentStep - 1)
+}
+
+// ── 关闭应用 ──
+async function closeSetup() {
+  if (!confirm('确定要关闭吗？\n\n关闭后将退出 AutoX，当前配置不会保存。')) {
+    return
+  }
+  try {
+    await fetch(ORIGIN + '/api/desktop/window/close', { method: 'POST' })
+  } catch (e) {
+    // 忽略网络错误（窗口可能已关闭）
+  }
+}
+
 // ── 数据目录 ──
 async function saveDataDir() {
   const val = document.getElementById('dataDirInput').value.trim()
@@ -332,10 +390,7 @@ async function saveDataDir() {
       body: JSON.stringify({ dataDir: val })
     })
     const data = await res.json()
-    if (data.needRestart) {
-      alert('数据目录已修改，重启后生效。\n请关闭应用后重新打开。')
-      return
-    }
+    needRestart = data.needRestart || needRestart
     currentDataDir = data.config?.dataDir || val
     document.getElementById('currentDataDir').textContent = currentDataDir
     showStep(2)
@@ -409,7 +464,7 @@ function showModelDone() {
   document.getElementById('modelStatus').innerHTML = '<span class="badge badge-ok">已下载</span>'
   document.getElementById('downloadArea').classList.add('hidden')
   document.getElementById('progressArea').classList.add('hidden')
-  // 显示“继续”按钮，用户点击后进入 step 4
+  // 显示"继续"按钮，用户点击后进入 step 4
   document.getElementById('modelDoneArea').classList.remove('hidden')
 }
 
@@ -505,6 +560,14 @@ function goToComplete() {
 async function completeSetup() {
   const btn = document.getElementById('enterBtn')
   const spinner = document.getElementById('enterSpinner')
+
+  // 如果在 setup 中修改了数据目录，提示用户需要重启
+  if (needRestart) {
+    if (!confirm('数据目录已修改，需要重启应用才能生效。\n\n点击"确定"将标记配置完成并导航到主界面，但新数据目录将在下次启动时生效。\n点击"取消"返回继续配置。')) {
+      return
+    }
+  }
+
   if (btn) btn.disabled = true
   if (spinner) spinner.classList.remove('hidden')
 

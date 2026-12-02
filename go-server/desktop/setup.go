@@ -80,10 +80,33 @@ func (a *app) serveSetupPage(w http.ResponseWriter, r *http.Request) {
 	html := string(setupPageHTML)
 	html = replaceFirst(html, "{{SERVER_ADDR}}", a.addr)
 	html = replaceFirst(html, "{{APP_VERSION}}", Version)
-	html = replaceFirst(html, "{{DATA_DIR}}", config.DataDir)
+	html = replaceFirst(html, "{{DATA_DIR}}", jsStringEscape(config.DataDir))
 	html = replaceFirst(html, "{{HAS_MODEL}}", fmt.Sprintf("%v", api.IsBuiltinModelDownloaded()))
-	html = replaceFirst(html, "{{MODELS_DIR}}", config.BGEModelsDir())
+	html = replaceFirst(html, "{{MODELS_DIR}}", jsStringEscape(config.BGEModelsDir()))
 	_, _ = w.Write([]byte(html))
+}
+
+// jsStringEscape 将 Go 字符串转义为可在 JavaScript 单引号字符串中安全使用的形式
+// 主要处理反斜杠（Windows 路径分隔符），避免被 JS 解释为转义序列
+func jsStringEscape(s string) string {
+	result := ""
+	for _, ch := range s {
+		switch ch {
+		case '\\':
+			result += "\\\\"
+		case '\n':
+			result += "\\n"
+		case '\r':
+			result += "\\r"
+		case '\t':
+			result += "\\t"
+		case '\'':
+			result += "\\'"
+		default:
+			result += string(ch)
+		}
+	}
+	return result
 }
 
 func replaceFirst(s, old, new string) string {
