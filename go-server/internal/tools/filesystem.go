@@ -101,7 +101,7 @@ func ReadFile(path string, startLine, endLine *int) (string, error) {
 	var b strings.Builder
 	// 不指定行号：读取前200行
 	if startLine == nil && endLine == nil {
-		b.WriteString("因为 start_line 和 end_line 未指定，默认返回前 200 行预览：\n")
+		b.WriteString("因为 startLine 和 endLine 未指定，默认返回前 200 行预览：\n")
 		end := 200
 		if total < end {
 			end = total

@@ -1,5 +1,7 @@
 # AutoX 后端服务文档
 
+> 🌐 官方网站: **[autox.io](https://autox.io)** | 项目主页: [github.com/auto-future/AutoX](https://github.com/auto-future/AutoX)
+>
 > 本文档面向后端开发者与运维人员。普通用户请从项目根目录 [README.md](../README.md) 开始。
 >
 > AutoX 是基于 AI 智能体的代码分析与管理系统 —— Go 语言重写版，单二进制部署，支持 Windows 桌面运行与 Linux 服务部署。

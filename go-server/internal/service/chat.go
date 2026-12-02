@@ -91,9 +91,19 @@ func loadAgentPrompt() string {
 	return agentPromptCache
 }
 
-// buildSystemPrompt 构建系统提示词
+// buildSystemPrompt 构建系统提示词，每次调用都会重新获取工作区目录并注入。
 func buildSystemPrompt() string {
-	return loadAgentPrompt()
+	prompt := loadAgentPrompt()
+	// 动态注入工作区目录：每次重新从配置读取，确保提示词中的路径始终是最新的。
+	ws := config.DefaultWorkspace
+	if ws == "" {
+		// DefaultWorkspace 为空时（用户未设置），重新读取引导配置文件以防运行时更新。
+		ws = config.LoadBootstrap().DefaultWorkspace
+	}
+	if ws != "" {
+		prompt += fmt.Sprintf("\n\n## 当前工作区目录\n当前工作区根目录为：`%s`\n文件操作工具（read_file、write_file、list_directory、delete_file、edit_file_lines、delete_file_lines）的路径参数若为相对路径，均相对于此目录。\n如需切换项目，请在工作区面板中修改工作区路径。", ws)
+	}
+	return prompt
 }
 
 // buildRecentHistory 构建最近对话历史上下文（注入系统提示词）
@@ -293,7 +303,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 
 		// ── 压缩后始终注入最新的 system prompt + recentHistory + tools 作为第一条消息 ──
 		if toolsBlock != "" {
-			prompt := loadAgentPrompt()
+			prompt := buildSystemPrompt()
 			working[0] = ChatMessage{Role: "system", Content: prompt + recentHistory + toolsBlock}
 		}
 
