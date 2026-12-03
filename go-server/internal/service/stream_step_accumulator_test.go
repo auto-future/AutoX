@@ -62,3 +62,51 @@ func TestStreamStepAccumulatorTemp_ParseStepWhenNoTrailingNewline(t *testing.T) 
 		t.Fatalf("step name = %q, want finish_task", steps[0].Name)
 	}
 }
+
+func TestStreamStepAccumulator_NonStepCodeBlocksAggregatedIntoSingleThinkText(t *testing.T) {
+	var steps []ParsedStep
+	var texts []string
+
+	acc := NewStreamStepAccumulator(
+		func(s ParsedStep) { steps = append(steps, s) },
+		func(s string) { texts = append(texts, s) },
+	)
+
+	stream := "先说明一下\n" +
+		"```json\n{\"a\":1}\n```\n" +
+		"```step\n{\"name\":\"searchMemory\",\"input\":{\"query\":\"AutoX\"}}\n```\n" +
+		"再说明一下\n" +
+		"```go\nfmt.Println(\"hello\")\n```\n" +
+		"结束"
+
+	for _, r := range stream {
+		acc.Feed(string(r))
+	}
+	acc.Flush()
+
+	if len(steps) != 1 {
+		t.Fatalf("steps count = %d, want 1; texts=%q", len(steps), texts)
+	}
+	if steps[0].Name != "searchMemory" {
+		t.Fatalf("step name = %q, want searchMemory", steps[0].Name)
+	}
+	if len(texts) != 1 {
+		t.Fatalf("text callbacks count = %d, want 1; texts=%q", len(texts), texts)
+	}
+
+	joined := texts[0]
+	for _, want := range []string{
+		"先说明一下",
+		"```json\n{\"a\":1}\n```",
+		"再说明一下",
+		"```go\nfmt.Println(\"hello\")\n```",
+		"结束",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("aggregated text missing %q: %q", want, joined)
+		}
+	}
+	if strings.Contains(joined, "searchMemory") || strings.Contains(joined, "parse_error") {
+		t.Fatalf("unexpected step content leaked into text: %q", joined)
+	}
+}

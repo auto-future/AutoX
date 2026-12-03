@@ -183,19 +183,19 @@ func repairJson(raw string) string {
 // 会被写入代码块正文，导致 JSON 解析失败并被当成普通 text 推送。
 type StreamStepAccumulator struct {
 	onStep func(ParsedStep)  // 检测到完整 step 块时的回调
-	onText func(text string) // 累积到非 step 文本时的回调
+	onText func(text string) // 全部非 step 文本完成后的一次性回调
 
 	// 内部状态机
-	inFence   bool            // 是否在 fenced code block 内部
-	fenceLang string          // 当前 fence 的语言标记
-	fenceBuf  strings.Builder // 当前 fence 的正文
-	textBuf   strings.Builder // 非 fence 文本缓冲区
-	lineBuf   strings.Builder // 当前尚未换行的行缓冲
+	inFence    bool            // 是否在 fenced code block 内部
+	fenceLang  string          // 当前 fence 的语言标记
+	fenceBuf   strings.Builder // 当前 fence 的正文
+	allTextBuf strings.Builder // 所有非 step 内容（普通文本 + 非 step 代码块）
+	lineBuf    strings.Builder // 当前尚未换行的行缓冲
 }
 
 // NewStreamStepAccumulator 创建流式累积解析器。
 // onStep: 完整 step 块回调（可能在同一轮中多次调用）
-// onText: 非 step 文本回调（在遇到 step 块开启前，累积的纯文本一次性交付）
+// onText: 除 step 块外的所有内容聚合后一次性回调，便于上层放进一个 think 事件
 func NewStreamStepAccumulator(onStep func(ParsedStep), onText func(text string)) *StreamStepAccumulator {
 	return &StreamStepAccumulator{
 		onStep: onStep,
@@ -221,10 +221,10 @@ func (a *StreamStepAccumulator) consumeLine(line string, hasNewline bool) {
 
 	if !a.inFence {
 		if isFence {
-			// 遇到新 fence 开启：先把之前累积的普通文本弹出。
-			a.flushText()
 			if isClose {
-				// 孤立的 ``` 行没有内容，不进入 fence。
+				// 孤立的 ``` 行没有内容，作为普通文本保留后不进入 fence。
+				a.allTextBuf.WriteString(strings.TrimRight(line, "\r"))
+				a.allTextBuf.WriteByte('\n')
 				return
 			}
 			a.inFence = true
@@ -233,10 +233,8 @@ func (a *StreamStepAccumulator) consumeLine(line string, hasNewline bool) {
 			return
 		}
 
-		if trimmed := strings.TrimRight(line, "\r"); strings.TrimSpace(trimmed) != "" {
-			a.textBuf.WriteString(trimmed)
-			a.textBuf.WriteByte('\n')
-		}
+		a.allTextBuf.WriteString(strings.TrimRight(line, "\r"))
+		a.allTextBuf.WriteByte('\n')
 		return
 	}
 
@@ -256,7 +254,7 @@ func (a *StreamStepAccumulator) consumeLine(line string, hasNewline bool) {
 	a.fenceBuf.WriteByte('\n')
 }
 
-// closeFence 关闭当前 fence，并按语言类型交付 step 或 original text。
+// closeFence 关闭当前 fence：step 块立即执行，其他代码块作为普通文本聚合。
 func (a *StreamStepAccumulator) closeFence() {
 	raw := strings.TrimSpace(a.fenceBuf.String())
 	isStep := strings.EqualFold(strings.TrimSpace(a.fenceLang), "step")
@@ -265,16 +263,23 @@ func (a *StreamStepAccumulator) closeFence() {
 		if raw != "" {
 			var steps []ParsedStep
 			if errMsg := tryPushStep(raw, &steps); errMsg != "" {
-				a.onText(fmt.Sprintf("[parse_error] %s", errMsg))
+				a.allTextBuf.WriteString("[parse_error] ")
+				a.allTextBuf.WriteString(errMsg)
+				a.allTextBuf.WriteByte('\n')
 			} else {
 				for _, s := range steps {
 					a.onStep(s)
 				}
 			}
 		}
-	} else if raw != "" {
+	} else {
+		// 非 step 代码块不切分，作为文本统一放进一个 think。
 		lang := strings.TrimSpace(a.fenceLang)
-		a.onText("```" + lang + "\n" + raw + "\n```")
+		a.allTextBuf.WriteString("```")
+		a.allTextBuf.WriteString(lang)
+		a.allTextBuf.WriteByte('\n')
+		a.allTextBuf.WriteString(a.fenceBuf.String())
+		a.allTextBuf.WriteString("```\n")
 	}
 
 	a.inFence = false
@@ -282,12 +287,12 @@ func (a *StreamStepAccumulator) closeFence() {
 	a.fenceBuf.Reset()
 }
 
-// flushText 弹出普通文本缓冲区。
-func (a *StreamStepAccumulator) flushText() {
-	if trimmed := strings.TrimSpace(a.textBuf.String()); trimmed != "" {
+// emitAggregatedText 在流结束时把全部非 step 内容一次性交付给上层。
+func (a *StreamStepAccumulator) emitAggregatedText() {
+	if trimmed := strings.TrimSpace(a.allTextBuf.String()); trimmed != "" {
 		a.onText(trimmed)
 	}
-	a.textBuf.Reset()
+	a.allTextBuf.Reset()
 }
 
 // Flush 刷新累积的剩余文本。在 LLM 流结束时调用。
@@ -299,7 +304,7 @@ func (a *StreamStepAccumulator) Flush() {
 	if a.inFence {
 		a.closeFence()
 	}
-	a.flushText()
+	a.emitAggregatedText()
 }
 
 // parseFenceLine 解析一行是否是 markdown fence 行。
