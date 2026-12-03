@@ -21,15 +21,17 @@ import (
 )
 
 const (
-	defaultModel    = "multilingual-e5-small"
-	defaultEndpoint = "http://localhost:8090/v1/embeddings"
-	defaultPort     = 8090
-	scriptName      = "embedding_server.py"
+	defaultModel     = "multilingual-e5-small"
+	defaultEndpoint  = "http://localhost:8090/v1/embeddings"
+	defaultPort      = 8090
+	scriptName       = "embedding_server.py"
+	minONNXModelSize = 50 * 1024 * 1024 // 完整 multilingual-e5-small ONNX 约 470MB；低于 50MB 基本可判定为下载不完整
 )
 
 var (
 	mu         sync.Mutex
 	process    *exec.Cmd
+	starting   bool
 	modelReady = false
 )
 
@@ -49,7 +51,12 @@ func IsBuiltinModelDownloaded() bool {
 	modelDir := filepath.Join(config.BGEModelsDir(), defaultModel)
 	for _, mf := range builtinModelFiles {
 		path := filepath.Join(modelDir, mf.localPath)
-		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+		info, err := os.Stat(path)
+		if err != nil || info.Size() == 0 {
+			return false
+		}
+		if mf.localPath == filepath.Join("onnx", "model.onnx") && info.Size() < minONNXModelSize {
+			log.Printf("[Embedding] ONNX 模型文件大小异常: %d bytes，疑似下载不完整", info.Size())
 			return false
 		}
 	}
@@ -57,15 +64,28 @@ func IsBuiltinModelDownloaded() bool {
 }
 
 // StartIfReady 在模型已下载且用户未配置远程 endpoint 时启动本地 Embedding 服务。
-// 该方法可重复调用：服务已运行时直接返回；模型未就绪时跳过，等待下载完成后再次调用。
+// 该方法可重复调用，且不阻塞调用方：实际启动、依赖安装、健康检查均在后台执行。
 func StartIfReady() {
 	mu.Lock()
-	defer mu.Unlock()
-
-	if process != nil && process.Process != nil {
+	if process != nil && process.Process != nil || starting {
+		mu.Unlock()
 		return
 	}
+	starting = true
+	mu.Unlock()
 
+	go func() {
+		defer func() {
+			mu.Lock()
+			starting = false
+			mu.Unlock()
+		}()
+		startIfReady()
+	}()
+}
+
+// startIfReady 执行实际的本地 Embedding 服务启动流程。
+func startIfReady() {
 	cfgEndpoint := service.GetConfigValueString("bge_endpoint", "")
 	if cfgEndpoint != "" && cfgEndpoint != defaultEndpoint {
 		log.Printf("[Embedding] 已配置远程 endpoint: %s，跳过本地服务", cfgEndpoint)
@@ -73,7 +93,7 @@ func StartIfReady() {
 	}
 
 	if !IsBuiltinModelDownloaded() {
-		log.Printf("[Embedding] 内置模型 %s 尚未下载完成，跳过本地服务启动", defaultModel)
+		log.Printf("[Embedding] 内置模型 %s 尚未下载完成或文件异常，跳过本地服务启动", defaultModel)
 		return
 	}
 
@@ -109,6 +129,8 @@ func StartIfReady() {
 		"BGE_MODEL_NAME="+defaultModel,
 		"EMBEDDING_PORT="+fmt.Sprintf("%d", defaultPort),
 	)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
 	proc.DetachBackground(cmd)
 
 	if err := cmd.Start(); err != nil {
@@ -116,8 +138,10 @@ func StartIfReady() {
 		return
 	}
 
+	mu.Lock()
 	process = cmd
 	modelReady = false
+	mu.Unlock()
 	log.Printf("[Embedding] 本地服务已启动 (PID: %d, port: %d, script: %s)", cmd.Process.Pid, defaultPort, scriptPath)
 
 	go func() {
@@ -132,7 +156,11 @@ func StartIfReady() {
 	}()
 
 	if waitForReady(30 * time.Second) {
+		mu.Lock()
 		modelReady = true
+		mu.Unlock()
+	} else {
+		return
 	}
 
 	if cfgEndpoint == "" {
@@ -142,10 +170,11 @@ func StartIfReady() {
 	service.ReloadEmbeddingConfig()
 
 	engine := service.GetEmbeddingEngine()
-	if engine.Available() {
-		log.Printf("[Embedding] BGE 引擎连通性检测成功 (dimension=%d)", engine.Dimension())
+	ok, msg := engine.CheckHealth()
+	if ok {
+		log.Printf("[Embedding] %s", msg)
 	} else {
-		log.Printf("[Embedding] BGE 引擎暂不可用，将在首次调用时自动重试")
+		log.Printf("[Embedding] BGE 引擎暂不可用: %s，将在首次调用时自动重试", msg)
 	}
 }
 
@@ -190,6 +219,14 @@ func prepareScript() (scriptPath string, modelsDir string, err error) {
 		seen[dir] = true
 		script := filepath.Join(dir, scriptName)
 		if info, e := os.Stat(script); e == nil && !info.IsDir() {
+			content, readErr := os.ReadFile(script)
+			isAutoXScript := readErr == nil && (strings.Contains(string(content), "AutoX Local Embedding") || strings.Contains(string(content), "from tokenizers import AutoTokenizer"))
+			if isAutoXScript {
+				// 旧 AutoX 脚本可能使用错误 API，直接覆盖为当前内置实现；用户自定义脚本保持不动。
+				if e := os.WriteFile(script, []byte(builtinPythonServer), 0o644); e != nil {
+					log.Printf("[Embedding] 更新本地服务脚本失败，继续尝试现有脚本: %v", e)
+				}
+			}
 			return script, modelsDirFor(dir), nil
 		}
 	}
@@ -260,8 +297,8 @@ import onnxruntime as ort
 import uvicorn
 from fastapi import FastAPI
 from pydantic import BaseModel
-from typing import Any, List, Optional
-from tokenizers import AutoTokenizer
+from typing import Any, Optional
+from tokenizers import Tokenizer
 
 MODELS_DIR = os.environ.get("BGE_MODELS_DIR", "")
 MODEL_NAME = os.environ.get("BGE_MODEL_NAME", "multilingual-e5-small")
@@ -274,12 +311,14 @@ if not os.path.isdir(MODEL_DIR):
         MODEL_DIR = alt
 
 ONNX_PATH = os.path.join(MODEL_DIR, "onnx", "model.onnx")
-if not os.path.isfile(ONNX_PATH):
-    print("[Embedding] model file not found: " + ONNX_PATH, file=sys.stderr, flush=True)
-    sys.exit(1)
+TOKENIZER_PATH = os.path.join(MODEL_DIR, "tokenizer.json")
+for required in (ONNX_PATH, TOKENIZER_PATH):
+    if not os.path.isfile(required):
+        print("[Embedding] model file not found: " + required, file=sys.stderr, flush=True)
+        sys.exit(1)
 
-print("[Embedding] loading tokenizer: " + MODEL_DIR, file=sys.stderr, flush=True)
-tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR)
+print("[Embedding] loading tokenizer: " + TOKENIZER_PATH, file=sys.stderr, flush=True)
+tokenizer = Tokenizer.from_file(TOKENIZER_PATH)
 print("[Embedding] loading onnx model: " + ONNX_PATH, file=sys.stderr, flush=True)
 session = ort.InferenceSession(ONNX_PATH, providers=["CPUExecutionProvider"])
 input_names = {i.name for i in session.get_inputs()}
@@ -290,11 +329,24 @@ class EmbeddingRequest(BaseModel):
     model: Optional[str] = None
     input: Any = None
 
-@ app.get("/health")
+def encode_texts(texts):
+    encodings = tokenizer.encode_batch(texts, add_special_tokens=True)
+    max_len = max(len(e.ids) for e in encodings) if encodings else 0
+    input_ids = np.zeros((len(encodings), max_len), dtype=np.int64)
+    attention_mask = np.zeros((len(encodings), max_len), dtype=np.int64)
+    token_type_ids = np.zeros((len(encodings), max_len), dtype=np.int64)
+    for i, enc in enumerate(encodings):
+        n = len(enc.ids)
+        input_ids[i, :n] = enc.ids
+        attention_mask[i, :n] = enc.attention_mask
+        token_type_ids[i, :n] = enc.type_ids
+    return input_ids, attention_mask, token_type_ids
+
+@app.get("/health")
 def health():
     return {"status": "ok", "model": MODEL_NAME}
 
-@ app.post("/v1/embeddings")
+@app.post("/v1/embeddings")
 def embeddings(req: EmbeddingRequest):
     texts = req.input
     if isinstance(texts, str):
@@ -302,27 +354,16 @@ def embeddings(req: EmbeddingRequest):
     if not isinstance(texts, list):
         texts = [str(texts)]
     texts = [str(x) for x in texts]
+    if not texts:
+        return {"object": "list", "model": MODEL_NAME, "data": []}
 
-    encoded = tokenizer.batch_encode_plus(
-        texts,
-        padding=True,
-        truncation=True,
-        max_length=512,
-        return_tensors="np",
-    )
-    input_ids = np.asarray(encoded["input_ids"], dtype=np.int64)
-    attention_mask = np.asarray(encoded["attention_mask"], dtype=np.int64)
-    token_type_ids = np.zeros_like(input_ids, dtype=np.int64)
-
+    input_ids, attention_mask, token_type_ids = encode_texts(texts)
     values = {
         "input_ids": input_ids,
         "attention_mask": attention_mask,
         "token_type_ids": token_type_ids,
     }
-    feeds = {}
-    for name in input_names:
-        if name in values:
-            feeds[name] = values[name]
+    feeds = {name: values[name] for name in input_names if name in values}
     outputs = session.run(None, feeds)
     hidden = np.asarray(outputs[0])
     mask = np.asarray(attention_mask, dtype=np.float32)[:, :, None]

@@ -186,11 +186,12 @@ type StreamStepAccumulator struct {
 	onText func(text string) // 全部非 step 文本完成后的一次性回调
 
 	// 内部状态机
-	inFence    bool            // 是否在 fenced code block 内部
-	fenceLang  string          // 当前 fence 的语言标记
-	fenceBuf   strings.Builder // 当前 fence 的正文
-	allTextBuf strings.Builder // 所有非 step 内容（普通文本 + 非 step 代码块）
-	lineBuf    strings.Builder // 当前尚未换行的行缓冲
+	inFence      bool            // 是否在 fenced code block 内部
+	fenceLang    string          // 当前 fence 的语言标记
+	fenceBuf     strings.Builder // 当前 fence 的正文
+	inJSONString bool            // fence 正文中是否处于 JSON 字符串字面量内部
+	allTextBuf   strings.Builder // 所有非 step 内容（普通文本 + 非 step 代码块）
+	lineBuf      strings.Builder // 当前尚未换行的行缓冲
 }
 
 // NewStreamStepAccumulator 创建流式累积解析器。
@@ -230,6 +231,7 @@ func (a *StreamStepAccumulator) consumeLine(line string, hasNewline bool) {
 			a.inFence = true
 			a.fenceLang = lang
 			a.fenceBuf.Reset()
+			a.inJSONString = false
 			return
 		}
 
@@ -238,14 +240,19 @@ func (a *StreamStepAccumulator) consumeLine(line string, hasNewline bool) {
 		return
 	}
 
-	// 已经在 fence 内部：完整的 ``` 行（或另一个 fence 开启行）表示当前 fence 结束。
-	if isFence {
+	// 已经在 fence 内部：必须在 JSON 字符串外看到 ``` 才能关闭当前 fence。
+	// finish_task.output 可能是带代码围栏的完整 markdown，若按行首直接关闭，
+	// 会把最终回答截断成 parse_error/text，再以 think 卡片分片显示。
+	fenceOutsideJSON, jsonLang, jsonIsClose, nextInJSONString := parseFenceLineInJSONContext(line, a.inJSONString)
+	a.inJSONString = nextInJSONString
+	if fenceOutsideJSON {
 		a.closeFence()
-		if !isClose {
+		if !jsonIsClose {
 			// Markdown 中连续的 fence 开启行表示关闭上一个并开始下一个。
 			a.inFence = true
-			a.fenceLang = lang
+			a.fenceLang = jsonLang
 			a.fenceBuf.Reset()
+			a.inJSONString = false
 		}
 		return
 	}
@@ -285,6 +292,7 @@ func (a *StreamStepAccumulator) closeFence() {
 	a.inFence = false
 	a.fenceLang = ""
 	a.fenceBuf.Reset()
+	a.inJSONString = false
 }
 
 // emitAggregatedText 在流结束时把全部非 step 内容一次性交付给上层。
@@ -321,4 +329,46 @@ func parseFenceLine(line string) (bool, string, bool) {
 	// 只取第一个 token 作为语言标记，附带的属性不影响 step 识别。
 	lang := strings.Fields(rest)[0]
 	return true, lang, false
+}
+
+// parseFenceLineInJSONContext 在已知上一行结束时是否处于 JSON 字符串中的前提下，
+// 扫描当前行：只有在 JSON 字符串外出现的 ``` 才是真正的 fence 边界。
+// 这样 finish_task.output 里内嵌的 markdown 代码块不会被误判为 step 结束。
+func parseFenceLineInJSONContext(line string, inString bool) (bool, string, bool, bool) {
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+			continue
+		}
+
+		if c == ' ' || c == '\t' {
+			continue
+		}
+		if c == '`' && i+2 < len(line) && line[i+1] == '`' && line[i+2] == '`' {
+			rest := strings.TrimSpace(line[i+3:])
+			fields := strings.Fields(rest)
+			lang := ""
+			if len(fields) > 0 {
+				lang = fields[0]
+			}
+			return true, lang, lang == "", inString
+		}
+		if c == '"' {
+			inString = true
+		}
+		escaped = false
+	}
+	return false, "", false, inString
 }

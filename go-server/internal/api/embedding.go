@@ -26,6 +26,9 @@ import (
 // DefaultBuiltinModel 内置模型名称
 const DefaultBuiltinModel = "multilingual-e5-small"
 
+// minONNXModelSize 完整 multilingual-e5-small ONNX 约 470MB；低于 50MB 基本可判定为下载不完整
+const minONNXModelSize = 50 * 1024 * 1024
+
 // ======================== 配置读写 ========================
 
 // embeddingConfig Embedding 配置
@@ -261,10 +264,13 @@ func downloadBuiltinModel() {
 	for _, mf := range builtinModelFiles {
 		localPath := filepath.Join(modelDir, mf.localPath)
 
-		// 跳过已存在的文件
+		// 跳过已存在且完整的文件；损坏/过小文件必须重新下载
 		if info, err := os.Stat(localPath); err == nil && info.Size() > 0 {
-			updateDownloadStatus(false, false, mf.localPath, 0, 0, "")
-			continue
+			if mf.localPath != "onnx/model.onnx" || info.Size() >= minONNXModelSize {
+				updateDownloadStatus(false, false, mf.localPath, 0, 0, "")
+				continue
+			}
+			log.Printf("[Embedding] 检测到损坏的模型文件，将重新下载: %s (%d bytes)", localPath, info.Size())
 		}
 
 		// 确保子目录存在
@@ -321,11 +327,12 @@ func downloadFile(destPath, url string) error {
 	total := resp.ContentLength
 	updateDownloadStatus(false, false, "", total, 0, "")
 
-	out, err := os.Create(destPath)
+	tmpPath := destPath + ".tmp"
+	_ = os.Remove(tmpPath)
+	out, err := os.Create(tmpPath)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
 
 	var written int64
 	buf := make([]byte, 32*1024)
@@ -333,6 +340,8 @@ func downloadFile(destPath, url string) error {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
+				_ = out.Close()
+				_ = os.Remove(tmpPath)
 				return writeErr
 			}
 			written += int64(n)
@@ -342,8 +351,26 @@ func downloadFile(destPath, url string) error {
 			break
 		}
 		if readErr != nil {
+			_ = out.Close()
+			_ = os.Remove(tmpPath)
 			return readErr
 		}
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if total > 0 && written != total {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("下载不完整: 期望 %d bytes，实际 %d bytes", total, written)
+	}
+	if strings.HasSuffix(strings.ToLower(destPath), filepath.Join("onnx", "model.onnx")) && written < minONNXModelSize {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("ONNX 模型文件大小异常: %d bytes", written)
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
 	}
 
 	return nil
@@ -378,7 +405,11 @@ func IsBuiltinModelDownloaded() bool {
 	modelDir := filepath.Join(config.BGEModelsDir(), DefaultBuiltinModel)
 	for _, mf := range builtinModelFiles {
 		path := filepath.Join(modelDir, mf.localPath)
-		if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+		info, err := os.Stat(path)
+		if err != nil || info.Size() == 0 {
+			return false
+		}
+		if mf.localPath == "onnx/model.onnx" && info.Size() < minONNXModelSize {
 			return false
 		}
 	}

@@ -273,11 +273,15 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			if finishResult == "" {
 				finishResult = "任务已完成"
 			}
-			emitAgent(AgentEvent{Type: "observation", Round: r, Tool: "finish_task", Result: finishResult})
+			// 最终回答由 final_text 事件一次性推送并落库。
+			// observation 只保留摘要，避免动作卡片“结果”展开时再次渲染完整 markdown，
+			// 造成用户看到最终回答被拆成多块。
+			observation := fmt.Sprintf("最终回答已生成，共 %d 个字符。", len([]rune(finishResult)))
+			emitAgent(AgentEvent{Type: "observation", Round: r, Tool: "finish_task", Result: observation})
 
 			if strings.TrimSpace(output) != "" {
 				emitAgent(AgentEvent{Type: "final_text", Round: r, Content: output})
-				return fmt.Sprintf("[finish_task] %s", finishResult), true, output
+				return fmt.Sprintf("[finish_task] %s", observation), true, output
 			}
 			return "[finish_task] 任务已结束，请输出最终回答。", true, ""
 		}
@@ -427,8 +431,16 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 					finishCalled = true
 				}
 			},
-			// onText: 非 step 文本作为思考推送
+			// onText: 非 step 文本作为思考推送。
+			// 如果本轮已经执行 finish_task，则不再推送聚合文本：
+			// finish_task.output 会作为 final_text 一次性返回，前面再发 think 会让最终回答看起来被切开。
 			func(text string) {
+				mu.Lock()
+				finished := finishCalled
+				mu.Unlock()
+				if finished {
+					return
+				}
 				emitAgent(AgentEvent{Type: "think", Round: round, Content: text})
 			},
 		)

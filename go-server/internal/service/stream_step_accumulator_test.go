@@ -110,3 +110,40 @@ func TestStreamStepAccumulator_NonStepCodeBlocksAggregatedIntoSingleThinkText(t 
 		t.Fatalf("unexpected step content leaked into text: %q", joined)
 	}
 }
+
+func TestStreamStepAccumulator_FinishTaskMarkdownWithInnerFencesKeptIntact(t *testing.T) {
+	var steps []ParsedStep
+	var texts []string
+
+	acc := NewStreamStepAccumulator(
+		func(s ParsedStep) { steps = append(steps, s) },
+		func(s string) { texts = append(texts, s) },
+	)
+
+	// 模拟 LLM 不严格转义换行：finish_task.output 内部包含真实 markdown 代码围栏。
+	// 旧逻辑会在 output 内部的 ``` 处提前关闭 step fence，导致最终 markdown 被切成 text/think。
+	stream := "```step\n" +
+		"{\"name\":\"finish_task\",\"input\":{\"output\":\"# 标题\n\n```json\n{\\\"ok\\\":true}\n```\n\n## 总结\n完成。\"}}\n" +
+		"```\n"
+
+	for _, r := range stream {
+		acc.Feed(string(r))
+	}
+	acc.Flush()
+
+	if len(steps) != 1 {
+		t.Fatalf("steps count = %d, want 1; texts=%q", len(steps), texts)
+	}
+	if steps[0].Name != "finish_task" {
+		t.Fatalf("step name = %q, want finish_task", steps[0].Name)
+	}
+	output, _ := steps[0].Input["output"].(string)
+	for _, want := range []string{"# 标题", "```json", "{\"ok\":true}", "## 总结", "完成。"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("finish output missing %q: %q", want, output)
+		}
+	}
+	if len(texts) != 0 {
+		t.Fatalf("unexpected text callbacks: %q", texts)
+	}
+}

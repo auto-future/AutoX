@@ -265,15 +265,26 @@ func (e *BGEEngine) embedBatchHTTP(texts []string) ([][]float64, error) {
 	return out, nil
 }
 
+// CheckHealth 同步检测 BGE embedding 服务连通性，返回 (是否可用, 描述信息)。
+// 与 checkHealth 的区别：本方法更新 available/dimension 状态，供本地服务启动完成后刷新引擎状态。
+func (e *BGEEngine) CheckHealth() (bool, string) {
+	vec := e.Embed("ping")
+	if len(vec) > 0 {
+		dim := e.Dimension()
+		e.mu.RLock()
+		endpoint, model := e.endpoint, e.model
+		e.mu.RUnlock()
+		return true, fmt.Sprintf("BGE 服务可用 (endpoint=%s, model=%s, dimension=%d)", endpoint, model, dim)
+	}
+	e.mu.RLock()
+	endpoint, model := e.endpoint, e.model
+	e.mu.RUnlock()
+	return false, fmt.Sprintf("无法连接 BGE 服务 (endpoint=%s, model=%s)", endpoint, model)
+}
+
 // checkHealth 检测 BGE embedding 服务连通性，返回 (是否可用, 描述信息)
 func (e *BGEEngine) checkHealth() (bool, string) {
-	// 尝试调用 Embed 一个简单测试文本
-	vec := e.Embed("ping")
-	if vec != nil && len(vec) > 0 {
-		dim := e.Dimension()
-		return true, fmt.Sprintf("BGE 服务可用 (endpoint=%s, model=%s, dimension=%d)", e.endpoint, e.model, dim)
-	}
-	return false, fmt.Sprintf("无法连接 BGE 服务 (endpoint=%s, model=%s)", e.endpoint, e.model)
+	return e.CheckHealth()
 }
 
 // ======================== 引擎单例 ========================
