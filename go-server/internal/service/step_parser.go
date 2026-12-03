@@ -171,3 +171,149 @@ func repairJson(raw string) string {
 	}
 	return fixed
 }
+
+// ======================== 流式 Step 解析器 ========================
+
+// StreamStepAccumulator 流式累积解析器。
+// 持续接收增量文本，实时检测完整的 ```step 代码块，
+// 并通过回调即时返回解析结果，无需等待 LLM 全部输出完毕。
+//
+// 注意：流式 chunk 可能把一个 token 拆成单字符，因此这里必须按“完整行”判断
+// fence，不能在只收到 ``` 或 ```s 时提前进入/退出 fence。否则语言标记 step
+// 会被写入代码块正文，导致 JSON 解析失败并被当成普通 text 推送。
+type StreamStepAccumulator struct {
+	onStep func(ParsedStep)  // 检测到完整 step 块时的回调
+	onText func(text string) // 累积到非 step 文本时的回调
+
+	// 内部状态机
+	inFence   bool            // 是否在 fenced code block 内部
+	fenceLang string          // 当前 fence 的语言标记
+	fenceBuf  strings.Builder // 当前 fence 的正文
+	textBuf   strings.Builder // 非 fence 文本缓冲区
+	lineBuf   strings.Builder // 当前尚未换行的行缓冲
+}
+
+// NewStreamStepAccumulator 创建流式累积解析器。
+// onStep: 完整 step 块回调（可能在同一轮中多次调用）
+// onText: 非 step 文本回调（在遇到 step 块开启前，累积的纯文本一次性交付）
+func NewStreamStepAccumulator(onStep func(ParsedStep), onText func(text string)) *StreamStepAccumulator {
+	return &StreamStepAccumulator{
+		onStep: onStep,
+		onText: onText,
+	}
+}
+
+// Feed 喂入增量文本。每次收到 LLM 流式 chunk 时调用。
+func (a *StreamStepAccumulator) Feed(chunk string) {
+	for _, ch := range chunk {
+		if ch == '\n' {
+			a.consumeLine(a.lineBuf.String(), true)
+			a.lineBuf.Reset()
+			continue
+		}
+		a.lineBuf.WriteRune(ch)
+	}
+}
+
+// consumeLine 处理一个完整行。hasNewline 表示这行是否已经真正以换行结束。
+func (a *StreamStepAccumulator) consumeLine(line string, hasNewline bool) {
+	isFence, lang, isClose := parseFenceLine(line)
+
+	if !a.inFence {
+		if isFence {
+			// 遇到新 fence 开启：先把之前累积的普通文本弹出。
+			a.flushText()
+			if isClose {
+				// 孤立的 ``` 行没有内容，不进入 fence。
+				return
+			}
+			a.inFence = true
+			a.fenceLang = lang
+			a.fenceBuf.Reset()
+			return
+		}
+
+		if trimmed := strings.TrimRight(line, "\r"); strings.TrimSpace(trimmed) != "" {
+			a.textBuf.WriteString(trimmed)
+			a.textBuf.WriteByte('\n')
+		}
+		return
+	}
+
+	// 已经在 fence 内部：完整的 ``` 行（或另一个 fence 开启行）表示当前 fence 结束。
+	if isFence {
+		a.closeFence()
+		if !isClose {
+			// Markdown 中连续的 fence 开启行表示关闭上一个并开始下一个。
+			a.inFence = true
+			a.fenceLang = lang
+			a.fenceBuf.Reset()
+		}
+		return
+	}
+
+	a.fenceBuf.WriteString(strings.TrimRight(line, "\r"))
+	a.fenceBuf.WriteByte('\n')
+}
+
+// closeFence 关闭当前 fence，并按语言类型交付 step 或 original text。
+func (a *StreamStepAccumulator) closeFence() {
+	raw := strings.TrimSpace(a.fenceBuf.String())
+	isStep := strings.EqualFold(strings.TrimSpace(a.fenceLang), "step")
+
+	if isStep {
+		if raw != "" {
+			var steps []ParsedStep
+			if errMsg := tryPushStep(raw, &steps); errMsg != "" {
+				a.onText(fmt.Sprintf("[parse_error] %s", errMsg))
+			} else {
+				for _, s := range steps {
+					a.onStep(s)
+				}
+			}
+		}
+	} else if raw != "" {
+		lang := strings.TrimSpace(a.fenceLang)
+		a.onText("```" + lang + "\n" + raw + "\n```")
+	}
+
+	a.inFence = false
+	a.fenceLang = ""
+	a.fenceBuf.Reset()
+}
+
+// flushText 弹出普通文本缓冲区。
+func (a *StreamStepAccumulator) flushText() {
+	if trimmed := strings.TrimSpace(a.textBuf.String()); trimmed != "" {
+		a.onText(trimmed)
+	}
+	a.textBuf.Reset()
+}
+
+// Flush 刷新累积的剩余文本。在 LLM 流结束时调用。
+func (a *StreamStepAccumulator) Flush() {
+	if a.lineBuf.Len() > 0 {
+		a.consumeLine(a.lineBuf.String(), false)
+		a.lineBuf.Reset()
+	}
+	if a.inFence {
+		a.closeFence()
+	}
+	a.flushText()
+}
+
+// parseFenceLine 解析一行是否是 markdown fence 行。
+// 返回：isFence、语言标记、是否是纯关闭行 ```。
+func parseFenceLine(line string) (bool, string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "```") {
+		return false, "", false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
+	if rest == "" {
+		return true, "", true
+	}
+	// 只取第一个 token 作为语言标记，附带的属性不影响 step 识别。
+	lang := strings.Fields(rest)[0]
+	return true, lang, false
+}

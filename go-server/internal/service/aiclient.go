@@ -310,17 +310,44 @@ type StreamChunk struct {
 	Done         bool
 }
 
-// ChatStream 流式对话，通过回调逐块返回
+// StreamOptions 流式对话可选参数
+type StreamOptions struct {
+	Temperature float64        // 温度，默认 0.3
+	MaxTokens   int            // 最大 token，默认 32768
+	ToolChoice  string         // tool_choice 值，如 "none"，默认不设置
+	ExtraBody   map[string]any // 额外的请求体字段
+}
+
+// DefaultStreamOptions 返回默认流式选项
+func DefaultStreamOptions() StreamOptions {
+	return StreamOptions{
+		Temperature: 0.3,
+		MaxTokens:   32768,
+	}
+}
+
+// ChatStream 流式对话，通过回调逐块返回（使用默认参数）
 func (c *LLMClient) ChatStream(ctx context.Context, messages []ChatMessage, onChunk func(StreamChunk) error) error {
+	return c.ChatStreamWithOptions(ctx, messages, DefaultStreamOptions(), onChunk)
+}
+
+// ChatStreamWithOptions 流式对话，支持自定义参数
+func (c *LLMClient) ChatStreamWithOptions(ctx context.Context, messages []ChatMessage, opts StreamOptions, onChunk func(StreamChunk) error) error {
 	body := map[string]any{
 		"model":          c.Model,
 		"messages":       messages,
-		"temperature":    0.3,
-		"max_tokens":     32768,
+		"temperature":    opts.Temperature,
+		"max_tokens":     opts.MaxTokens,
 		"stream":         true,
 		"stream_options": map[string]any{"include_usage": true},
 	}
+	if opts.ToolChoice != "" {
+		body["tool_choice"] = opts.ToolChoice
+	}
 	for k, v := range buildThinkingParams(c.Model) {
+		body[k] = v
+	}
+	for k, v := range opts.ExtraBody {
 		body[k] = v
 	}
 

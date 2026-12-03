@@ -173,21 +173,21 @@ func processQueueItem(item dao.MessageQueueItem) {
 			return
 		}
 		PushQueueEvent(item.SessionID, QueueEvent{
-			Type:        "queue_item_queued",
-			QueueID:     item.ID,
-			MessageID:   item.MessageID,
-			DependsOn:   submitResult.DependsOnMessage,
-			Evaluation:  submitResult.Evaluation,
+			Type:       "queue_item_queued",
+			QueueID:    item.ID,
+			MessageID:  item.MessageID,
+			DependsOn:  submitResult.DependsOnMessage,
+			Evaluation: submitResult.Evaluation,
 		})
 
 	default:
 		log.Printf("[QueueMonitor] 未知的任务状态: %s", submitResult.State)
 		dao.UpdateMessageState(item.MessageID, dao.QueueStateFailed)
 		PushQueueEvent(item.SessionID, QueueEvent{
-			Type:    "queue_item_failed",
-			QueueID: item.ID,
+			Type:      "queue_item_failed",
+			QueueID:   item.ID,
 			MessageID: item.MessageID,
-			Error:   "未知的任务状态: " + string(submitResult.State),
+			Error:     "未知的任务状态: " + string(submitResult.State),
 		})
 	}
 }

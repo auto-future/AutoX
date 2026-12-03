@@ -28,10 +28,10 @@ import (
 
 // toolEntry 待注册的工具条目（由 init() 收集，InitBuiltinMcpServers 按 group 分组创建 Server）
 type toolEntry struct {
-	group string // MCP Server 分组标识（如 "shell", "filesystem", "chain"）
-	name  string
-	desc  string
-	inType reflect.Type
+	group   string // MCP Server 分组标识（如 "shell", "filesystem", "chain"）
+	name    string
+	desc    string
+	inType  reflect.Type
 	handler func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error)
 }
 

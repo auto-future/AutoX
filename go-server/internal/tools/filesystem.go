@@ -526,7 +526,7 @@ func init() {
 		func(in ReadBinaryFileInput) (string, error) {
 			return ReadBinaryFile(in.Path, in.Offset, in.MaxBytes, in.Encoding)
 		})
-	RegisterPathTool("filesystem", "edit_file_lines", "替换文件指定行范围的内容（需提供原文校验）。oldText/newText 的换行符使用 JSON 标准转义 \\n（只需1个反斜杠）", handleEditFileLines)
+	RegisterPathTool("filesystem", "edit_file_lines", "替换文件指定行范围的内容（需提供原文校验）。oldText/newText如果有换行符，只需1个反斜杠，不要多加", handleEditFileLines)
 	RegisterPathTool("filesystem", "insert_file_lines", "在文件指定行后插入新内容", handleInsertFileLines)
 	RegisterPathTool("filesystem", "delete_file_lines", "删除文件指定行范围（不允许删除全部行）", handleDeleteFileLines)
 }

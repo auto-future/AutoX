@@ -25,11 +25,11 @@ const (
 type MessageQueueItem struct {
 	ID         int64      `json:"id"`
 	SessionID  string     `json:"sessionId"`
-	MessageID  int64      `json:"messageId"` // 关联 chat_messages.id，同时作为任务标识
-	Text       string     `json:"text"`      // 用户输入内容（从 chat_messages.content 获取）
+	MessageID  int64      `json:"messageId"`   // 关联 chat_messages.id，同时作为任务标识
+	Text       string     `json:"text"`        // 用户输入内容（从 chat_messages.content 获取）
 	Attachment string     `json:"attachments"` // JSON 字符串
 	State      QueueState `json:"state"`
-	DependsOn  int64      `json:"dependsOn,omitempty"` // 依赖的 message_id
+	DependsOn  int64      `json:"dependsOn,omitempty"`  // 依赖的 message_id
 	Evaluation string     `json:"evaluation,omitempty"` // LLM 评估原因（等待原因说明）
 	SortOrder  int        `json:"sortOrder"`
 	CreatedAt  string     `json:"createdAt"`

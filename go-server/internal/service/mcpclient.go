@@ -372,9 +372,9 @@ func buildTransport(transport, url string, headers map[string]string) mcp.Transp
 		}
 	default: // "streamable"
 		return &mcp.StreamableClientTransport{
-			Endpoint:               url,
-			HTTPClient:             httpClient,
-			DisableStandaloneSSE:   true,
+			Endpoint:             url,
+			HTTPClient:           httpClient,
+			DisableStandaloneSSE: true,
 		}
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/AutoX/go-server/internal/api"
 	"github.com/AutoX/go-server/internal/config"
 	"github.com/AutoX/go-server/internal/db"
+	"github.com/AutoX/go-server/internal/embedserver"
 	"github.com/AutoX/go-server/internal/service"
 	"github.com/AutoX/go-server/internal/tools"
 )
@@ -72,6 +73,7 @@ func main() {
 		log.Fatalf("[Fatal] 数据库初始化失败: %v", err)
 	}
 	defer db.Close()
+	defer embedserver.Stop()
 
 	// 重置上次运行残留的进程状态（新实例无法接管旧子进程）
 	service.ResetProjectProcessesOnBoot()
@@ -99,8 +101,8 @@ func main() {
 		log.Printf("[MCP] 初始化远程连接池失败: %v（稍后可通过 /api/mcp/servers/reload 重试）", err)
 	}
 
-
-	// Initialize Embedding engine (async health check will log status)
+	// 后端统一启动本地 Embedding 服务，并初始化引擎（异步健康检查会记录状态）
+	embedserver.StartIfReady()
 	service.GetEmbeddingEngine()
 
 	// 启动队列监控线程
@@ -125,13 +127,14 @@ func main() {
 		}
 	}()
 
-	// 后台自动下载内置 embedding 模型（首次启动时）
+	// 后台自动下载内置 embedding 模型（首次启动时），下载完成后立即启动本地服务
 	go func() {
 		if err := api.EnsureBuiltinModel(); err != nil {
 			log.Printf("[Embedding] 内置模型自动下载失败: %v", err)
 			log.Printf("[Embedding]   可在设置页手动下载或配置远程 endpoint")
 		} else {
 			log.Printf("[Embedding] 内置模型已就绪")
+			embedserver.StartIfReady()
 		}
 	}()
 

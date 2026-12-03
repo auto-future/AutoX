@@ -12,6 +12,7 @@ import (
 
 	"github.com/AutoX/go-server/internal/api"
 	"github.com/AutoX/go-server/internal/config"
+	"github.com/AutoX/go-server/internal/embedserver"
 	"github.com/AutoX/go-server/internal/service"
 )
 
@@ -32,12 +33,12 @@ func handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"firstRun":    isFirstRun(),
-		"dataDir":     config.DataDir,
-		"hasModel":    api.IsBuiltinModelDownloaded(),
-		"modelsDir":   config.BGEModelsDir(),
-		"appDir":      config.AppDir,
-		"appVersion":  Version,
+		"firstRun":   isFirstRun(),
+		"dataDir":    config.DataDir,
+		"hasModel":   api.IsBuiltinModelDownloaded(),
+		"modelsDir":  config.BGEModelsDir(),
+		"appDir":     config.AppDir,
+		"appVersion": Version,
 	})
 }
 
@@ -50,8 +51,8 @@ func handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	_ = service.SetConfigValue("desktop_setup_done", "true")
 	log.Printf("[Setup] 初始配置完成")
 
-	// 启动 Embedding 服务（模型已下载时）
-	StartEmbeddingServerIfReady()
+	// 模型下载完成后由后端公共逻辑启动本地 Embedding 服务
+	embedserver.StartIfReady()
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

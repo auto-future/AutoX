@@ -42,7 +42,7 @@ type Message struct {
 	ID          int64        `json:"id"`
 	Role        string       `json:"role"`
 	Content     any          `json:"content"`
-	State       string       `json:"state"`       // 消息状态：waiting/evaluating/running/done/failed
+	State       string       `json:"state"` // 消息状态：waiting/evaluating/running/done/failed
 	CreatedAt   string       `json:"createdAt"`
 	Attachments []Attachment `json:"attachments,omitempty"`
 }
@@ -340,7 +340,7 @@ func GetLatestMessage(sessionID, role string) (*SessionMessage, error) {
 	var m SessionMessage
 	var content sql.NullString
 	err := d.QueryRow(`SELECT id, role, content, created_at FROM chat_messages 
-		WHERE session_id = ? AND role = ? ORDER BY id DESC LIMIT 1`, 
+		WHERE session_id = ? AND role = ? ORDER BY id DESC LIMIT 1`,
 		sessionID, role).Scan(&m.ID, &m.Role, &content, &m.CreatedAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -610,7 +610,6 @@ func GetPreviousStepInfo(sessionID string, userMessageID int64, limit int) strin
 	b.WriteString("请继续执行之前的任务，不要重复上述已完成的操作。")
 	return b.String()
 }
-
 
 // ==================== 附件管理 ====================
 

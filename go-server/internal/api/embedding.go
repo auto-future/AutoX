@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/AutoX/go-server/internal/config"
+	"github.com/AutoX/go-server/internal/embedserver"
+
 	"github.com/AutoX/go-server/internal/service"
 )
 
@@ -300,6 +302,8 @@ func downloadBuiltinModel() {
 		_ = service.SetConfigValue("bge_model", DefaultBuiltinModel)
 		service.ReloadEmbeddingConfig()
 	}
+	embedserver.StartIfReady()
+
 }
 
 func downloadFile(destPath, url string) error {

@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -37,28 +36,6 @@ func CosineSimilarity(a, b []float64) float64 {
 type VectorHit struct {
 	ID    string  `json:"id"`
 	Score float64 `json:"score"`
-}
-
-// VectorSearch 向量检索 Top-K（过滤 score<=0）
-func VectorSearch(query []float64, items []struct {
-	ID        string
-	Embedding []float64
-}, topK int) []VectorHit {
-	hits := make([]VectorHit, 0, len(items))
-	for _, it := range items {
-		if len(it.Embedding) == 0 {
-			continue
-		}
-		score := CosineSimilarity(query, it.Embedding)
-		if score > 0 {
-			hits = append(hits, VectorHit{ID: it.ID, Score: score})
-		}
-	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
-	if topK > 0 && len(hits) > topK {
-		hits = hits[:topK]
-	}
-	return hits
 }
 
 // ======================== BGE 向量引擎（HTTP 调用） ========================
@@ -299,7 +276,6 @@ func (e *BGEEngine) checkHealth() (bool, string) {
 	return false, fmt.Sprintf("无法连接 BGE 服务 (endpoint=%s, model=%s)", e.endpoint, e.model)
 }
 
-
 // ======================== 引擎单例 ========================
 
 var (
@@ -359,7 +335,6 @@ func ReloadEmbeddingConfig() {
 	e.apiKey = apiKey
 	e.mu.Unlock()
 }
-
 
 // IsAIEmbedding 当前是否为 AI 向量模式（BGE 恒为 true）
 func IsAIEmbedding() bool { return true }

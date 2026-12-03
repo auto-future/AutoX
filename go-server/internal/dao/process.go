@@ -198,7 +198,7 @@ func GetRunningProcesses() ([]ProjectProcess, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.Query(`SELECT `+processColumns+` FROM project_processes WHERE status = 'running' ORDER BY id`)
+	rows, err := d.Query(`SELECT ` + processColumns + ` FROM project_processes WHERE status = 'running' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

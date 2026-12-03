@@ -41,6 +41,8 @@ import (
 	"github.com/AutoX/go-server/internal/api"
 	"github.com/AutoX/go-server/internal/config"
 	"github.com/AutoX/go-server/internal/db"
+	"github.com/AutoX/go-server/internal/embedserver"
+
 	"github.com/AutoX/go-server/internal/service"
 	"github.com/AutoX/go-server/internal/tools"
 )
@@ -168,13 +170,9 @@ func main() {
 	service.StartQueueMonitor()
 	defer service.StopQueueMonitor()
 
-	// ── 4.5 初始化 Embedding 引擎并打印状态 ──
+	// ── 4.5 启动 Embedding 引擎和本地服务（与 Go 后端共用同一实现）──
+	embedserver.StartIfReady()
 	service.GetEmbeddingEngine() // 触发引擎初始化，异步检测连通性并打印日志
-
-	// ── 4.6 启动本地 Embedding 服务（非首次运行时自动启动）──
-	if !isFirstRun() {
-		StartEmbeddingServerIfReady()
-	}
 
 	// ── 5. 启动内部 HTTP 服务（随机空闲端口）──
 	a := &app{}
@@ -317,7 +315,7 @@ func (a *app) onDomReady(ctx context.Context) {
 // onShutdown 窗口关闭时释放资源
 func (a *app) onShutdown(ctx context.Context) {
 	log.Printf("[Desktop] 窗口关闭，正在退出...")
-	stopEmbeddingServer()
+	embedserver.Stop()
 	a.stopServer()
 }
 

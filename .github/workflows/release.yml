@@ -164,7 +164,7 @@ jobs:
         working-directory: go-server/desktop
         shell: bash
         run: |
-          wails build -clean -platform windows/amd64 -ldflags "-s -w -X main.Version=${VERSION}"
+          wails build -clean -platform windows/amd64 -appicon build/appicon.png -ldflags "-s -w -X main.Version=${VERSION}"
 
       - name: Upload desktop artifact
         uses: actions/upload-artifact@v4
