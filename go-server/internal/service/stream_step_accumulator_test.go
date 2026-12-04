@@ -147,3 +147,34 @@ func TestStreamStepAccumulator_FinishTaskMarkdownWithInnerFencesKeptIntact(t *te
 		t.Fatalf("unexpected text callbacks: %q", texts)
 	}
 }
+
+func TestStreamStepAccumulator_ParseErrorCallbackCollected(t *testing.T) {
+	var steps []ParsedStep
+	var texts []string
+	var parseErrors []string
+
+	acc := NewStreamStepAccumulatorWithParseError(
+		func(s ParsedStep) { steps = append(steps, s) },
+		func(s string) { texts = append(texts, s) },
+		func(errMsg string) { parseErrors = append(parseErrors, errMsg) },
+	)
+
+	stream := "```step\nnot-json\n```\n"
+	for _, r := range stream {
+		acc.Feed(string(r))
+	}
+	acc.Flush()
+
+	if len(steps) != 0 {
+		t.Fatalf("steps count = %d, want 0: %#v", len(steps), steps)
+	}
+	if len(parseErrors) != 1 {
+		t.Fatalf("parse error callbacks count = %d, want 1; errors=%q texts=%q", len(parseErrors), parseErrors, texts)
+	}
+	if strings.TrimSpace(parseErrors[0]) == "" {
+		t.Fatalf("parse error callback got empty message")
+	}
+	if len(texts) != 1 || !strings.Contains(texts[0], "[parse_error]") {
+		t.Fatalf("parse error should still be aggregated into think text; texts=%q", texts)
+	}
+}

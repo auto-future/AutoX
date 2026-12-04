@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -186,6 +187,47 @@ func PendingCount(sessionID string) int {
 		return len(mb.Pending)
 	}
 	return 0
+}
+
+// WaitForMailboxContext 阻塞等待信箱消息，支持通过 context 取消。
+// 停止任务时需要立即从 wait_for 返回，否则会一直阻塞到 timeout。
+func WaitForMailboxContext(ctx context.Context, sessionID string, timeout time.Duration) []MailboxMessage {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// 已有待处理消息立即返回
+	if PendingCount(sessionID) > 0 {
+		return ReadMailbox(sessionID)
+	}
+
+	ch := make(chan []MailboxMessage, 1)
+	mailboxMu.Lock()
+	waiters[sessionID] = append(waiters[sessionID], ch)
+	mailboxMu.Unlock()
+
+	removeWaiter := func() {
+		mailboxMu.Lock()
+		list := waiters[sessionID]
+		for i, c := range list {
+			if c == ch {
+				waiters[sessionID] = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		mailboxMu.Unlock()
+	}
+
+	select {
+	case msgs := <-ch:
+		return msgs
+	case <-ctx.Done():
+		removeWaiter()
+		return []MailboxMessage{}
+	case <-time.After(timeout):
+		removeWaiter()
+		fmt.Printf("[Mailbox] 等待超时: %s (%v)\n", sessionID, timeout)
+		return []MailboxMessage{}
+	}
 }
 
 // WaitForMailbox 阻塞等待信箱消息，超时返回空数组

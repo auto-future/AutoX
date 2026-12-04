@@ -92,7 +92,7 @@ func tryPushStep(raw string, steps *[]ParsedStep) string {
 		// 尝试修复 LLM 常见语法问题（控制字符、反引号、单引号、尾随逗号、注释等）
 		fixed := repairJson(raw)
 		if err2 := json.Unmarshal([]byte(fixed), &obj); err2 != nil {
-			msg := fmt.Sprintf("JSON 解析失败: %v\n原始内容（前 300 字符）: %.300s", err2, raw)
+			msg := fmt.Sprintf("JSON 解析失败: %v\n原始内容: %s", err2, raw)
 			fmt.Printf("[Step] %s\n", msg)
 			return msg
 		}
@@ -108,11 +108,13 @@ func tryPushStep(raw string, steps *[]ParsedStep) string {
 	for _, item := range items {
 		m, ok := item.(map[string]any)
 		if !ok {
-			continue
+			msg := fmt.Sprintf("step 必须是 JSON 对象: %s", raw)
+			fmt.Printf("[Step] %s\n", msg)
+			return msg
 		}
 		name := strings.TrimSpace(firstString(m, "name", "tool"))
 		if name == "" {
-			msg := fmt.Sprintf("step 缺少 name 字段: %.200s", raw)
+			msg := fmt.Sprintf("step 缺少 name 字段: %s", raw)
 			fmt.Printf("[Step] %s\n", msg)
 			return msg
 		}
@@ -182,8 +184,9 @@ func repairJson(raw string) string {
 // fence，不能在只收到 ``` 或 ```s 时提前进入/退出 fence。否则语言标记 step
 // 会被写入代码块正文，导致 JSON 解析失败并被当成普通 text 推送。
 type StreamStepAccumulator struct {
-	onStep func(ParsedStep)  // 检测到完整 step 块时的回调
-	onText func(text string) // 全部非 step 文本完成后的一次性回调
+	onStep       func(ParsedStep)  // 检测到完整 step 块时的回调
+	onText       func(text string) // 全部非 step 文本完成后的一次性回调
+	onParseError func(string)      // step JSON 解析失败时的回调，便于上层作为下一轮输入
 
 	// 内部状态机
 	inFence      bool            // 是否在 fenced code block 内部
@@ -198,9 +201,16 @@ type StreamStepAccumulator struct {
 // onStep: 完整 step 块回调（可能在同一轮中多次调用）
 // onText: 除 step 块外的所有内容聚合后一次性回调，便于上层放进一个 think 事件
 func NewStreamStepAccumulator(onStep func(ParsedStep), onText func(text string)) *StreamStepAccumulator {
+	return NewStreamStepAccumulatorWithParseError(onStep, onText, nil)
+}
+
+// NewStreamStepAccumulatorWithParseError 创建带解析错误回调的流式累积解析器。
+// onParseError: step 代码块 JSON 解析失败时立即回调；上层可收集错误并作为下一轮输入，避免主循环卡住。
+func NewStreamStepAccumulatorWithParseError(onStep func(ParsedStep), onText func(text string), onParseError func(string)) *StreamStepAccumulator {
 	return &StreamStepAccumulator{
-		onStep: onStep,
-		onText: onText,
+		onStep:       onStep,
+		onText:       onText,
+		onParseError: onParseError,
 	}
 }
 
@@ -273,6 +283,9 @@ func (a *StreamStepAccumulator) closeFence() {
 				a.allTextBuf.WriteString("[parse_error] ")
 				a.allTextBuf.WriteString(errMsg)
 				a.allTextBuf.WriteByte('\n')
+				if a.onParseError != nil {
+					a.onParseError(errMsg)
+				}
 			} else {
 				for _, s := range steps {
 					a.onStep(s)

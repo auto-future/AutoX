@@ -7,6 +7,7 @@ import { message, Modal } from 'ant-design-vue'
 import { api, type FileNode } from '@/api/client'
 
 const WORKSPACE_PATH_KEY = 'ai-chat-workspace-path'
+const COMPACT_DIR_MAX_DEPTH = 12
 
 export function useWorkspace() {
   // ====== 文件树 ======
@@ -17,6 +18,44 @@ export function useWorkspace() {
   const treeLoadedKeys = ref<string[]>([])
   const workspacePath = ref(localStorage.getItem(WORKSPACE_PATH_KEY) || '')
   const workspacePathInput = ref(workspacePath.value)
+
+  /** 归一化路径，便于 compare */
+  function normalizePath(p: string): string {
+    return (p || '').replace(/[\\/]/g, '/').replace(/\/+$/, '')
+  }
+
+  /** 取路径最后一段名称 */
+  function pathBaseName(p: string): string {
+    return normalizePath(p).split('/').filter(Boolean).pop() || p
+  }
+
+  /**
+   * IDEA 风格的空目录折叠：
+   * 如果当前目录只有一个子目录且没有任何文件，继续向下探测，
+   * 直到遇到含文件的目录或达到最大深度。
+   * 返回最终要真正加载子节点的目录路径，以及需要合并显示的目录名。
+   */
+  async function resolveCompactDirPath(dirPath: string, rootName: string): Promise<{ path: string; names: string[]; children: FileNode[] }> {
+    const names = [rootName]
+    let currentPath = dirPath
+    let children = await api.getFileTree(currentPath)
+    let depth = 0
+
+    while (depth < COMPACT_DIR_MAX_DEPTH) {
+      const dirs = children.filter((n) => n.type === 'directory')
+      const files = children.filter((n) => n.type === 'file')
+      if (files.length > 0 || dirs.length !== 1) break
+
+      const onlyDir = dirs[0]
+      names.push(onlyDir.name)
+      currentPath = onlyDir.path
+      children = await api.getFileTree(currentPath)
+      depth += 1
+    }
+
+    return { path: currentPath, names, children }
+  }
+
 
   /**
    * 将后端返回的文件节点转换为 a-tree 数据格式
@@ -30,6 +69,7 @@ export function useWorkspace() {
         title: node.name,
         isLeaf: !isDir,
         nodeType: node.type,
+        compacted: false,
         // 目录节点不设 children，由 load-data 懒加载填充
       }
     })
@@ -64,13 +104,19 @@ export function useWorkspace() {
     const nodeKey = node.key as string
     // 已加载过的节点不再重复请求
     if (treeLoadedKeys.value.includes(nodeKey)) return
+    if (node?.isLeaf || node?.nodeType !== 'directory') return
 
     try {
-      const children = await api.getFileTree(nodeKey)
-      const childNodes = convertToTreeNodes(children)
-      // 在 treeData 中找到该节点并填充 children
-      fillChildren(treeData.value, nodeKey, childNodes)
-      // 标记为已加载
+      // 保留 key 为真实的最终目录，右键/复制路径仍然指向实际存在的目录
+      const rootName = node.title || pathBaseName(nodeKey)
+      const resolved = await resolveCompactDirPath(nodeKey, rootName)
+      const childNodes = convertToTreeNodes(resolved.children)
+
+      fillChildren(treeData.value, nodeKey, childNodes, {
+        title: resolved.names.join('.'),
+        compacted: resolved.names.length > 1,
+        actualPath: resolved.path,
+      })
       treeLoadedKeys.value = [...treeLoadedKeys.value, nodeKey]
     } catch (e: any) {
       console.warn('[Workspace] 加载子目录失败:', e)
@@ -78,13 +124,14 @@ export function useWorkspace() {
   }
 
   /** 递归查找目标节点并填充 children */
-  function fillChildren(nodes: any[], targetKey: string, children: any[]): boolean {
+  function fillChildren(nodes: any[], targetKey: string, children: any[], patch?: Record<string, any>): boolean {
     for (const node of nodes) {
-      if (node.key === targetKey) {
+      if (normalizePath(node.key) === normalizePath(targetKey)) {
         node.children = children
+        if (patch) Object.assign(node, patch)
         return true
       }
-      if (node.children && fillChildren(node.children, targetKey, children)) {
+      if (node.children && fillChildren(node.children, targetKey, children, patch)) {
         return true
       }
     }
@@ -131,17 +178,73 @@ export function useWorkspace() {
     if (nodeType === 'directory') return // 目录不响应双击
     const path = el.getAttribute('data-path') || ''
     if (!path) return
-    filePreviewPath.value = path
-    filePreviewContent.value = '加载中...'
-    filePreviewVisible.value = true
-    filePreviewLoading.value = true
+    await openInCodeEditor(path)
+  }
+
+  // ====== 代码编辑器 ======
+  const editorVisible = ref(false)
+  const editorPath = ref('')
+  const editorContent = ref('')
+  const editorDirty = ref(false)
+  const editorLoading = ref(false)
+  const editorSaving = ref(false)
+
+  async function openInCodeEditor(path: string) {
+    if (!path) return
+    editorPath.value = path
+    editorVisible.value = true
+    editorLoading.value = true
+    editorDirty.value = false
+    editorContent.value = ''
     try {
-      filePreviewContent.value = await api.getFileContent(path)
+      editorContent.value = await api.getFileContent(path)
     } catch (e: any) {
-      filePreviewContent.value = '加载文件内容失败: ' + (e.message || '未知错误')
+      editorContent.value = '// 加载文件内容失败: ' + (e.message || '未知错误')
+      message.error('加载文件失败: ' + (e.message || '未知错误'))
     } finally {
-      filePreviewLoading.value = false
+      editorLoading.value = false
     }
+  }
+
+  function handleEditorChange(value: string) {
+    editorContent.value = value
+    editorDirty.value = true
+  }
+
+  async function saveEditorContent() {
+    if (!editorPath.value || editorSaving.value) return
+    editorSaving.value = true
+    try {
+      await api.saveFileContent(editorPath.value, editorContent.value)
+      editorDirty.value = false
+      message.success('文件已保存')
+    } catch (e: any) {
+      message.error('保存失败: ' + (e.message || '未知错误'))
+    } finally {
+      editorSaving.value = false
+    }
+  }
+
+  function closeCodeEditor() {
+    if (editorDirty.value) {
+      Modal.confirm({
+        title: '未保存的修改',
+        content: '当前文件有未保存的修改，确定关闭编辑器吗？',
+        okText: '仍要关闭',
+        cancelText: '继续编辑',
+        okType: 'danger',
+        onOk() {
+          editorVisible.value = false
+          editorDirty.value = false
+        },
+      })
+      return
+    }
+    editorVisible.value = false
+  }
+
+  function toggleCodeEditor() {
+    editorVisible.value = !editorVisible.value
   }
 
   async function copyPreviewPath() {
@@ -332,19 +435,20 @@ export function useWorkspace() {
     // 找到树中对应节点，清空已加载标记并重新拉取子节点
     const node = findNode(treeData.value, dirPath)
     if (node) {
-      treeLoadedKeys.value = treeLoadedKeys.value.filter(k => norm(k) !== target)
+      const displayKey = node.key as string
+      treeLoadedKeys.value = treeLoadedKeys.value.filter(k => norm(k) !== norm(displayKey))
       node.children = undefined
-      await loadTreeNode({ key: dirPath })
+      await loadTreeNode({ key: displayKey, title: node.title, nodeType: node.nodeType })
     } else {
       refreshWorkspace()
     }
   }
 
-  /** 在树中按 key 查找节点 */
+  /** 在树中按 key 查找节点（兼容折叠空目录后的 actualPath） */
   function findNode(nodes: any[], key: string): any {
     const norm = (p: string) => p.replace(/[\\/]/g, '/')
     for (const n of nodes) {
-      if (norm(n.key) === norm(key)) return n
+      if (norm(n.key) === norm(key) || (n.actualPath && norm(n.actualPath) === norm(key))) return n
       if (n.children) {
         const found = findNode(n.children, key)
         if (found) return found
@@ -427,6 +531,18 @@ export function useWorkspace() {
     filePreviewFileName,
     handleFileDblClick,
     copyPreviewPath,
+    // 代码编辑器
+    editorVisible,
+    editorPath,
+    editorContent,
+    editorDirty,
+    editorLoading,
+    editorSaving,
+    openInCodeEditor,
+    handleEditorChange,
+    saveEditorContent,
+    closeCodeEditor,
+    toggleCodeEditor,
     // 右键菜单
     contextMenu,
     clipboard,

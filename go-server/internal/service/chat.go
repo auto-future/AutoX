@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -304,7 +305,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			emitAgent(AgentEvent{Type: "observation", Round: r, Tool: "wait_for",
 				Result: fmt.Sprintf("开始等待: %s (最长 %ds)...", reason, timeoutSec)})
 
-			msgs := WaitForMailbox(mboxID, time.Duration(timeoutSec)*time.Second)
+			msgs := WaitForMailboxContext(ctx, mboxID, time.Duration(timeoutSec)*time.Second)
 			var result string
 			if len(msgs) > 0 {
 				var b strings.Builder
@@ -404,7 +405,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		var (
 			mu           sync.Mutex
 			observations []string
-			streamDone   = make(chan error, 1)
+
 			fullContent  strings.Builder
 			streamUsage  *Usage
 			finishCalled bool
@@ -417,7 +418,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		}
 
 		// 创建流式 step 累积解析器
-		accum := NewStreamStepAccumulator(
+		accum := NewStreamStepAccumulatorWithParseError(
 			// onStep: 检测到完整 step 块时立即执行
 			func(step ParsedStep) {
 				mu.Lock()
@@ -443,11 +444,28 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 				}
 				emitAgent(AgentEvent{Type: "think", Round: round, Content: text})
 			},
+			// onParseError: step JSON 解析失败时收集错误，并作为下一轮输入回填给 LLM，避免主循环卡住。
+			func(errMsg string) {
+				mu.Lock()
+				defer mu.Unlock()
+				if finishCalled {
+					return
+				}
+				observations = append(observations, fmt.Sprintf(
+					"[step_parse_error] %s\n请根据该错误信息修正 step JSON 格式并继续输出合法 step；如果任务尚未完成，不要调用 finish_task。",
+					errMsg,
+				))
+			},
 		)
 
 		// 发起流式请求
 		streamErr := WithRetry(fmt.Sprintf("Agent-R%d", round), func() error {
 			return client.ChatStreamWithOptions(ctx, working, streamOpts, func(chunk StreamChunk) error {
+				// 停止按钮触发 cancel 后立即中断流式读取，避免继续等待 LLM 输出。
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+
 				if chunk.Usage != nil {
 					streamUsage = chunk.Usage
 				}
@@ -470,7 +488,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 						thinkBlock := fmt.Sprintf("```step\n{\"name\":\"think\",\"input\":{\"thought\":%s}}\n```", thoughtJSON)
 						working = append(working, ChatMessage{Role: "assistant", Content: thinkBlock})
 					}
-					streamDone <- nil
+					// 不再向 streamDone 写入；ChatStreamWithOptions 返回即代表流结束。
 					return nil
 				}
 				if chunk.Content != "" {
@@ -481,12 +499,22 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			})
 		})
 
-		// 等待流完成
-		<-streamDone
+		// ChatStreamWithOptions 是同步调用，返回即代表本轮流已结束（正常结束或异常/取消结束）。
+		// 之前这里单独等待 streamDone；当停止请求取消 HTTP 流时，不会再收到 [DONE]，
+		// 导致主 goroutine 永久卡在 <-streamDone，这是流式改造后停止任务失效的根因。
 
 		// 记录 token 用量
 		if streamUsage != nil && messageID > 0 {
 			GetTaskManager().addTokenUsage(messageID, "agent", streamUsage)
+		}
+
+		// 用户点击停止时，http.Request 的 context 会被取消，ChatStreamWithOptions 返回 context.Canceled。
+		// 取消错误不能再喂给 LLM 进入下一轮，也不能重试，必须立即退出 agentLoop。
+		if errors.Is(streamErr, context.Canceled) || ctx.Err() != nil {
+			fmt.Printf("[Agent] 收到停止指令，退出流式循环（第 %d 轮）\n", round)
+			emitAgent(AgentEvent{Type: "observation", Round: round, Tool: "stop", Result: "用户已停止执行。"})
+			emitAgent(AgentEvent{Type: "done", Round: round, TotalRounds: round})
+			return working
 		}
 
 		if streamErr != nil {
@@ -754,6 +782,14 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 				}
 				emit(ev)
 			}, params.SessionID, assistantMessageID, recentHistory, messageID)
+		}
+
+		// 智能体循环被停止后，不能再进入最终回答生成阶段，否则停止按钮只会中断 agent，
+		// 随后又启动一次新的非 agent 流式请求，表现为“停不下来”。
+		if taskCtx.Err() != nil {
+			fmt.Printf("[Chat Stream] 任务已停止，跳过最终回答生成\n")
+			emit(StreamEvent{Type: "done", Reason: "stopped"})
+			return
 		}
 
 		if hasTextOutput {

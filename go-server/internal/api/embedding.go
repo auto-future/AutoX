@@ -1,7 +1,7 @@
 // Package api — Embedding 配置管理与模型下载。
 //
 // 提供 embedding 服务的 endpoint / model / apiKey 配置读写、连通性测试、
-// 内置模型（multilingual-e5-small）自动下载。
+// 内置 ONNX 模型（bge-small-zh-v1.5）就绪状态查询。
 package api
 
 import (
@@ -24,10 +24,10 @@ import (
 )
 
 // DefaultBuiltinModel 内置模型名称
-const DefaultBuiltinModel = "multilingual-e5-small"
+const DefaultBuiltinModel = "bge-small-zh-v1.5"
 
-// minONNXModelSize 完整 multilingual-e5-small ONNX 约 470MB；低于 50MB 基本可判定为下载不完整
-const minONNXModelSize = 50 * 1024 * 1024
+// minONNXModelSize 内置 bge-small-zh-v1.5 ONNX 约 95MB；低于 8MB 基本可判定为模型文件缺失或损坏
+const minONNXModelSize = 8 * 1024 * 1024
 
 // ======================== 配置读写 ========================
 
@@ -205,9 +205,7 @@ var mirrors = []mirrorSource{
 
 // 内置模型文件列表
 var builtinModelFiles = []modelFile{
-	{"config.json", "config.json"},
 	{"tokenizer.json", "tokenizer.json"},
-	{"tokenizer_config.json", "tokenizer_config.json"},
 	{"onnx/model.onnx", "onnx/model.onnx"},
 }
 
@@ -225,32 +223,30 @@ var (
 	}{}
 )
 
-// handleEmbeddingDownloadModel 触发模型下载
+// handleEmbeddingDownloadModel 兼容旧前端：模型已内置到 exe，无需下载。
 func handleEmbeddingDownloadModel(w http.ResponseWriter, r *http.Request) {
-	downloadMu.Lock()
-	if downloadStatus.Running {
-		downloadMu.Unlock()
-		writeOK(w, map[string]any{"ok": false, "running": true, "error": "下载正在进行中"})
-		return
-	}
-	downloadStatus.Running = true
-	downloadStatus.Done = false
-	downloadStatus.Error = ""
-	downloadStatus.Model = DefaultBuiltinModel
-	downloadMu.Unlock()
-
-	go downloadBuiltinModel()
-
-	writeOK(w, map[string]any{"ok": true, "model": DefaultBuiltinModel, "running": true})
+	writeOK(w, map[string]any{
+		"ok":      true,
+		"model":   DefaultBuiltinModel,
+		"running": false,
+		"done":    embedserver.IsBuiltinModelDownloaded(),
+		"builtin": true,
+		"error":   "",
+	})
 }
 
-// handleEmbeddingDownloadStatus 查询下载进度
+// handleEmbeddingDownloadStatus 兼容旧前端：直接返回内置模型已就绪。
 func handleEmbeddingDownloadStatus(w http.ResponseWriter, r *http.Request) {
-	downloadMu.Lock()
-	status := downloadStatus
-	downloadMu.Unlock()
-
-	writeOK(w, status)
+	writeOK(w, map[string]any{
+		"running": false,
+		"done":    true,
+		"model":   DefaultBuiltinModel,
+		"file":    "已内置到 exe，无需下载",
+		"total":   int64(0),
+		"current": int64(0),
+		"error":   "",
+		"builtin": true,
+	})
 }
 
 // downloadBuiltinModel 后台下载内置模型
@@ -416,31 +412,10 @@ func IsBuiltinModelDownloaded() bool {
 	return true
 }
 
-// EnsureBuiltinModel 确保内置模型已下载（首次启动时调用）
+// EnsureBuiltinModel 检查内置 ONNX 模型是否就绪；桌面版模型已随 exe 内置，无需下载。
 func EnsureBuiltinModel() error {
 	if IsBuiltinModelDownloaded() {
 		return nil
 	}
-	log.Printf("[Embedding] 内置模型 %s 未下载，开始自动下载...", DefaultBuiltinModel)
-
-	downloadMu.Lock()
-	if downloadStatus.Running {
-		downloadMu.Unlock()
-		return fmt.Errorf("下载已在进行中")
-	}
-	downloadStatus.Running = true
-	downloadStatus.Done = false
-	downloadStatus.Model = DefaultBuiltinModel
-	downloadMu.Unlock()
-
-	downloadBuiltinModel()
-
-	downloadMu.Lock()
-	errMsg := downloadStatus.Error
-	downloadMu.Unlock()
-
-	if errMsg != "" {
-		return fmt.Errorf("%s", errMsg)
-	}
-	return nil
+	return fmt.Errorf("内置 ONNX 模型 %s 尚未就绪", DefaultBuiltinModel)
 }

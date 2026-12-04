@@ -60,6 +60,11 @@ var frontendDist embed.FS
 //go:embed loading.html
 var loadingHTML []byte
 
+// embeddedModels 桌面端内置 ONNX embedding 模型资源（构建时随 exe 一起嵌入）。
+//
+//go:embed all:embed/bge-models
+var embeddedModels embed.FS
+
 // app 持有运行时状态
 type app struct {
 	ctx       context.Context
@@ -101,6 +106,9 @@ func main() {
 			config.Init()
 		}
 	}
+	// 桌面版内置 ONNX embedding 模型；启动本地服务时自动释放到数据目录，无需下载。
+	embedserver.ConfigureEmbeddedAssets(embeddedModels, "embed/bge-models")
+
 	// 桌面版固定监听本机回环，不对外暴露
 	os.Setenv("HOST", "127.0.0.1")
 

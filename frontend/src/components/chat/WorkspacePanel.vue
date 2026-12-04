@@ -2,20 +2,32 @@
   <div :class="['file-tree-panel', { collapsed }]">
     <div class="tree-header">
       <span v-if="!collapsed" class="tree-title">📂 工作区</span>
+      <div v-if="!collapsed" class="tree-header-actions">
+        <a-tooltip title="代码编辑器 / 对话视图">
+          <a-button type="text" size="small" :class="{ active: editorVisible }" @click="emit('toggle-editor')">
+            <template #icon><CodeOutlined /></template>
+          </a-button>
+        </a-tooltip>
+        <a-button
+          type="text"
+          size="small"
+          @click="emit('update:collapsed', !collapsed)"
+          title="收起工作区"
+        >
+          <template #icon><MenuFoldOutlined /></template>
+        </a-button>
+      </div>
       <a-button
+        v-if="collapsed"
         type="text"
         size="small"
         @click="emit('update:collapsed', !collapsed)"
-        :title="collapsed ? '展开工作区' : '收起工作区'"
+        title="展开工作区"
       >
-        <template #icon>
-          <MenuUnfoldOutlined v-if="collapsed" />
-          <MenuFoldOutlined v-else />
-        </template>
+        <template #icon><MenuUnfoldOutlined /></template>
       </a-button>
     </div>
     <div v-if="!collapsed" class="tree-content">
-      <!-- 路径输入栏 -->
       <div class="workspace-path-bar">
         <a-input
           :value="pathInput"
@@ -40,11 +52,9 @@
           </a-button>
         </a-tooltip>
       </div>
-      <!-- 当前路径显示 -->
       <div v-if="path" class="current-path-display" :title="path">
         <span class="path-label">{{ path }}</span>
       </div>
-      <!-- 文件树内容 -->
       <a-spin v-if="loading" size="small" style="margin-top: 40px; text-align: center; width: 100%" />
       <a-tree
         v-else-if="treeData.length > 0"
@@ -60,11 +70,11 @@
         <template #title="nodeData">
           <span
             class="tree-node-title"
-            :title="nodeData.title"
-            :data-path="nodeData.key"
+            :title="nodeData.actualPath || nodeData.key"
+            :data-path="nodeData.actualPath || nodeData.key"
             :data-type="nodeData.nodeType"
             :style="{ cursor: nodeData.isLeaf ? 'pointer' : undefined }"
-            @contextmenu.stop.prevent="emit('context-menu', $event, nodeData.key)"
+            @contextmenu.stop.prevent="emit('context-menu', $event, nodeData.actualPath || nodeData.key)"
             @dblclick.stop="emit('file-dblclick', $event)"
           >{{ nodeData.title }}</span>
         </template>
@@ -76,7 +86,6 @@
       </div>
     </div>
 
-    <!-- 右键菜单（全局定位，不受面板裁剪） -->
     <Teleport to="body">
       <div
         v-if="contextMenu.visible"
@@ -84,6 +93,11 @@
         :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
         @click.stop
       >
+        <div v-if="contextMenu.type !== 'directory'" class="context-menu-item" @click="emit('open-in-editor', contextMenu.path)">
+          <CodeOutlined style="margin-right: 6px; font-size: 12px" />
+          在代码编辑器打开
+        </div>
+        <div v-if="contextMenu.type !== 'directory'" class="context-menu-divider" />
         <div class="context-menu-item" @click="emit('copy-node', 'copy')">
           <CopyOutlined style="margin-right: 6px; font-size: 12px" />
           复制
@@ -125,6 +139,7 @@
 
 <script setup lang="ts">
 import {
+  CodeOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -141,6 +156,7 @@ import {
 
 defineProps<{
   collapsed: boolean
+  editorVisible?: boolean
   loading: boolean
   treeData: any[]
   expandedKeys: string[]
@@ -160,6 +176,8 @@ const emit = defineEmits<{
   (e: 'expand', keys: string[]): void
   (e: 'context-menu', ev: MouseEvent, path: string): void
   (e: 'file-dblclick', ev: MouseEvent): void
+  (e: 'toggle-editor'): void
+  (e: 'open-in-editor', path: string): void
   (e: 'copy-tree-path'): void
   (e: 'copy-node', mode: 'copy' | 'cut'): void
   (e: 'paste-node'): void
@@ -170,7 +188,6 @@ const emit = defineEmits<{
 </script>
 
 <style scoped>
-/* ====== 工作区面板 ====== */
 .file-tree-panel {
   width: 260px;
   flex-shrink: 0;
@@ -198,6 +215,17 @@ const emit = defineEmits<{
   min-height: 40px;
 }
 
+.tree-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tree-header-actions .ant-btn.active {
+  color: #1890ff;
+  background: #e6f7ff;
+}
+
 .tree-title {
   font-size: 13px;
   font-weight: 600;
@@ -216,7 +244,6 @@ const emit = defineEmits<{
   flex-direction: column;
 }
 
-/* 路径输入栏 */
 .workspace-path-bar {
   display: flex;
   align-items: center;
@@ -259,7 +286,6 @@ const emit = defineEmits<{
   color: #1890ff;
 }
 
-/* 当前路径显示 */
 .current-path-display {
   padding: 4px 8px;
   margin: 4px 0;
@@ -308,7 +334,6 @@ const emit = defineEmits<{
 </style>
 
 <style>
-/* 右键菜单（Teleport 到 body，需要全局样式） */
 .tree-context-menu {
   position: fixed;
   z-index: 9999;
@@ -317,7 +342,7 @@ const emit = defineEmits<{
   border-radius: 6px;
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.15);
   padding: 4px 0;
-  min-width: 140px;
+  min-width: 160px;
 }
 
 .context-menu-item {

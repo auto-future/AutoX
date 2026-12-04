@@ -252,42 +252,20 @@
     <div class="card hidden" id="card-model">
       <div class="card-title"><span class="dot"></span>Embedding 模型</div>
       <div class="card-desc">
-        内置模型 <strong>multilingual-e5-small</strong>（384 维，支持中英文），
-        用于工具语义搜索与知识库检索，约 470 MB。
+        AutoX 桌面版已内置 ONNX Embedding 模型 <strong>bge-small-zh-v1.5</strong>（512 维，中文语义检索优化），
+        首次启动时会自动释放到本地数据目录，无需下载。
       </div>
 
       <div class="model-status">
         <span class="label">状态</span>
-        <span class="value" id="modelStatus">检测中…</span>
+        <span class="value" id="modelStatus">已内置</span>
       </div>
       <div class="model-status">
         <span class="label">模型目录</span>
         <span class="value" id="modelsDir"></span>
       </div>
 
-      <div id="downloadArea" class="hidden">
-        <div class="btn-row">
-          <button class="btn btn-primary" id="downloadBtn" onclick="startDownload()">
-            下载模型
-          </button>
-          <button class="btn btn-default btn-sm" onclick="skipModel()">跳过（稍后在设置页下载）</button>
-          <button class="btn btn-default btn-sm" onclick="prevStep()">上一步</button>
-        </div>
-      </div>
-
-      <div id="progressArea" class="hidden">
-        <div class="progress-wrap">
-          <div class="progress-file" id="progressFile"></div>
-          <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
-          <div class="progress-info">
-            <span id="progressBytes">0 B / 0 B</span>
-            <span id="progressPercent">0%</span>
-          </div>
-        </div>
-        <div class="progress-error hidden" id="progressError"></div>
-      </div>
-
-      <div id="modelDoneArea" class="hidden">
+      <div id="modelDoneArea">
         <div class="btn-row">
           <button class="btn btn-primary" onclick="goToComplete()">继续</button>
           <button class="btn btn-default" onclick="prevStep()">上一步</button>
@@ -447,25 +425,12 @@ function skipLLMConfig() {
 // ── 模型状态 ──
 function refreshModelStatus() {
   const el = document.getElementById('modelStatus')
-  if (hasModel) {
-    el.innerHTML = '<span class="badge badge-ok">已下载</span>'
-    document.getElementById('downloadArea').classList.add('hidden')
-    document.getElementById('modelDoneArea').classList.remove('hidden')
-  } else {
-    el.innerHTML = '<span class="badge badge-warn">未下载</span>'
-    document.getElementById('downloadArea').classList.remove('hidden')
-    document.getElementById('modelDoneArea').classList.add('hidden')
-    document.getElementById('progressArea').classList.add('hidden')
-  }
+  if (el) el.innerHTML = '<span class="badge badge-ok">已内置</span>'
 }
 
 function showModelDone() {
   hasModel = true
-  document.getElementById('modelStatus').innerHTML = '<span class="badge badge-ok">已下载</span>'
-  document.getElementById('downloadArea').classList.add('hidden')
-  document.getElementById('progressArea').classList.add('hidden')
-  // 显示"继续"按钮，用户点击后进入 step 4
-  document.getElementById('modelDoneArea').classList.remove('hidden')
+  refreshModelStatus()
 }
 
 // ── 下载模型 ──

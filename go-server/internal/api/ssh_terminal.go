@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/AutoX/go-server/internal/dao"
+	"github.com/AutoX/go-server/internal/service"
 )
 
 // ======================== SSH 交互式终端（WebSocket） ========================
@@ -42,30 +43,12 @@ func handleServerTerminal(w http.ResponseWriter, r *http.Request, serverID int64
 	privateKey, _ := server.PrivateKey.(string)
 	passphrase, _ := server.Passphrase.(string)
 
-	// 构建 SSH 配置
-	var authMethods []ssh.AuthMethod
-	switch server.AuthType {
-	case "key":
-		var signer ssh.Signer
-		if passphrase != "" {
-			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(privateKey), []byte(passphrase))
-		} else {
-			signer, err = ssh.ParsePrivateKey([]byte(privateKey))
-		}
-		if err != nil {
-			http.Error(w, "parse key failed: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-		authMethods = append(authMethods, ssh.PublicKeys(signer))
-	default:
-		authMethods = append(authMethods, ssh.Password(password))
-	}
-
-	sshCfg := &ssh.ClientConfig{
-		User:            server.Username,
-		Auth:            authMethods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         30 * time.Second,
+	// 构建 SSH 配置：与 MCP / API 测试复用同一套认证逻辑，包含 password + keyboard-interactive。
+	sshCfg, err := service.BuildSSHConfig(server.Host, server.Username, server.AuthType,
+		password, privateKey, passphrase, 30*time.Second)
+	if err != nil {
+		http.Error(w, "SSH 配置失败: "+err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	addr := fmt.Sprintf("%s:%d", server.Host, server.Port)

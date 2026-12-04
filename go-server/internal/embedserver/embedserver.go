@@ -5,7 +5,9 @@
 package embedserver
 
 import (
+	"bytes"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -21,18 +23,20 @@ import (
 )
 
 const (
-	defaultModel     = "multilingual-e5-small"
+	defaultModel     = "bge-small-zh-v1.5"
 	defaultEndpoint  = "http://localhost:8090/v1/embeddings"
 	defaultPort      = 8090
 	scriptName       = "embedding_server.py"
-	minONNXModelSize = 50 * 1024 * 1024 // 完整 multilingual-e5-small ONNX 约 470MB；低于 50MB 基本可判定为下载不完整
+	minONNXModelSize = 8 * 1024 * 1024 // 内置轻量级 ONNX 约 19MB；低于 8MB 可判定为模型文件缺失或损坏
 )
 
 var (
-	mu         sync.Mutex
-	process    *exec.Cmd
-	starting   bool
-	modelReady = false
+	mu                sync.Mutex
+	process           *exec.Cmd
+	starting          bool
+	modelReady        = false
+	embeddedFS        fs.FS
+	embeddedModelRoot = "embed/bge-models"
 )
 
 type modelFile struct {
@@ -40,9 +44,7 @@ type modelFile struct {
 }
 
 var builtinModelFiles = []modelFile{
-	{localPath: "config.json"},
 	{localPath: "tokenizer.json"},
-	{localPath: "tokenizer_config.json"},
 	{localPath: filepath.Join("onnx", "model.onnx")},
 }
 
@@ -61,6 +63,83 @@ func IsBuiltinModelDownloaded() bool {
 		}
 	}
 	return true
+}
+
+// ConfigureEmbeddedAssets 注册桌面端内嵌的 ONNX embedding 模型资源。
+// 传入的 fs.FS 应包含 <root>/bge-small-zh-v1.5/... 目录结构。
+func ConfigureEmbeddedAssets(fsys fs.FS, root string) {
+	mu.Lock()
+	defer mu.Unlock()
+	embeddedFS = fsys
+	if strings.TrimSpace(root) != "" {
+		embeddedModelRoot = strings.Trim(filepath.ToSlash(root), "/")
+	}
+}
+
+// ensureEmbeddedModel 如果本地模型尚未落盘，则从 exe 内置资源释放到数据目录。
+func ensureEmbeddedModel() {
+	if IsBuiltinModelDownloaded() {
+		return
+	}
+	if embeddedFS == nil {
+		return
+	}
+
+	root := strings.Trim(filepath.ToSlash(embeddedModelRoot), "/")
+	for _, mf := range builtinModelFiles {
+		src := pathJoinSlash(root, defaultModel, filepath.ToSlash(mf.localPath))
+		data, err := fs.ReadFile(embeddedFS, src)
+		if err != nil {
+			log.Printf("[Embedding] 内置资源缺失 %s: %v", src, err)
+			return
+		}
+		if len(data) == 0 {
+			log.Printf("[Embedding] 内置资源为空 %s", src)
+			return
+		}
+	}
+
+	modelDir := filepath.Join(config.BGEModelsDir(), defaultModel)
+	for _, mf := range builtinModelFiles {
+		src := pathJoinSlash(root, defaultModel, filepath.ToSlash(mf.localPath))
+		dst := filepath.Join(modelDir, mf.localPath)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			log.Printf("[Embedding] 创建内置模型目录失败 %s: %v", filepath.Dir(dst), err)
+			return
+		}
+		if info, err := os.Stat(dst); err == nil && info.Size() > 0 {
+			if mf.localPath != filepath.Join("onnx", "model.onnx") || info.Size() >= minONNXModelSize {
+				continue
+			}
+		}
+		data, err := fs.ReadFile(embeddedFS, src)
+		if err != nil {
+			log.Printf("[Embedding] 读取内置资源失败 %s: %v", src, err)
+			return
+		}
+		tmp := dst + ".embedded.tmp"
+		if err := os.WriteFile(tmp, data, 0o644); err != nil {
+			log.Printf("[Embedding] 写入内置资源失败 %s: %v", dst, err)
+			return
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			_ = os.Remove(tmp)
+			log.Printf("[Embedding] 替换内置资源失败 %s: %v", dst, err)
+			return
+		}
+	}
+	log.Printf("[Embedding] 已从 exe 内置资源释放 ONNX 模型到 %s", modelDir)
+}
+
+func pathJoinSlash(parts ...string) string {
+	clean := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.Trim(filepath.ToSlash(p), "/")
+		if p != "" && p != "." {
+			clean = append(clean, p)
+		}
+	}
+	return strings.Join(clean, "/")
 }
 
 // StartIfReady 在模型已下载且用户未配置远程 endpoint 时启动本地 Embedding 服务。
@@ -92,8 +171,9 @@ func startIfReady() {
 		return
 	}
 
+	ensureEmbeddedModel()
 	if !IsBuiltinModelDownloaded() {
-		log.Printf("[Embedding] 内置模型 %s 尚未下载完成或文件异常，跳过本地服务启动", defaultModel)
+		log.Printf("[Embedding] 内置 ONNX 模型 %s 不可用，跳过本地服务启动", defaultModel)
 		return
 	}
 
@@ -111,19 +191,24 @@ func startIfReady() {
 
 	if !checkPythonDeps(pythonBin) {
 		log.Printf("[Embedding] 正在安装 Python 依赖...")
-		installCmd := exec.Command(pythonBin, "-m", "pip", "install",
+		installCmd := newHiddenPythonCommand(pythonBin, "-m", "pip", "install",
 			"--quiet", "--disable-pip-version-check",
 			"numpy", "onnxruntime", "uvicorn", "fastapi", "pydantic", "tokenizers")
-		installCmd.Stdout = os.Stdout
-		installCmd.Stderr = os.Stderr
+		var installOutput bytes.Buffer
+		installCmd.Stdout = &installOutput
+		installCmd.Stderr = &installOutput
 		if e := installCmd.Run(); e != nil {
-			log.Printf("[Embedding] 安装 Python 依赖失败: %v（embedding 服务不可用）", e)
+			if detail := strings.TrimSpace(installOutput.String()); detail != "" {
+				log.Printf("[Embedding] 安装 Python 依赖失败: %v（embedding 服务不可用）: %s", e, detail)
+			} else {
+				log.Printf("[Embedding] 安装 Python 依赖失败: %v（embedding 服务不可用）", e)
+			}
 			return
 		}
 		log.Printf("[Embedding] Python 依赖安装完成")
 	}
 
-	cmd := exec.Command(pythonBin, scriptPath)
+	cmd := newHiddenPythonCommand(pythonBin, scriptPath)
 	cmd.Env = append(os.Environ(),
 		"BGE_MODELS_DIR="+modelsDir,
 		"BGE_MODEL_NAME="+defaultModel,
@@ -251,13 +336,21 @@ func modelsDirFor(dir string) string {
 	return dir
 }
 
+// newHiddenPythonCommand 创建不会在桌面版弹出控制台黑窗口的 Python 子进程命令。
+func newHiddenPythonCommand(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	proc.HideWindow(cmd)
+	return cmd
+}
+
 func findPython() string {
 	for _, name := range []string{"python", "python3", "py"} {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			continue
 		}
-		out, e := exec.Command(path, "--version").Output()
+		versionCmd := newHiddenPythonCommand(path, "--version")
+		out, e := versionCmd.Output()
 		if e == nil && strings.Contains(string(out), "Python 3.") {
 			return path
 		}
@@ -266,7 +359,7 @@ func findPython() string {
 }
 
 func checkPythonDeps(pythonBin string) bool {
-	cmd := exec.Command(pythonBin, "-c", "import numpy, onnxruntime, fastapi, uvicorn, pydantic, tokenizers")
+	cmd := newHiddenPythonCommand(pythonBin, "-c", "import numpy, onnxruntime, fastapi, uvicorn, pydantic, tokenizers")
 	return cmd.Run() == nil
 }
 

@@ -1,4 +1,3 @@
-//
 // 桌面端首次启动配置向导。
 // 首次运行时展示独立配置页，用户依次配置数据目录、LLM 提供商、下载 Embedding 模型后进入主界面。
 package main
@@ -6,11 +5,9 @@ package main
 import (
 	_ "embed"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 
-	"github.com/AutoX/go-server/internal/api"
 	"github.com/AutoX/go-server/internal/config"
 	"github.com/AutoX/go-server/internal/embedserver"
 	"github.com/AutoX/go-server/internal/service"
@@ -35,7 +32,7 @@ func handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"firstRun":   isFirstRun(),
 		"dataDir":    config.DataDir,
-		"hasModel":   api.IsBuiltinModelDownloaded(),
+		"hasModel":   true,
 		"modelsDir":  config.BGEModelsDir(),
 		"appDir":     config.AppDir,
 		"appVersion": Version,
@@ -82,7 +79,7 @@ func (a *app) serveSetupPage(w http.ResponseWriter, r *http.Request) {
 	html = replaceFirst(html, "{{SERVER_ADDR}}", a.addr)
 	html = replaceFirst(html, "{{APP_VERSION}}", Version)
 	html = replaceFirst(html, "{{DATA_DIR}}", jsStringEscape(config.DataDir))
-	html = replaceFirst(html, "{{HAS_MODEL}}", fmt.Sprintf("%v", api.IsBuiltinModelDownloaded()))
+	html = replaceFirst(html, "{{HAS_MODEL}}", "true")
 	html = replaceFirst(html, "{{MODELS_DIR}}", jsStringEscape(config.BGEModelsDir()))
 	_, _ = w.Write([]byte(html))
 }
