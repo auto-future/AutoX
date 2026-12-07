@@ -307,6 +307,23 @@ func initTables(d *sql.DB) error {
 	if e := ensureColumn(d, "execution_logs", "description", "TEXT"); e != nil {
 		return e
 	}
+	// 迁移：tool_result 元信息列（LLM 识别后的结构化结果 + 原始结果存储标记）
+	// result_stored:  原始工具结果是否已落库（1=已存储可检索 / 0=仅保留摘要，需重新读取）
+	// result_summary: LLM 识别后的结果摘要（stored=0 时唯一可检索内容）
+	// result_keywords: 关键词 JSON 数组
+	// result_files:   涉及文件 JSON 数组 [{path,fileType,operation}]
+	// result_meta:    其它元信息 JSON {status,hasFiles,fileTypes,operation,rawSize,truncated}
+	for _, c := range []struct{ name, typ string }{
+		{"result_stored", "INTEGER DEFAULT 1"},
+		{"result_summary", "TEXT"},
+		{"result_keywords", "TEXT"},
+		{"result_files", "TEXT"},
+		{"result_meta", "TEXT"},
+	} {
+		if e := ensureColumn(d, "execution_logs", c.name, c.typ); e != nil {
+			return e
+		}
+	}
 	// 迁移：旧库的 process_logs 可能缺少 process_name 列，补上。
 	if e := ensureColumn(d, "process_logs", "process_name", "TEXT"); e != nil {
 		return e

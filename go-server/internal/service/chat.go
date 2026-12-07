@@ -52,6 +52,10 @@ type AgentEvent struct {
 	Description string         `json:"description,omitempty"`
 	TotalRounds int            `json:"totalRounds,omitempty"`
 	MessageId   int64          `json:"messageId,omitempty"` // 助手消息 ID，用于前端步骤映射
+
+	// ToolResult 工具结果的结构化识别结果（仅 type="tool_result" 时非空）。
+	// 由 AnalyzeToolResult 生成，包含关键词/状态/文件/操作类型/是否存储等。
+	ToolResult *ToolResultMeta `json:"toolResult,omitempty"`
 }
 
 // StreamEvent 统一流式事件
@@ -93,9 +97,15 @@ func loadAgentPrompt() string {
 	return agentPromptCache
 }
 
-// buildSystemPrompt 构建系统提示词，每次调用都会重新获取工作区目录并注入。
+// buildSystemPrompt 构建系统提示词，每次调用都会重新获取目录信息并注入。
 func buildSystemPrompt() string {
 	prompt := loadAgentPrompt()
+
+	// 动态注入当前进程所在目录：相对路径工具在未配置数据根目录时以此为基准。
+	if cwd, err := os.Getwd(); err == nil && strings.TrimSpace(cwd) != "" {
+		prompt += fmt.Sprintf("\n\n## 当前进程所在目录\n当前进程工作目录为：`%s`", cwd)
+	}
+
 	// 动态注入工作区目录：每次重新从配置读取，确保提示词中的路径始终是最新的。
 	ws := config.DefaultWorkspace
 	if ws == "" {
@@ -103,7 +113,7 @@ func buildSystemPrompt() string {
 		ws = config.LoadBootstrap().DefaultWorkspace
 	}
 	if ws != "" {
-		prompt += fmt.Sprintf("\n\n## 当前工作区目录\n当前工作区根目录为：`%s`\n文件操作工具（read_file、write_file、list_directory、delete_file、edit_file_lines、delete_file_lines）的路径参数若为相对路径，均相对于此目录。\n如需切换项目，请在工作区面板中修改工作区路径。", ws)
+		prompt += fmt.Sprintf("\n\n## 当前工作区目录\n当前工作区根目录为：`%s`\n文件操作工具（read_file、write_file、list_directory、delete_file、edit_file_lines、delete_file_lines）的路径参数若为相对路径，请结合工具实际路径解析规则使用此目录", ws)
 	}
 	return prompt
 }
@@ -209,10 +219,17 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			fmt.Printf("[Agent] ⚠ persist skipped: sessionID=%q, assistantMessageID=%v (event=%s)\n", sessionID, assistantMessageID, ev.Type)
 			return
 		}
+		// tool_result 事件的 Result 是「摘要」而非原始结果：stored=false 时必须彻底丢弃原始内容，
+		// 只保留 result_summary / result_keywords / result_files 三列供 searchMemory 检索。
+		// 其它事件类型的 Result 语义不变（就是工具原始输出）。
+		resultField := ev.Result
+		if ev.Type == "tool_result" && ev.ToolResult != nil && !ev.ToolResult.Stored {
+			resultField = ""
+		}
 		params := dao.ExecutionLogParams{
 			SessionID: sessionID, MessageID: *assistantMessageID,
 			EventType: ev.Type, Round: ev.Round,
-			Content: ev.Content, ToolName: ev.Tool, Result: ev.Result,
+			Content: ev.Content, ToolName: ev.Tool, Result: resultField,
 			Error: ev.Error, TotalRounds: ev.TotalRounds,
 			Description: ev.Description,
 		}
@@ -221,10 +238,39 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 				params.ToolArgs = string(data)
 			}
 		}
+		// tool_result：把结构化识别结果平铺到 execution_logs 的 result_* 列。
+		// 未存储（stored=false）时 result 字段为空——原始内容本就该丢弃，
+		// 只保留 summary/keywords 供 searchMemory 检索。
+		if ev.ToolResult != nil {
+			stored := ev.ToolResult.Stored
+			params.ResultStored = &stored
+			params.ResultSummary = ev.ToolResult.Summary
+			if len(ev.ToolResult.Keywords) > 0 {
+				if data, err := json.Marshal(ev.ToolResult.Keywords); err == nil {
+					params.ResultKeywords = string(data)
+				}
+			}
+			if len(ev.ToolResult.Files) > 0 {
+				if data, err := json.Marshal(ev.ToolResult.Files); err == nil {
+					params.ResultFiles = string(data)
+				}
+			}
+			if meta, err := json.Marshal(map[string]any{
+				"status":    ev.ToolResult.Status,
+				"operation": ev.ToolResult.Operation,
+				"hasFiles":  ev.ToolResult.HasFiles,
+				"fileTypes": ev.ToolResult.FileTypes,
+				"rawSize":   ev.ToolResult.RawSize,
+				"truncated": ev.ToolResult.Truncated,
+				"analyzer":  ev.ToolResult.Analyzer,
+			}); err == nil {
+				params.ResultMeta = string(meta)
+			}
+		}
 		if ev.Type == "action" {
 			params.StartedAt = NowISO()
 		}
-		if ev.Type == "observation" || ev.Type == "error" {
+		if ev.Type == "observation" || ev.Type == "error" || ev.Type == "tool_result" {
 			params.CompletedAt = NowISO()
 		}
 		if id, err := dao.CreateExecutionLog(params); err != nil {
@@ -333,17 +379,37 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 
 		// 执行工具
 		result, err := callTool(funcName, funcArgs, sessionID, assistantMessageID)
+
+		// ── tool_result：对工具结果做结构化识别（关键词/状态/文件/操作类型/是否存储）──
+		// 识别结果以独立 step 形式写入 execution_logs 并推送给前端；
+		// 长文本/文件内容按存储阈值判定是否丢弃原始结果（stored=false 时只保留摘要）。
+		//
+		// 优先走 LLM 识别：由模型判断「这次工具调用到底做了什么、涉及哪些文件、结论是什么」，
+		// 比正则规则更准确（尤其是 summary 与 keywords）。
+		// LLM 不可用 / 超时 / 结果过短时自动降级到规则层（见 shouldUseLLMAnalyzer）。
+		meta := AnalyzeToolResultWithLLM(ctx, client, funcName, funcArgs, result, err)
+
 		if err != nil {
 			fmt.Printf("[Agent] ✗ 失败: %s: %v\n", funcName, err)
 			emitAgent(AgentEvent{Type: "error", Round: r, Tool: funcName, Error: err.Error()})
+			emitAgent(AgentEvent{Type: "tool_result", Round: r, Tool: funcName, Result: meta.Summary, ToolResult: meta})
 			return fmt.Sprintf("[%s] 工具执行失败: %s", funcName, err.Error()), false, ""
 		}
-		emitAgent(AgentEvent{Type: "observation", Round: r, Tool: funcName, Result: result})
-		fmt.Printf("[Agent] ⚡ 行动结果: %s %s\n", funcName, truncateRunes(result, 300))
 		if strings.TrimSpace(result) == "" {
 			result = "工具无输出"
+			meta = AnalyzeToolResultWithLLM(ctx, client, funcName, funcArgs, result, nil)
 		}
-		return fmt.Sprintf("[%s] %s", funcName, result), false, ""
+
+		// observation 的 result 按存储策略裁剪：未存储时用结构化摘要替代原始长文本，
+		// 这是「上下文不被打爆」的关键一步——原始内容此时已被丢弃。
+		observationText := result
+		if !meta.Stored {
+			observationText = meta.ToContextText()
+		}
+		emitAgent(AgentEvent{Type: "observation", Round: r, Tool: funcName, Result: observationText})
+		emitAgent(AgentEvent{Type: "tool_result", Round: r, Tool: funcName, Result: meta.Summary, ToolResult: meta})
+		fmt.Printf("[Agent] ⚡ 行动结果: %s %s (stored=%v)\n", funcName, truncateRunes(observationText, 300), meta.Stored)
+		return fmt.Sprintf("[%s] %s", funcName, observationText), false, ""
 	}
 
 	for {
@@ -698,6 +764,10 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		if err == nil {
 			assistantMessageID = &id
 			fmt.Printf("[Chat Stream] ✓ 创建助手消息: %d (parent=%d)\n", id, messageID)
+			// 依赖 ID 用用户消息 ID；执行日志用助手消息 ID。这里记下映射，供后续同项目评估使用。
+			if messageID > 0 {
+				GetTaskManager().SetTaskAssistantMessageID(messageID, id)
+			}
 		} else {
 			fmt.Printf("[Chat Stream] ✗ 创建助手消息失败: sessionID=%s, err=%v\n", params.SessionID, err)
 		}

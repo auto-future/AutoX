@@ -1,4 +1,4 @@
-package service
+﻿package service
 
 import (
 	"bytes"
@@ -70,7 +70,7 @@ func NewBGEEngine(endpoint, model, apiKey string) *BGEEngine {
 	}
 	// 仅当使用内置本地服务时才回退默认模型名，外部 endpoint 不强制
 	if model == "" && endpoint == "http://localhost:8090/v1/embeddings" {
-		model = "bge-small-zh-v1.5"
+		model = "multilingual-e5-small"
 	}
 	if apiKey == "" {
 		apiKey = GetConfigValueString("bge_api_key", "")
@@ -333,7 +333,7 @@ func ReloadEmbeddingConfig() {
 	if model == "" {
 		model = os.Getenv("BGE_MODEL")
 		if model == "" && endpoint == "http://localhost:8090/v1/embeddings" {
-			model = "bge-small-zh-v1.5"
+			model = "multilingual-e5-small"
 		}
 	}
 	apiKey := GetConfigValueString("bge_api_key", "")

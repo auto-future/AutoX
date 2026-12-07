@@ -221,13 +221,18 @@ export function useChatSession() {
       // 这里先不预填充，让后续 resolveAssistantId() 和 loadUserMessages 建立正确映射。
       for (const t of tasks) {
         if (!t.messageId) continue
-        // 从 allUserMessages 中查找该用户消息对应的助手消息 ID
+        // 优先使用任务接口返回的真实助手消息 ID：排队后被唤醒时，助手消息可能晚于其他任务创建。
+        if (t.assistantMessageId != null && t.assistantMessageId > 0) {
+          taskToAssistantMsgId.set(t.messageId, t.assistantMessageId)
+          continue
+        }
+        // 旧版本后端没有 assistantMessageId，再从历史用户消息映射补全。
         const userMsg = allUserMessages.value.find(m => m.id === t.messageId)
         if (userMsg?.assistantMessageId != null) {
           taskToAssistantMsgId.set(t.messageId, userMsg.assistantMessageId)
         }
         // 如果找不到助手消息（排队任务尚未创建助手消息），不预填充，
-        // 等 resolveAssistantId 的回退逻辑（通过 taskToUserMsgId → userMessages → assistantMessageId）来补全。
+        // 等 resolveAssistantId / SSE messageId 回调来补全。
       }
       // 为运行中/排队任务建立 taskToUserMsgId 和 taskStreamStates 映射（用于侧边栏运行状态指示器）
       const activeTasks = runningTasks.value.filter(
@@ -237,6 +242,23 @@ export function useChatSession() {
         // 收集已有映射的 messageId，避免覆盖活跃的流式状态
         const mappedMessageIds = new Set<number>()
         for (const [mid] of taskToUserMsgId) mappedMessageIds.add(mid)
+
+        // 最优先：task.messageId 本身就是用户消息 ID，直接与 userMessages.id 精确匹配。
+        // 这比任何「按顺序猜」都可靠，尤其服务重启恢复多任务并行时，
+        // 任务顺序与用户消息顺序可能不一致，顺序分配会把步骤绑到错误的输入上。
+        for (const task of activeTasks) {
+          if (mappedMessageIds.has(task.messageId)) continue
+          const direct = allUserMessages.value.find(m => m.id === task.messageId)
+          if (direct) {
+            taskToUserMsgId.set(task.messageId, direct.id)
+            if (!taskStreamStates.has(task.messageId)) {
+              const ts = createEmptyTaskState(direct.id)
+              ts.streaming = task.state === 'running'
+              taskStreamStates.set(task.messageId, ts)
+            }
+            mappedMessageIds.add(task.messageId)
+          }
+        }
 
         // 优先按 assistantMessageId 精确匹配：任务的 messageId 对应助手消息，
         // 助手消息前面的用户消息就是该任务的用户输入
@@ -401,8 +423,13 @@ export function useChatSession() {
   /** 为队列项初始化任务流式状态并订阅 SSE */
   function initTaskStreamForQueueItem(item: QueuedMessage | undefined, messageId: number) {
     if (messageId && !taskStreamStates.has(messageId)) {
+      // item.text 仅作兜底：正常路径下 messageId 就是用户消息 ID（后端 queue 事件透传）。
+      // 不能优先按内容匹配——同一会话里完全相同的用户输入可能有多条，
+      // find 会命中最早那条，导致运行指示器与步骤区绑定到错误的用户输入（服务重启恢复时尤甚）。
       let userMsgId = 0
-      if (item?.text) {
+      if (allUserMessages.value.some(m => m.id === messageId)) {
+        userMsgId = messageId
+      } else if (item?.text) {
         const userMsg = allUserMessages.value.find(m => m.content === item.text)
         if (userMsg) userMsgId = userMsg.id
       }
@@ -609,6 +636,51 @@ export function useChatSession() {
     })
   }
 
+  /**
+   * 步骤区自动滚动保护：
+   * 当前选中的用户输入已经是「已执行」状态时，后台实时推送来的其他用户消息步骤不应抢动滚动条。
+   * 用户主动切换/发送/手动触发的滚动不经过这里，保持原行为。
+   */
+  const autoScrollGuard = {
+    selectedIsExecuted(): boolean {
+      const idx = selectedUserIndex.value
+      if (idx === null || idx < 0 || idx >= userMessages.value.length) return false
+      const selected = userMessages.value[idx]
+      if (!selected) return false
+      const isExecutedTag = selected.state === 'done' || (!selected.state && selected.hasExecution)
+      return isExecutedTag && !runningUserMessageIds.value.includes(selected.id)
+    },
+    shouldScrollForUserMessage(userMessageId?: number | null): boolean {
+      if (userMessageId == null) return true
+      if (!this.selectedIsExecuted()) return true
+      const idx = selectedUserIndex.value
+      const selected = idx !== null && idx >= 0 && idx < userMessages.value.length
+        ? userMessages.value[idx]
+        : undefined
+      return selected?.id === userMessageId
+    },
+    shouldScrollForAgentEvent(event: { messageId?: number }, fallbackUserMessageId?: number | null): boolean {
+      const idx = selectedUserIndex.value
+      const selected = idx !== null && idx >= 0 && idx < userMessages.value.length
+        ? userMessages.value[idx]
+        : undefined
+      if (!this.selectedIsExecuted() || !selected) return true
+
+      let eventUserMessageId = fallbackUserMessageId ?? null
+      if (event.messageId != null && event.messageId > 0) {
+        const owner = userMessages.value.find(m => m.assistantMessageId === event.messageId)
+        if (owner) eventUserMessageId = owner.id
+      }
+
+      if (eventUserMessageId != null) return selected.id === eventUserMessageId
+
+      // 无法确定归属时，若当前不是活跃任务步骤，则不要打扰已执行消息的步骤区。
+      const activeUid = activeMessageId.value ? taskToUserMsgId.get(activeMessageId.value) : undefined
+      if (activeUid != null) return selected.id === activeUid
+      return false
+    },
+  }
+
   /** 清理流式状态（中止流、重置状态、停止轮询） */
   function clearStreamState() {
     if (streamController) {
@@ -715,6 +787,34 @@ export function useChatSession() {
       return undefined
     }
 
+    // 后端 AgentEvent 自带真实助手消息 ID。等待任务被重新唤醒时，前端本地的相邻 ID 猜测会失效，
+    // 必须以服务端 messageId 为准覆盖映射和侧边栏用户消息的 assistantMessageId。
+    const bindAssistantMessageId = (eventMessageId?: number) => {
+      if (eventMessageId == null || eventMessageId <= 0) return
+      taskToAssistantMsgId.set(messageId, eventMessageId)
+      const uid = ts.userMessageId
+      if (uid != null) {
+        const idx = userMessages.value.findIndex(m => m.id === uid)
+        if (idx >= 0 && userMessages.value[idx].assistantMessageId !== eventMessageId) {
+          userMessages.value[idx].assistantMessageId = eventMessageId
+        }
+        // 同步更新 displayMessages 里该用户消息对应的助手条目 id。
+        // 渲染层通过 getMessageLogs(displayMessage.id) 取步骤；恢复执行会创建新的助手消息，
+        // 若只改 userMessages 不改 displayMessages，SSE 事件写入新 id 而 UI 仍读旧 id，
+        // 步骤就永远显示不出来（服务重启恢复时尤甚）。
+        const di = displayMessages.value.findIndex(m => m.role === 'user' && m.id === uid)
+        if (di >= 0 && di + 1 < displayMessages.value.length) {
+          const am = displayMessages.value[di + 1]
+          if (am.role === 'assistant' && am.id !== eventMessageId) {
+            displayMessages.value[di + 1] = { ...am, id: eventMessageId, hasAgentEvents: true }
+          }
+        }
+      }
+      // 非流式（刷新重连/后台任务）：新助手消息的步骤由 SSE 逐条写入；
+      // 但若 SSE 尚未回放或断开，这里主动拉一次历史日志兜底，避免步骤区空白。
+      if (!ts.streaming) void loadMessageLogs(eventMessageId)
+    }
+
     liveSubs.set(midStr, api.subscribeTaskLive(messageId, {
       onOpen: () => {
         if (currentSessionId.value !== sessionId) return
@@ -732,9 +832,11 @@ export function useChatSession() {
       onAgent: (event) => {
         if (currentSessionId.value !== sessionId) return
         if (event.type === 'final_text') return
+        bindAssistantMessageId(event.messageId)
         const step: AgentStepEvent = {
           type: event.type as any,
           round: event.round,
+          messageId: event.messageId,
           content: event.content,
           tool: event.tool,
           args: event.args,
@@ -751,7 +853,7 @@ export function useChatSession() {
             events.push(step)
             messageLogs.set(aid, { events, loading: false, loaded: true })
           }
-          scrollToBottom()
+          if (autoScrollGuard.shouldScrollForUserMessage(ts.userMessageId)) scrollToBottom()
           return
         }
         // 事件写入该任务的独立缓冲
@@ -762,7 +864,7 @@ export function useChatSession() {
           agentEventsRaw = ts._eventsRaw
           scheduleStreamFlush()
         }
-        scrollToBottom()
+        if (autoScrollGuard.shouldScrollForUserMessage(ts.userMessageId)) scrollToBottom()
       },
       onDone: async () => {
         if (currentSessionId.value !== sessionId) return
@@ -772,6 +874,8 @@ export function useChatSession() {
         ts.streaming = false
         taskStreamStates.delete(messageId)
         taskToUserMsgId.delete(messageId)
+
+        taskToAssistantMsgId.delete(messageId)
         if (activeMessageId.value === messageId) {
           activeMessageId.value = 0
           currentMessageId.value = 0
@@ -788,7 +892,7 @@ export function useChatSession() {
         await loadUserMessages()
         await loadSelectedSteps()
         await loadRunningTasks()
-        scrollToBottom()
+        if (autoScrollGuard.shouldScrollForUserMessage(ts.userMessageId)) scrollToBottom()
       },
       onUnavailable: () => {
         console.log('[Live] 任务不存在，退回轮询:', messageId)
@@ -854,6 +958,17 @@ export function useChatSession() {
       return liveTargetAssistantId
     }
 
+    // session 级回放同样以服务端 messageId 为准，避免等待任务唤醒后步骤写到错误的助手消息上。
+    const bindSessionAssistantMessageId = (eventMessageId?: number) => {
+      if (eventMessageId == null || eventMessageId <= 0) return
+      liveTargetAssistantId = eventMessageId
+      const runningId = runningUserMessageId.value
+      const targetUid = runningId != null ? runningId : userMessages.value[selectedUserIndex.value ?? -1]?.id
+      if (targetUid == null) return
+      const idx = userMessages.value.findIndex(m => m.id === targetUid)
+      if (idx >= 0) userMessages.value[idx].assistantMessageId = eventMessageId
+    }
+
     liveSubs.set('__session__', api.subscribeLive(targetSessionId, {
       onOpen: () => {
         if (currentSessionId.value !== targetSessionId) return
@@ -869,9 +984,11 @@ export function useChatSession() {
       onAgent: (event) => {
         if (currentSessionId.value !== targetSessionId) return
         if (event.type === 'final_text') return
+        bindSessionAssistantMessageId(event.messageId)
         const step: AgentStepEvent = {
           type: event.type as any,
           round: event.round,
+          messageId: event.messageId,
           content: event.content,
           tool: event.tool,
           args: event.args,
@@ -887,12 +1004,12 @@ export function useChatSession() {
             events.push(step)
             messageLogs.set(aid, { events, loading: false, loaded: true })
           }
-          scrollToBottom()
+          if (autoScrollGuard.shouldScrollForAgentEvent(event)) scrollToBottom()
           return
         }
         agentEventsRaw.push(step)
         scheduleStreamFlush()
-        scrollToBottom()
+        if (autoScrollGuard.shouldScrollForAgentEvent(event)) scrollToBottom()
       },
       onDone: async () => {
         if (currentSessionId.value !== targetSessionId) return
@@ -901,7 +1018,11 @@ export function useChatSession() {
         await loadHistory()
         await loadUserMessages()
         await loadSelectedSteps()
-        scrollToBottom()
+        if (autoScrollGuard.selectedIsExecuted() && activeMessageId.value === 0) {
+          // 当前查看的是已执行历史，会话级任务完成后不抢动步骤区滚动条。
+        } else {
+          scrollToBottom()
+        }
       },
       onUnavailable: () => {
         console.log('[Live] 无活跃任务，退回轮询')
@@ -932,22 +1053,46 @@ export function useChatSession() {
       try {
         const session = await api.getHistory(targetSessionId)
         if (!session?.messages?.length) return
-        const msgs = session.messages
-        const lastMsg = msgs[msgs.length - 1]
+
         // 完成判定必须基于 done / final_text 事件。
         // 不能用 content 非空判断：流式过程中后端会持续写入助手消息内容，
         // 会导致任务还在运行时就被判定为完成、停止轮询，页面从此不再刷新。
-        const lastSummary = session.logSummary?.[lastMsg.id]
-        if (
-          lastMsg.role === 'assistant' &&
-          (lastSummary?.hasDone || lastSummary?.hasFinalText || lastSummary?.hasStopped)
-        ) {
+        //
+        // 服务重启恢复场景：最后一条消息可能仍是用户消息（新的助手消息尚未创建），
+        // 此时只看最后一条会永远判定「未完成」，轮询空转到上限且步骤区一直空白。
+        // 因此改为：检查所有 running 队列项，只要存在未完成的就继续轮询并刷新步骤。
+        const runningItems = messageQueue.value.filter(
+          (item) => item.state === 'running' && item.messageId
+        )
+        let allDone = true
+        for (const item of runningItems) {
+          const userMsg = session.messages.find((m: any) => m.id === item.messageId)
+          const assistantId = userMsg?.assistantMessageId
+          if (!assistantId || assistantId <= 0) {
+            allDone = false
+            break
+          }
+          const summary = session.logSummary?.[assistantId]
+          const finished = !!(summary?.hasDone || summary?.hasFinalText || summary?.hasStopped)
+          if (!finished) {
+            allDone = false
+            break
+          }
+        }
+
+        // 即便尚未全部完成，也要刷新一次步骤，确保恢复执行后新产生的步骤能及时展示。
+        await loadHistory()
+        await loadUserMessages()
+        await loadSelectedSteps()
+
+        if (runningItems.length === 0 || allDone) {
           console.log('[Polling] 检测到任务完成')
           stopPolling()
-          await loadHistory()
-          await loadUserMessages()
-          await loadSelectedSteps()
-          scrollToBottom()
+          if (autoScrollGuard.selectedIsExecuted() && activeMessageId.value === 0) {
+            // 当前查看的是已执行历史，后台轮询完成不抢动步骤区滚动条。
+          } else {
+            scrollToBottom()
+          }
           message.success('后台任务已完成')
         }
       } catch (e) {
@@ -1019,7 +1164,7 @@ export function useChatSession() {
       for (const item of runningQueueItems) {
         if (item.messageId) {
           if (!taskToUserMsgId.has(item.messageId)) {
-            const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id ?? Date.now()
+            const uid = allUserMessages.value.find(m => m.id === item.messageId)?.id ?? allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id ?? Date.now()
             taskToUserMsgId.set(item.messageId, uid)
             const ts = createEmptyTaskState(uid)
             ts.streaming = true
@@ -1035,7 +1180,7 @@ export function useChatSession() {
       if (activeRunningTasks.length > 0) {
         for (const rt of activeRunningTasks) {
           if (!taskToUserMsgId.has(rt.messageId)) {
-            const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id
+            const uid = allUserMessages.value.find(m => m.id === rt.messageId)?.id ?? allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id
             if (uid) {
               taskToUserMsgId.set(rt.messageId, uid)
               const ts = createEmptyTaskState(uid)
@@ -1278,9 +1423,13 @@ export function useChatSession() {
         allUserMessages.value = session.messages
           .filter((m: any) => m.role === 'user')
           .map((m: any) => {
-            const nextAssistant = session.messages.find(
-              (am: any) => am.role === 'assistant' && am.id > m.id
-            )
+            // 后端按 parent_id 绑定的真实助手消息优先。
+            // 排队/跳过等待场景下，助手消息创建顺序可能和用户消息顺序不同，不能按相邻 ID 猜。
+            const nextAssistant = m.assistantMessageId != null
+              ? session.messages.find((am: any) => am.id === m.assistantMessageId)
+              : session.messages.find(
+                  (am: any) => am.role === 'assistant' && am.id > m.id
+                )
             // 「已执行」= 智能体循环真正结束（done 事件）或产出了最终回答（final_text）。
             // 不能用「有任意执行日志」判断：首条 think 日志在任务刚开始时就会写入，
             // 会把正在运行的对话误标为已执行。
@@ -1427,20 +1576,31 @@ export function useChatSession() {
         // 多任务场景下，等待中任务还没有助手消息，导致两个用户消息连续出现。
         // 为第一个用户消息创建占位助手消息（负 id），让步骤区域能正常展示，
         // 任务开始执行后 ChatStream 创建真实助手消息，下次 loadHistory 会替换掉占位。
+        //
+        // 注意：服务重启恢复时，被中断的用户消息本身已经有 assistant 子消息（只是被标记 stopped），
+        // 此时不能插入负 id 占位，否则会覆盖真实的 assistantMessageId，导致点击后按占位 id
+        // 请求历史日志（assistantId < 0 直接 return），步骤区空白。
+        // 因此只在「该用户消息确实没有任何助手消息」时才补占位。
         for (let i = 0; i < displayMessages.value.length - 1; i++) {
           const curr = displayMessages.value[i]
           const next = displayMessages.value[i + 1]
           if (curr.role === 'user' && next?.role === 'user') {
-            // 为等待中任务创建占位助手消息（与末尾 hasIncompleteTask 逻辑一致）
-            if (curr.id != null) {
-              displayMessages.value.splice(i + 1, 0, {
-                id: -curr.id,
-                role: 'assistant',
-                content: '',
-                hasAgentEvents: true,
-              })
-            } else {
-              displayMessages.value.splice(i + 1, 0, { role: 'assistant', content: '' })
+            const userMsg = curr.id != null
+              ? userMessages.value.find((m) => m.id === curr.id)
+              : undefined
+            const hasAssistant = userMsg?.assistantMessageId != null && userMsg.assistantMessageId > 0
+            if (!hasAssistant) {
+              // 为等待中任务创建占位助手消息（与末尾 hasIncompleteTask 逻辑一致）
+              if (curr.id != null) {
+                displayMessages.value.splice(i + 1, 0, {
+                  id: -curr.id,
+                  role: 'assistant',
+                  content: '',
+                  hasAgentEvents: true,
+                })
+              } else {
+                displayMessages.value.splice(i + 1, 0, { role: 'assistant', content: '' })
+              }
             }
             i++
           }
@@ -1578,9 +1738,19 @@ export function useChatSession() {
       }
     }
     if (assistantId == null) return
-    // 负数 id 是「运行中任务尚未落库」的占位助手消息，实时步骤由 SSE 直接写入 messageLogs，
-    // 不需要也不应该向后端请求历史日志。
-    if (assistantId < 0) return
+    // 负数 id 是「运行中任务尚未落库」的占位助手消息。
+    //
+    // 服务重启恢复场景下，前端可能尚未建立 SSE 订阅（live 快照 404 后回退轮询），
+    // 此时若直接 return，步骤区会一直空白。因此先尝试在 displayMessages 里查找
+    // 该用户消息紧邻的真实助手消息（id > 0）作为兜底；确实找不到才放弃。
+    if (assistantId < 0) {
+      const userIdx = displayMessages.value.findIndex(
+        (m) => m.role === 'user' && m.id != null && m.id === item.id
+      )
+      const next = userIdx >= 0 ? displayMessages.value[userIdx + 1] : undefined
+      if (next?.role !== 'assistant' || next.id == null || next.id <= 0) return
+      assistantId = next.id
+    }
     await loadMessageLogs(assistantId)
   }
 
@@ -1984,7 +2154,7 @@ export function useChatSession() {
         if (item.messageId) {
           // 确保 taskToUserMsgId 和 taskStreamStates 已初始化
           if (!taskToUserMsgId.has(item.messageId)) {
-            const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id ?? Date.now()
+            const uid = allUserMessages.value.find(m => m.id === item.messageId)?.id ?? allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id ?? Date.now()
             taskToUserMsgId.set(item.messageId, uid)
             const ts = createEmptyTaskState(uid)
             ts.streaming = true
@@ -2000,7 +2170,7 @@ export function useChatSession() {
         for (const rt of activeRunningTasks) {
           // 确保 taskToUserMsgId 和 taskStreamStates 已初始化
           if (!taskToUserMsgId.has(rt.messageId)) {
-            const uid = allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id
+            const uid = allUserMessages.value.find(m => m.id === rt.messageId)?.id ?? allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id
             if (uid) {
               taskToUserMsgId.set(rt.messageId, uid)
               const ts = createEmptyTaskState(uid)

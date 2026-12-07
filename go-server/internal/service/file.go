@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -133,4 +134,198 @@ func AssertSafePath(filePath string, allowedDirs []string, generalMode bool) err
 		}
 	}
 	return fmt.Errorf("路径 %s 不在允许的目录范围内", filePath)
+}
+
+// ======================== 文件/目录操作 ========================
+
+// DeletePath 删除文件或目录（目录递归删除）
+func DeletePath(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("缺少必填参数: path")
+	}
+	abs := ResolvePath(path)
+	return os.RemoveAll(abs)
+}
+
+// copyDir 递归复制目录
+func copyDir(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		s := filepath.Join(src, entry.Name())
+		d := filepath.Join(dst, entry.Name())
+		if entry.IsDir() {
+			if err := copyDir(s, d); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := copyFile(s, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyFile 复制单个文件
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, err = io.Copy(out, in)
+	return err
+}
+
+// resolveTargetPath 计算粘贴/复制/移动的目标路径
+func resolveTargetPath(src, destDir string) (string, string, error) {
+	if strings.TrimSpace(src) == "" || strings.TrimSpace(destDir) == "" {
+		return "", "", fmt.Errorf("缺少必填参数: path 或 destDir")
+	}
+	srcAbs := ResolvePath(src)
+	if _, err := os.Lstat(srcAbs); err != nil {
+		return "", "", err
+	}
+	destAbs := ResolvePath(destDir)
+	dir := destAbs
+	if info, err := os.Stat(destAbs); err == nil && !info.IsDir() {
+		// destDir 实际传成文件时，落到其父目录
+		dir = filepath.Dir(destAbs)
+	}
+	target := filepath.Join(dir, filepath.Base(srcAbs))
+	if strings.EqualFold(filepath.Clean(srcAbs), filepath.Clean(target)) {
+		return "", "", fmt.Errorf("源路径和目标路径相同")
+	}
+	if _, err := os.Lstat(target); err == nil {
+		return "", "", fmt.Errorf("目标已存在: %s", target)
+	} else if !os.IsNotExist(err) {
+		return "", "", err
+	}
+	return srcAbs, target, nil
+}
+
+// CopyPath 复制文件或目录到目标目录，返回实际写入路径
+func CopyPath(src, destDir string) (string, error) {
+	srcAbs, target, err := resolveTargetPath(src, destDir)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(srcAbs)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		if err := copyDir(srcAbs, target); err != nil {
+			return "", err
+		}
+	} else {
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return "", err
+		}
+		if err := copyFile(srcAbs, target); err != nil {
+			return "", err
+		}
+	}
+	return target, nil
+}
+
+// MovePath 移动文件或目录到目标目录，返回实际写入路径
+func MovePath(src, destDir string) (string, error) {
+	srcAbs, target, err := resolveTargetPath(src, destDir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Rename(srcAbs, target); err == nil {
+		return target, nil
+	}
+	// Windows 跨盘或文件系统限制时退化为复制 + 删除
+	info, err := os.Stat(srcAbs)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		if err := copyDir(srcAbs, target); err != nil {
+			return "", err
+		}
+	} else {
+		if err := copyFile(srcAbs, target); err != nil {
+			return "", err
+		}
+	}
+	if err := os.RemoveAll(srcAbs); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// RenamePath 重命名文件或目录，返回新路径
+func RenamePath(path, newName string) (string, error) {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(newName) == "" {
+		return "", fmt.Errorf("缺少必填参数: path 或 newName")
+	}
+	newName = strings.TrimSpace(newName)
+	if newName == "." || newName == ".." || strings.ContainsAny(newName, `\/`) {
+		return "", fmt.Errorf("非法的新名称: %s", newName)
+	}
+	srcAbs := ResolvePath(path)
+	if _, err := os.Lstat(srcAbs); err != nil {
+		return "", err
+	}
+	target := filepath.Join(filepath.Dir(srcAbs), newName)
+	if strings.EqualFold(filepath.Clean(srcAbs), filepath.Clean(target)) {
+		return "", fmt.Errorf("新名称与原名称相同")
+	}
+	if _, err := os.Lstat(target); err == nil {
+		return "", fmt.Errorf("目标已存在: %s", target)
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := os.Rename(srcAbs, target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// MkdirPath 在指定目录下新建文件夹，返回新路径
+func MkdirPath(parentDir, name string) (string, error) {
+	if strings.TrimSpace(parentDir) == "" || strings.TrimSpace(name) == "" {
+		return "", fmt.Errorf("缺少必填参数: parentDir 或 name")
+	}
+	name = strings.TrimSpace(name)
+	if name == "." || name == ".." || strings.ContainsAny(name, `\/`) {
+		return "", fmt.Errorf("非法的文件夹名称: %s", name)
+	}
+	parentAbs := ResolvePath(parentDir)
+	target := filepath.Join(parentAbs, name)
+	if _, err := os.Lstat(target); err == nil {
+		return "", fmt.Errorf("目标已存在: %s", target)
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return "", err
+	}
+	return target, nil
 }

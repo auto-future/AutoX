@@ -62,7 +62,7 @@ AutoX 调度结果：
 |------|--------|
 | 🤖 **AI 智能体对话** | ReAct 决策循环，Function Calling 工具调用，SSE 流式输出，支持上下文自动归档 |
 | 📁 **工作区管理** | 本地项目目录浏览、文件读写、代码编辑（Monaco Editor）、语义搜索 |
-| 🔍 **代码语义检索** | 基于 BGE 向量模型，支持代码块、对话历史、变更记录的多维度语义检索 |
+| 🔍 **代码语义检索** | 基于 Embedding 向量模型，支持代码块、对话历史、变更记录的多维度语义检索 |
 | 🗄️ **数据库管理** | 可视化管理 MySQL、PostgreSQL、SQLite、达梦等数据库 |
 | 🖥️ **服务器 & SSH** | 服务器资产管理、Web SSH 终端、远程命令执行与历史追踪 |
 | 🔌 **MCP Server** | 接入 Model Context Protocol 生态，扩展 AI 工具能力边界 |
@@ -82,7 +82,7 @@ AutoX 调度结果：
                            │ HTTP / WebSocket
 ┌──────────────────────────▼──────────────────────────────────┐
 │                        后端 (Go Server)                      │
-│  net/http · SQLite · WebSocket · SSH · BGE Embedding        │
+│  net/http · SQLite · WebSocket · SSH · Embedding            │
 │        MCP SDK · Wails Runtime (Desktop Mode)               │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -96,7 +96,7 @@ AutoX 调度结果：
 | 后端语言 | Go 1.26+ | 纯 Go 实现，零 CGO 依赖 |
 | 数据库 | SQLite (modernc.org/sqlite) | 嵌入式，交叉编译友好 |
 | 桌面框架 | Wails v2 | Go + Web 技术构建原生桌面应用 |
-| 向量检索 | BGE (multilingual-e5-small / bge-m3) | ONNX 本地推理或 HTTP 服务调用 |
+| 向量检索 | Embedding (multilingual-e5-small / bge-m3) | ONNX 本地推理或 HTTP 服务调用 |
 | 协议支持 | MCP (Model Context Protocol) | 标准化 AI 工具扩展协议 |
 
 ### 🧠 智能体架构设计
@@ -214,7 +214,7 @@ AutoX/
 │   │   └── db/               # 数据库连接
 │   ├── desktop/              # Wails 桌面端入口
 │   └── main.go               # 服务端入口
-├── bge-models/               # 本地 Embedding 模型
+├── embedding/                # 本地 Embedding 模型
 └── acm-config.json           # 全局配置文件
 ```
 

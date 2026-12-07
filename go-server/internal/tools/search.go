@@ -97,6 +97,8 @@ func searchChat(query, sessionID string, limit int, includeCurrent bool) string 
 				return "观察"
 			case "error":
 				return "错误"
+			case "tool_result":
+				return "工具结果"
 			case "final_text":
 				return "最终结果"
 			default:
@@ -109,14 +111,28 @@ func searchChat(query, sessionID string, limit int, includeCurrent bool) string 
 		fmt.Fprintf(&b, "--- 执行步骤 (%d 条) ---\n", len(steps))
 		for i, s := range steps {
 			fmt.Fprintf(&b, "\n[%d] %s (第 %d 轮, %s)\n", i+1, roleLabel(s.EventType), s.Round, s.CreatedAt)
-			if s.ToolName != "" {
-				fmt.Fprintf(&b, "工具: %s\n", s.ToolName)
+			if name := anyToString(s.ToolName); name != "" {
+				fmt.Fprintf(&b, "工具: %s\n", name)
 			}
-			if s.Content != "" {
-				fmt.Fprintf(&b, "内容: %s\n", truncateRunes(s.Content, 500))
+			// tool_result 步骤：优先输出结构化识别结果（状态/操作/关键词/文件/存储状态），
+			// 而不是原始 Result——原始结果在 stored=false 时已被丢弃，输出它只会误导。
+			if s.EventType == "tool_result" {
+				if meta := decodeToolResultMeta(anyToString(s.ResultMeta)); meta != nil {
+					b.WriteString(meta.ToContextText())
+					// 仅当原始结果确实已存储时才回填，避免把「已丢弃」误当成「空结果」
+					if meta.Stored {
+						if raw := anyToString(s.Result); raw != "" {
+							fmt.Fprintf(&b, "- 原始结果: %s\n", truncateRunes(raw, 1500))
+						}
+					}
+					continue
+				}
 			}
-			if s.Result != "" {
-				fmt.Fprintf(&b, "结果: %s\n", truncateRunes(s.Result, 1000))
+			if c := anyToString(s.Content); c != "" {
+				fmt.Fprintf(&b, "内容: %s\n", truncateRunes(c, 500))
+			}
+			if r := anyToString(s.Result); r != "" {
+				fmt.Fprintf(&b, "结果: %s\n", truncateRunes(r, 1000))
 			}
 		}
 	}
@@ -383,4 +399,34 @@ func orEmptyAny(v any) string {
 		return orEmpty(s)
 	}
 	return "(无)"
+}
+
+// anyToString 把 sql.NullString / []byte / string 统一成 string，空值返回 ""。
+// dao.ExecutionLog 的字段类型是 any（可能是 nil、string、[]byte），直接 != "" 比较恒为 true，
+// 必须先归一化，否则会把空值当成有内容输出。
+func anyToString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+// decodeToolResultMeta 把 execution_logs.result_meta 的 JSON 字符串还原为 ToolResultMeta。
+// 解析失败返回 nil，调用方回退到原始 result 展示。
+func decodeToolResultMeta(raw string) *service.ToolResultMeta {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	var meta service.ToolResultMeta
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return nil
+	}
+	return &meta
 }

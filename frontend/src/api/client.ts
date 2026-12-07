@@ -58,6 +58,8 @@ export interface SystemConfigState {
   defaultWorkspace: string
   /** 数据存储默认根目录：文件读写工具解析相对路径的基准目录 */
   dataRoot: string
+  /** 是否启用 LLM 对工具结果做结构化识别（tool_result step），未配置时默认开启 */
+  toolResultLLM?: boolean
   bootstrapPath: string
   dataDirFromEnv: boolean
   dataDirNeedRestart: boolean
@@ -342,7 +344,7 @@ export const api = {
     return data
   },
 
-  async saveSystemConfig(payload: { defaultWorkspace?: string; dataRoot?: string; dataDir?: string }): Promise<{
+  async saveSystemConfig(payload: { defaultWorkspace?: string; dataRoot?: string; dataDir?: string; toolResultLLM?: boolean }): Promise<{
     ok: boolean
     needRestart: boolean
     config: SystemConfigState
@@ -369,7 +371,7 @@ export const api = {
     onText: (text: string) => void
     onRetrieval?: (info: { matchedChunks: number; services: string[]; chains: number }) => void
     onTool?: (event: { type: string; tool: string; args?: Record<string, unknown>; result?: string; error?: string }) => void
-    onAgent?: (event: { type: string; round: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
+    onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
     onTaskInfo?: (info: { messageId: number; state: string; dependsOnMessage?: number; evaluation?: string; evalNote?: string }) => void
     onTaskQueued?: (info: { message: string; reason: string }) => void
     onDone: () => void
@@ -451,7 +453,7 @@ export const api = {
    * 导致后续 EventSource 排队、永远连不上（表现为「SSE 没重新连上」）。
    */
   subscribeLive(sessionId: string, handlers: {
-    onAgent?: (event: { type: string; round: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
+    onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
     onDone?: () => void
     onUnavailable?: () => void
     onError?: (err: string) => void
@@ -538,7 +540,7 @@ export const api = {
    * 多任务并行时各任务的事件互不干扰。
    */
   subscribeTaskLive(messageId: number, handlers: {
-    onAgent?: (event: { type: string; round: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
+    onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
     onDone?: () => void
     onUnavailable?: () => void
     onError?: (err: string) => void
@@ -1213,7 +1215,7 @@ export const api = {
 
   /** 获取所有任务列表（含 token 统计） */
   async getTasks(limit?: number): Promise<{
-    messageId: number; sessionId: string; userInput: string; state: string;
+    messageId: number; assistantMessageId?: number; sessionId: string; userInput: string; state: string;
     dependsOn?: number; projectGroup?: string; evalNote?: string;
     createdAt: string; startedAt?: string; finishedAt?: string;
     totalRounds: number;

@@ -75,6 +75,89 @@ func handleFileContentPut(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"success": true})
 }
 
+func handleFileDelete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := service.DeletePath(body.Path); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"success": true})
+}
+
+func handleFileCopy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Src     string `json:"src"`
+		DestDir string `json:"destDir"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target, err := service.CopyPath(body.Src, body.DestDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"target": target})
+}
+
+func handleFileMove(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Src     string `json:"src"`
+		DestDir string `json:"destDir"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target, err := service.MovePath(body.Src, body.DestDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"target": target})
+}
+
+func handleFileRename(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path    string `json:"path"`
+		NewName string `json:"newName"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target, err := service.RenamePath(body.Path, body.NewName)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"target": target})
+}
+
+func handleFileMkdir(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ParentDir string `json:"parentDir"`
+		Name      string `json:"name"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target, err := service.MkdirPath(body.ParentDir, body.Name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"target": target})
+}
+
 // ======================== Git ========================
 
 func gitDirFrom(r *http.Request) string {

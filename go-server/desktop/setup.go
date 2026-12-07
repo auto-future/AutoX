@@ -1,4 +1,4 @@
-// 桌面端首次启动配置向导。
+﻿// 桌面端首次启动配置向导。
 // 首次运行时展示独立配置页，用户依次配置数据目录、LLM 提供商、下载 Embedding 模型后进入主界面。
 package main
 
@@ -33,7 +33,7 @@ func handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		"firstRun":   isFirstRun(),
 		"dataDir":    config.DataDir,
 		"hasModel":   true,
-		"modelsDir":  config.BGEModelsDir(),
+		"modelsDir":  config.EmbeddingDir(),
 		"appDir":     config.AppDir,
 		"appVersion": Version,
 	})
@@ -80,7 +80,7 @@ func (a *app) serveSetupPage(w http.ResponseWriter, r *http.Request) {
 	html = replaceFirst(html, "{{APP_VERSION}}", Version)
 	html = replaceFirst(html, "{{DATA_DIR}}", jsStringEscape(config.DataDir))
 	html = replaceFirst(html, "{{HAS_MODEL}}", "true")
-	html = replaceFirst(html, "{{MODELS_DIR}}", jsStringEscape(config.BGEModelsDir()))
+	html = replaceFirst(html, "{{MODELS_DIR}}", jsStringEscape(config.EmbeddingDir()))
 	_, _ = w.Write([]byte(html))
 }
 

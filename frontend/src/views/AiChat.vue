@@ -107,7 +107,7 @@
               返回对话
             </a-button>
           </div>
-          <div class="editor-steps-body">
+          <div ref="editorStepsRef" class="editor-steps-body">
             <div v-if="compactSteps.length === 0" class="editor-steps-empty">暂无执行步骤</div>
             <div v-for="(ev, i) in compactSteps" :key="`editor-step-${i}`" class="editor-step-row">
               <span class="editor-step-round">{{ ev.round ? `R${ev.round}` : '·' }}</span>
@@ -148,7 +148,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import WorkspacePanel from '@/components/chat/WorkspacePanel.vue'
 import FilePreviewModal from '@/components/chat/FilePreviewModal.vue'
 import CodeEditorPanel from '@/components/chat/CodeEditorPanel.vue'
@@ -260,6 +260,25 @@ const {
 
 void displayMessages
 
+const editorStepsRef = ref<HTMLElement | null>(null)
+
+/** 将编辑器右侧步骤区域滚动到底部（等待 DOM 渲染完成后执行） */
+function scrollEditorStepsToBottom() {
+  nextTick(() => {
+    // 双帧保障：v-else 分支刚挂载时，首帧 scrollHeight 可能尚未稳定
+    requestAnimationFrame(() => {
+      const el = editorStepsRef.value
+      if (!el) return
+      el.scrollTop = el.scrollHeight
+    })
+  })
+}
+
+// 需求：代码编辑器打开时，步骤区域自动滚动到最下面
+watch(editorVisible, (visible) => {
+  if (visible) scrollEditorStepsToBottom()
+})
+
 /** 编辑器模式下的精简步骤：优先流式步骤，其次当前选中消息历史日志 */
 const compactSteps = computed(() => {
   if (agentEvents.value.length > 0) return agentEvents.value.slice(-80)
@@ -269,6 +288,14 @@ const compactSteps = computed(() => {
   const logs = selected?.id ? getMessageLogs(selected.id) : undefined
   return (logs?.events || []).slice(-80)
 })
+
+// 编辑器打开期间步骤有新增时，保持滚动条贴底（不影响对话视图）
+watch(
+  () => compactSteps.value.length,
+  () => {
+    if (editorVisible.value) scrollEditorStepsToBottom()
+  },
+)
 
 function stepTypeLabel(type: string): string {
   const map: Record<string, string> = {

@@ -178,3 +178,102 @@ func TestStreamStepAccumulator_ParseErrorCallbackCollected(t *testing.T) {
 		t.Fatalf("parse error should still be aggregated into think text; texts=%q", texts)
 	}
 }
+
+func TestStreamStepAccumulator_ThinkTextWithoutBareFenceDelimiters(t *testing.T) {
+	var steps []ParsedStep
+	var texts []string
+
+	acc := NewStreamStepAccumulator(
+		func(s ParsedStep) { steps = append(steps, s) },
+		func(s string) { texts = append(texts, s) },
+	)
+
+	// LLM 把普通思考外层包了无语言标记的 markdown fence，前端不应该收到单独的 ``` 行。
+	stream := "```\n" +
+		"我正在分析这个问题\n" +
+		"```\n" +
+		"```step\n{\"name\":\"searchMemory\",\"input\":{\"query\":\"AutoX\"}}\n```\n"
+
+	for _, r := range stream {
+		acc.Feed(string(r))
+	}
+	acc.Flush()
+
+	if len(steps) != 1 {
+		t.Fatalf("steps count = %d, want 1; texts=%q", len(steps), texts)
+	}
+	if len(texts) != 1 {
+		t.Fatalf("text callbacks count = %d, want 1; texts=%q", len(texts), texts)
+	}
+	if strings.Contains(texts[0], "```") {
+		t.Fatalf("bare fence delimiter leaked into think text: %q", texts[0])
+	}
+	if !strings.Contains(texts[0], "我正在分析这个问题") {
+		t.Fatalf("think text missing content: %q", texts[0])
+	}
+}
+
+func TestStreamStepAccumulator_BareFencesBeforeEveryToolCallRemoved(t *testing.T) {
+	var steps []ParsedStep
+	var texts []string
+
+	acc := NewStreamStepAccumulator(
+		func(s ParsedStep) { steps = append(steps, s) },
+		func(s string) { texts = append(texts, s) },
+	)
+
+	// 模拟用户描述的问题：每次工具调用前模型都单独输出一行 ```。
+	stream := "```\n" +
+		"分析第一段\n" +
+		"```\n" +
+		"```step\n{\"name\":\"searchMemory\",\"input\":{\"query\":\"AutoX\"}}\n```\n" +
+		"```\n" +
+		"分析第二段\n" +
+		"```json\n{\"ok\":true}\n```\n" +
+		"```\n" +
+		"```step\n{\"name\":\"finish_task\",\"input\":{\"output\":\"done\"}}\n```\n" +
+		"```\n"
+
+	for _, r := range stream {
+		acc.Feed(string(r))
+	}
+	acc.Flush()
+
+	if len(steps) != 2 {
+		t.Fatalf("steps count = %d, want 2; texts=%q", len(steps), texts)
+	}
+	if len(texts) != 1 {
+		t.Fatalf("text callbacks count = %d, want 1; texts=%q", len(texts), texts)
+	}
+
+	joined := texts[0]
+	if strings.TrimSpace(joined) == "```" {
+		t.Fatalf("think text contains only a bare fence delimiter: %q", joined)
+	}
+	inLanguageCodeBlock := false
+	for _, line := range strings.Split(joined, "\n") {
+		trimmed := strings.TrimSpace(line)
+		isFence, lang, isClose := parseFenceLine(trimmed)
+		if !isFence {
+			continue
+		}
+		if lang != "" {
+			inLanguageCodeBlock = true
+			continue
+		}
+		if isClose && inLanguageCodeBlock {
+			inLanguageCodeBlock = false
+			continue
+		}
+		t.Fatalf("unexpected bare fence delimiter leaked into think text: %q", joined)
+	}
+
+	for _, want := range []string{"分析第一段", "分析第二段", "```json\n{\"ok\":true}\n```"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("aggregated text missing %q: %q", want, joined)
+		}
+	}
+	if strings.Contains(joined, "searchMemory") || strings.Contains(joined, "finish_task") {
+		t.Fatalf("unexpected step content leaked into text: %q", joined)
+	}
+}

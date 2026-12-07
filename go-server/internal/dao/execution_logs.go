@@ -30,6 +30,13 @@ type ExecutionLogRow struct {
 	StartedAt   any    `json:"startedAt"`
 	CompletedAt any    `json:"completedAt"`
 	CreatedAt   string `json:"createdAt"`
+
+	// ===== tool_result 专用（历史回放时前端据此渲染结构化卡片）=====
+	ResultStored   any `json:"resultStored"`   // 原始结果是否已存储（false 时无法检索，需重新读取）
+	ResultSummary  any `json:"resultSummary"`  // 结果摘要
+	ResultKeywords any `json:"resultKeywords"` // 关键词（JSON 数组字符串）
+	ResultFiles    any `json:"resultFiles"`    // 涉及文件（JSON 数组字符串）
+	ResultMeta     any `json:"resultMeta"`     // 其它元信息（JSON 对象字符串）
 }
 
 // ExecutionLogQuery 全局日志查询条件
@@ -346,15 +353,18 @@ func GetExecutionLogByID(id int64) (*ExecutionLogRow, error) {
 		return nil, err
 	}
 	row := d.QueryRow(`SELECT id, session_id, message_id, event_type, round, content, tool_name, tool_args,
-		description, status, result, error, total_rounds, started_at, completed_at, created_at
+		description, status, result, error, total_rounds, started_at, completed_at, created_at,
+		result_stored, result_summary, result_keywords, result_files, result_meta
 		FROM execution_logs WHERE id = ?`, id)
 
 	var r ExecutionLogRow
 	var content, toolName, toolArgs, description, status, result, errText, startedAt, completedAt sql.NullString
-	var totalRounds sql.NullInt64
+	var totalRounds, resultStored sql.NullInt64
+	var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
 	err = row.Scan(&r.ID, &r.SessionID, &r.MessageID, &r.EventType, &r.Round,
 		&content, &toolName, &toolArgs, &description, &status, &result, &errText,
-		&totalRounds, &startedAt, &completedAt, &r.CreatedAt)
+		&totalRounds, &startedAt, &completedAt, &r.CreatedAt,
+		&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -373,5 +383,15 @@ func GetExecutionLogByID(id int64) (*ExecutionLogRow, error) {
 	}
 	r.StartedAt = nullStr(startedAt)
 	r.CompletedAt = nullStr(completedAt)
+
+	// tool_result 专用列：历史日志（新增列之前写入）为 NULL，此时保持 nil，
+	// 前端据 resultStored == nil 判定「非 tool_result 步骤」，不渲染结构化卡片。
+	if resultStored.Valid {
+		r.ResultStored = resultStored.Int64 != 0
+	}
+	r.ResultSummary = nullStr(resultSummary)
+	r.ResultKeywords = nullStr(resultKeywords)
+	r.ResultFiles = nullStr(resultFiles)
+	r.ResultMeta = nullStr(resultMeta)
 	return &r, nil
 }

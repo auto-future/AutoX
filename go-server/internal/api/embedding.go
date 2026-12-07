@@ -1,7 +1,7 @@
-// Package api — Embedding 配置管理与模型下载。
+﻿// Package api — Embedding 配置管理与模型下载。
 //
 // 提供 embedding 服务的 endpoint / model / apiKey 配置读写、连通性测试、
-// 内置 ONNX 模型（bge-small-zh-v1.5）就绪状态查询。
+// 内置 ONNX 模型（multilingual-e5-small）就绪状态查询。
 package api
 
 import (
@@ -24,9 +24,9 @@ import (
 )
 
 // DefaultBuiltinModel 内置模型名称
-const DefaultBuiltinModel = "bge-small-zh-v1.5"
+const DefaultBuiltinModel = "multilingual-e5-small"
 
-// minONNXModelSize 内置 bge-small-zh-v1.5 ONNX 约 95MB；低于 8MB 基本可判定为模型文件缺失或损坏
+// minONNXModelSize 内置 multilingual-e5-small ONNX；低于 8MB 基本可判定为模型文件缺失或损坏
 const minONNXModelSize = 8 * 1024 * 1024
 
 // ======================== 配置读写 ========================
@@ -52,7 +52,7 @@ func handleEmbeddingConfigGet(w http.ResponseWriter, r *http.Request) {
 		"apiKey":    cfg.APIKey,
 		"available": engine.Available(),
 		"dimension": engine.Dimension(),
-		"modelsDir": config.BGEModelsDir(),
+		"modelsDir": config.EmbeddingDir(),
 		"hasModel":  IsBuiltinModelDownloaded(),
 		"models": map[string]any{
 			DefaultBuiltinModel: map[string]any{
@@ -251,7 +251,7 @@ func handleEmbeddingDownloadStatus(w http.ResponseWriter, r *http.Request) {
 
 // downloadBuiltinModel 后台下载内置模型
 func downloadBuiltinModel() {
-	modelDir := filepath.Join(config.BGEModelsDir(), DefaultBuiltinModel)
+	modelDir := filepath.Join(config.EmbeddingDir(), DefaultBuiltinModel)
 	if err := os.MkdirAll(modelDir, 0o755); err != nil {
 		updateDownloadStatus(true, false, "", 0, 0, "创建目录失败: "+err.Error())
 		return
@@ -398,7 +398,7 @@ func updateDownloadStatus(isErr, done bool, file string, total, current int64, e
 
 // IsBuiltinModelDownloaded 检查内置模型是否已下载完成
 func IsBuiltinModelDownloaded() bool {
-	modelDir := filepath.Join(config.BGEModelsDir(), DefaultBuiltinModel)
+	modelDir := filepath.Join(config.EmbeddingDir(), DefaultBuiltinModel)
 	for _, mf := range builtinModelFiles {
 		path := filepath.Join(modelDir, mf.localPath)
 		info, err := os.Stat(path)

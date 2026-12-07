@@ -62,7 +62,7 @@ AutoX scheduling result:
 |--------|-------------|
 | 🤖 **AI Agent Chat** | ReAct decision loop, Function Calling tool invocation, SSE streaming output, with automatic context archival |
 | 📁 **Workspace Management** | Local project directory browsing, file read/write, code editing (Monaco Editor), semantic search |
-| 🔍 **Code Semantic Search** | BGE vector model powered multi-dimensional search across code blocks, chat history, and change records |
+| 🔍 **Code Semantic Search** | Embedding vector model powered multi-dimensional search across code blocks, chat history, and change records |
 | 🗄️ **Database Management** | Visual management of MySQL, PostgreSQL, SQLite, Dameng, and more |
 | 🖥️ **Server & SSH** | Server asset management, Web SSH terminal, remote command execution with history tracking |
 | 🔌 **MCP Server** | Integrate with the Model Context Protocol ecosystem to extend AI tool capabilities |
@@ -82,7 +82,7 @@ AutoX scheduling result:
                            │ HTTP / WebSocket
 ┌──────────────────────────▼──────────────────────────────────┐
 │                        Backend (Go)                          │
-│  net/http · SQLite · WebSocket · SSH · BGE Embedding        │
+│  net/http · SQLite · WebSocket · SSH · Embedding            │
 │        MCP SDK · Wails Runtime (Desktop Mode)               │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -96,7 +96,7 @@ AutoX scheduling result:
 | Backend | Go 1.26+ | Pure Go implementation, zero CGO dependency |
 | Database | SQLite (modernc.org/sqlite) | Embedded, cross-compile friendly |
 | Desktop | Wails v2 | Build native desktop apps with Go + Web tech |
-| Vector Search | BGE (multilingual-e5-small / bge-m3) | Local ONNX inference or HTTP service |
+| Vector Search | Embedding (multilingual-e5-small / bge-m3) | Local ONNX inference or HTTP service |
 | Protocol | MCP (Model Context Protocol) | Standardized AI tool extension protocol |
 
 ### 🧠 Agent Architecture Design
@@ -214,7 +214,7 @@ AutoX/
 │   │   └── db/               # Database connection
 │   ├── desktop/              # Wails desktop entry
 │   └── main.go               # Server entry point
-├── bge-models/               # Local Embedding models
+├── embedding/                # Local Embedding models
 └── acm-config.json           # Global configuration
 ```
 

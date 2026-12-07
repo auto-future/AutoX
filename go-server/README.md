@@ -13,7 +13,7 @@
 | 能力 | 说明 |
 |------|------|
 | 🤖 **AI 智能体** | ReAct 循环（决策 → 行动 → 反思），function calling 工具调用，SSE 流式输出 |
-| 📊 **代码分析** | 三步管线（文件扫描 → 代码块分析 → 链路组装），BGE 向量检索（OpenAI 兼容 embeddings 接口） |
+| 📊 **代码分析** | 三步管线（文件扫描 → 代码块分析 → 链路组装），Embedding 向量检索（OpenAI 兼容 embeddings 接口） |
 | 🌐 **链路图谱** | 函数/类调用关系树，支持节点增删改查、调用树查询、图谱可视化数据 |
 | 📝 **变更管理** | 文件变更自动记录（新建/修改/删除），含新旧代码对比 |
 | 🔍 **语义搜索** | 中英文混合检索，支持项目/代码/修改记录/历史/工具/服务器多维度 |
@@ -349,21 +349,21 @@ data: [DONE]
 | HTTP | `net/http` | 标准库，零框架依赖 |
 | 数据库 | `modernc.org/sqlite` | 纯 Go 驱动，无 CGO，可交叉编译 |
 | SSH | `golang.org/x/crypto/ssh` | 纯 Go SSH 客户端 |
-| 向量 | BGE（OpenAI 兼容 embeddings 接口） | 调用本地/远程 BGE 服务，支持 Ollama / Xinference / TEI |
+| 向量 | Embedding（OpenAI 兼容 embeddings 接口） | 调用本地/远程 Embedding 服务，支持 Ollama / Xinference / TEI |
 | 前端 | 复用 Vue 3 dist | 静态托管 + SPA 路由回退 |
 
 ### 与 TypeScript 版的差异
 
 | 项 | TS 版 | Go 版 |
 |----|-------|-------|
-| 向量引擎 | BGE-small ONNX（本地推理） | BGE（HTTP 调用，OpenAI 兼容接口） |
+| 向量引擎 | multilingual-e5-small ONNX（本地推理） | multilingual-e5-small（HTTP 调用，OpenAI 兼容接口） |
 | AST 分析 | tree-sitter | 正则静态提取 + LLM 分析 |
 | MCP | @modelcontextprotocol/sdk | 内置工具层（等价能力） |
 | 部署 | Node.js + npm | 单二进制 |
 
-> 两版均使用 BGE 向量模型，检索精度一致。差异在于调用方式：TS 版通过 `@huggingface/transformers` 在进程内加载 ONNX 模型推理；Go 版通过 HTTP 调用 OpenAI 兼容的 `/v1/embeddings` 接口（Ollama / Xinference / TEI 等均可），进程本身不加载模型。
+> 两版均使用 Embedding 向量模型，差异在于调用方式：TS 版通过 `@huggingface/transformers` 在进程内加载 ONNX 模型推理；Go 版通过 HTTP 调用 OpenAI 兼容的 `/v1/embeddings` 接口（Ollama / Xinference / TEI 等均可），进程本身不加载模型。
 >
-> Go 版配置环境变量：`BGE_ENDPOINT`（默认 `http://localhost:11434/v1/embeddings`）、`BGE_MODEL`（默认 `bge-m3`）、`BGE_API_KEY`（可选）。BGE 服务不可用时检索降级为无结果，不会崩溃。
+> Go 版配置环境变量：`BGE_ENDPOINT`（默认 `http://localhost:11434/v1/embeddings`）、`BGE_MODEL`（默认 `multilingual-e5-small`）、`BGE_API_KEY`（可选）。Embedding 服务不可用时检索降级为无结果，不会崩溃。
 
 ---
 

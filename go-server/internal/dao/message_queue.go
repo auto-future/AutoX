@@ -19,6 +19,7 @@ const (
 	QueueStateRunning    QueueState = "running"    // 正在执行
 	QueueStateDone       QueueState = "done"       // 已完成
 	QueueStateFailed     QueueState = "failed"     // 失败
+	QueueStateStopped    QueueState = "stopped"    // 已停止
 )
 
 // MessageQueueItem 任务队列条目
@@ -273,4 +274,32 @@ func HasRunningOrEvaluatingItemsInSession(sessionID string) (bool, error) {
 		return false, err
 	}
 	return count > 0, nil
+}
+
+// ResolveResolvedDependencies 根据数据库真实消息状态清理已经满足/失效的依赖。
+// 这是为防止“依赖 ID 映射错误导致 waiting 任务永久不执行”而设的兜底：
+//   - depends_on 指向的消息已经 done/failed/stopped：视为依赖已结束，允许后续任务执行；
+//   - depends_on 指向的消息不存在：说明旧数据里的依赖 ID 不合法，直接清除。
+//
+// 返回本次清理的队列项数量。
+func ResolveResolvedDependencies() (int64, error) {
+	d := db.MustGet()
+	res, err := d.Exec(`
+		UPDATE message_queue
+		SET depends_on = NULL
+		WHERE depends_on IS NOT NULL
+		  AND (
+		    NOT EXISTS (SELECT 1 FROM chat_messages cm WHERE cm.id = message_queue.depends_on)
+		    OR EXISTS (
+		      SELECT 1 FROM chat_messages cm
+		      WHERE cm.id = message_queue.depends_on
+		        AND cm.state IN (?, ?, ?)
+		    )
+		  )`,
+		string(QueueStateDone), string(QueueStateFailed), string(QueueStateStopped),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

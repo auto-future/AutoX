@@ -301,7 +301,9 @@ type SystemConfigState struct {
 	// DefaultWorkspace 工作区默认目录：仅控制 AI 助手左侧「工作区」面板默认打开的目录
 	DefaultWorkspace string `json:"defaultWorkspace"`
 	// DataRoot 数据存储默认根目录：文件读写工具未指定路径时的默认根目录
-	DataRoot           string `json:"dataRoot"`
+	DataRoot string `json:"dataRoot"`
+	// ToolResultLLM 是否启用 LLM 对工具结果做结构化识别（tool_result step）
+	ToolResultLLM     bool   `json:"toolResultLLM"`
 	BootstrapPath      string `json:"bootstrapPath"`
 	DataDirFromEnv     bool   `json:"dataDirFromEnv"`
 	DataDirNeedRestart bool   `json:"dataDirNeedRestart"`
@@ -321,6 +323,7 @@ func getSystemConfig() SystemConfigState {
 		DBPath:           config.DBPath(),
 		DefaultWorkspace: config.DefaultWorkspace,
 		DataRoot:         config.DataRoot,
+		ToolResultLLM:    config.ToolResultLLM,
 		BootstrapPath:    config.BootstrapPath(),
 		// 仅当「引导配置未指定 DataDir」且「环境变量存在」时，环境变量才真正生效。
 		// 若用户已在设置页配置了数据目录，配置优先，环境变量被忽略，此时不再提示。
@@ -338,6 +341,7 @@ func handleSystemConfigPut(w http.ResponseWriter, r *http.Request) {
 		DefaultWorkspace *string `json:"defaultWorkspace"`
 		DataRoot         *string `json:"dataRoot"`
 		DataDir          *string `json:"dataDir"`
+		ToolResultLLM    *bool   `json:"toolResultLLM"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -410,6 +414,11 @@ func handleSystemConfigPut(w http.ResponseWriter, r *http.Request) {
 			boot.DataDir = abs
 		}
 		needRestart = true
+	}
+
+	if body.ToolResultLLM != nil {
+		boot.ToolResultLLM = body.ToolResultLLM
+		config.SetToolResultLLM(*body.ToolResultLLM)
 	}
 
 	if err := config.SaveBootstrap(boot); err != nil {

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/AutoX/go-server/internal/config"
 	"github.com/AutoX/go-server/internal/service"
@@ -19,6 +20,13 @@ import (
 // MaxReadFileBytes 单次 read_file 全文读取的最大字节数（1MB）
 // 超过此大小拒绝全文读取，避免把巨量内容塞进 LLM 上下文
 const MaxReadFileBytes = 1024 * 1024
+
+const (
+	backupDirName   = ".autox-backups"
+	maxDiffLines    = 120
+	maxLcsCells     = 4000000
+	maxPreviewLines = 12
+)
 
 // formatSize 格式化文件大小
 func formatSize(size int64) string {
@@ -155,6 +163,224 @@ func WriteFile(path, content string) (string, error) {
 		lineCount++
 	}
 	return fmt.Sprintf("文件已写入: %s (%d 字符, %d 行)", path, len([]rune(content)), lineCount), nil
+}
+
+// createWriteBackup 在写入前保存历史版本。即使目标文件不存在，也会创建空内容备份，保证每次 write_file 都有可确认的备份。
+func createWriteBackup(path, oldContent string) (backupPath, backupID string, err error) {
+	if path == "" {
+		return "", "", fmt.Errorf("缺少文件路径")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", "", fmt.Errorf("解析文件路径失败: %v", err)
+	}
+	dir := filepath.Join(filepath.Dir(abs), backupDirName, sanitizeBackupName(filepath.Base(abs)))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", "", fmt.Errorf("创建备份目录失败: %v", err)
+	}
+	now := time.Now()
+	stamp := now.Format("20060102_150405_000000000")
+	base := fmt.Sprintf("%s_pid%d_ns%d.bak", stamp, os.Getpid(), now.UnixNano())
+	backupPath = filepath.Join(dir, base)
+	if err := os.WriteFile(backupPath, []byte(oldContent), 0o644); err != nil {
+		return "", "", fmt.Errorf("写入备份文件失败: %v", err)
+	}
+	return backupPath, base, nil
+}
+
+func sanitizeBackupName(name string) string {
+	re := regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+	safe := re.ReplaceAllString(name, "_")
+	if safe == "" || safe == "." || safe == ".." {
+		return "file"
+	}
+	return safe
+}
+
+func removeWriteBackup(backupPath string) {
+	if backupPath != "" {
+		_ = os.Remove(backupPath)
+	}
+}
+
+// generateWriteDiff 生成备份旧内容与新内容的行级差异，输出限制在 maxDiffLines 行内。
+func generateWriteDiff(oldContent, newContent string) string {
+	oldLines := splitDiffLines(oldContent)
+	newLines := splitDiffLines(newContent)
+	if len(oldLines) > 0 && len(newLines) > 0 && int64(len(oldLines))*int64(len(newLines)) > maxLcsCells {
+		return generateDiffPreview(oldLines, newLines)
+	}
+	ops := diffLines(oldLines, newLines)
+	var b strings.Builder
+	fmt.Fprintf(&b, "--- 备份版本 (%d 行)\n+++ 新文件 (%d 行)\n", len(oldLines), len(newLines))
+	shown := 0
+	for _, op := range ops {
+		if op.kind == ' ' {
+			continue
+		}
+		if shown >= maxDiffLines {
+			fmt.Fprintf(&b, "... 差异超过 %d 行，已截断\n", maxDiffLines)
+			break
+		}
+		if op.kind == '-' {
+			fmt.Fprintf(&b, "@@ -%d +%d @@\n-%s\n", op.oldNo, op.newNo, op.text)
+		} else {
+			fmt.Fprintf(&b, "@@ -%d +%d @@\n+%s\n", op.oldNo, op.newNo, op.text)
+		}
+		shown++
+	}
+	if shown == 0 {
+		b.WriteString("(无内容变化，或仅存在换行风格差异)\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func generateDiffPreview(oldLines, newLines []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "文件较大，跳过逐行 LCS diff（old=%d 行, new=%d 行），仅显示首尾预览：\n", len(oldLines), len(newLines))
+	b.WriteString("--- 备份版本首尾预览\n")
+	b.WriteString(previewDiffLines(oldLines))
+	b.WriteString("+++ 新文件首尾预览\n")
+	b.WriteString(previewDiffLines(newLines))
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func previewDiffLines(lines []string) string {
+	if len(lines) == 0 {
+		return "(空)\n"
+	}
+	var b strings.Builder
+	if len(lines) <= maxPreviewLines {
+		for i, line := range lines {
+			fmt.Fprintf(&b, "%6d  %s\n", i+1, line)
+		}
+		return b.String()
+	}
+	half := maxPreviewLines / 2
+	for i := 0; i < half; i++ {
+		fmt.Fprintf(&b, "%6d  %s\n", i+1, lines[i])
+	}
+	b.WriteString("        ...\n")
+	for i := len(lines) - half; i < len(lines); i++ {
+		fmt.Fprintf(&b, "%6d  %s\n", i+1, lines[i])
+	}
+	return b.String()
+}
+
+type diffLineOp struct {
+	kind  byte
+	text  string
+	oldNo int
+	newNo int
+}
+
+func splitDiffLines(content string) []string {
+	if content == "" {
+		return []string{}
+	}
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	return strings.Split(normalized, "\n")
+}
+
+func diffLines(oldLines, newLines []string) []diffLineOp {
+	n, m := len(oldLines), len(newLines)
+	dp := make([][]int, n+1)
+	for i := range dp {
+		dp[i] = make([]int, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if oldLines[i] == newLines[j] {
+				dp[i][j] = dp[i+1][j+1] + 1
+			} else if dp[i+1][j] >= dp[i][j+1] {
+				dp[i][j] = dp[i+1][j]
+			} else {
+				dp[i][j] = dp[i][j+1]
+			}
+		}
+	}
+	ops := make([]diffLineOp, 0)
+	i, j := 0, 0
+	for i < n && j < m {
+		if oldLines[i] == newLines[j] {
+			ops = append(ops, diffLineOp{kind: ' ', text: oldLines[i], oldNo: i + 1, newNo: j + 1})
+			i++
+			j++
+		} else if dp[i+1][j] >= dp[i][j+1] {
+			ops = append(ops, diffLineOp{kind: '-', text: oldLines[i], oldNo: i + 1, newNo: j + 1})
+			i++
+		} else {
+			ops = append(ops, diffLineOp{kind: '+', text: newLines[j], oldNo: i + 1, newNo: j + 1})
+			j++
+		}
+	}
+	for i < n {
+		ops = append(ops, diffLineOp{kind: '-', text: oldLines[i], oldNo: i + 1, newNo: j + 1})
+		i++
+	}
+	for j < m {
+		ops = append(ops, diffLineOp{kind: '+', text: newLines[j], oldNo: i + 1, newNo: j + 1})
+		j++
+	}
+	return ops
+}
+
+func backupDirForWrite(path string) (string, error) {
+	if path == "" {
+		return "", fmt.Errorf("缺少文件路径")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("解析文件路径失败: %v", err)
+	}
+	return filepath.Join(filepath.Dir(abs), backupDirName, sanitizeBackupName(filepath.Base(abs))), nil
+}
+
+func confirmFileWrite(in ConfirmFileWriteInput) (string, error) {
+	if in.Path == "" {
+		return "缺少必填参数: path（目标文件路径）", nil
+	}
+	if in.BackupId == "" {
+		return "缺少必填参数: backupId（write_file 返回的备份 ID）", nil
+	}
+	if strings.ContainsAny(in.BackupId, `/\`+"\x00") {
+		return "backupId 参数非法", nil
+	}
+	dir, err := backupDirForWrite(in.Path)
+	if err != nil {
+		return fmt.Sprintf("确认文件写入失败: %v", err), nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Sprintf("未找到备份目录: %s", dir), nil
+		}
+		return fmt.Sprintf("读取备份目录失败: %v", err), nil
+	}
+	prefix := strings.TrimSuffix(in.BackupId, ".bak")
+	var matches []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if name == in.BackupId || strings.HasPrefix(name, prefix) {
+			matches = append(matches, filepath.Join(dir, name))
+		}
+	}
+	sort.Strings(matches)
+	if len(matches) == 0 {
+		return fmt.Sprintf("未找到备份: backupId=%s, 目录=%s", in.BackupId, dir), nil
+	}
+	deleted := 0
+	for _, backupPath := range matches {
+		if err := os.Remove(backupPath); err != nil {
+			return fmt.Sprintf("删除备份失败: %s: %v", backupPath, err), nil
+		}
+		deleted++
+	}
+	return fmt.Sprintf("文件写入已确认: %s，已删除 %d 个对应备份（backupId=%s）", in.Path, deleted, in.BackupId), nil
 }
 
 // EditFileLines 替换指定行范围（需校验原始文本）
@@ -465,6 +691,12 @@ type WriteFileInput struct {
 	Content string `json:"content" jsonschema:"文件完整内容。多行时换行符使用 JSON 标准转义 \\n（只需1个反斜杠，不是2个或4个）"`
 }
 
+// ConfirmFileWriteInput 确认一次 write_file 成功，并删除对应历史备份。
+type ConfirmFileWriteInput struct {
+	Path     string `json:"path" jsonschema:"被写入的目标文件路径，与 write_file 的 path 一致"`
+	BackupId string `json:"backupId" jsonschema:"write_file 返回的备份 ID，确认后删除该备份"`
+}
+
 type DeleteFileInput struct {
 	Path string `json:"path" jsonschema:"文件路径"`
 }
@@ -514,7 +746,8 @@ type DeleteFileLinesInput struct {
 func init() {
 	RegisterPathTool("filesystem", "read_file", "读取文件内容（支持按行范围读取）",
 		func(in ReadFileInput) (string, error) { return ReadFile(in.Path, in.StartLine, in.EndLine) })
-	RegisterPathTool("filesystem", "write_file", "写入文件（整体覆盖，自动创建目录和变更日志）", handleWriteFile)
+	RegisterPathTool("filesystem", "write_file", "写入文件（整体覆盖，自动创建目录、历史备份、变更日志，并返回备份与 diff）", handleWriteFile)
+	RegisterPathTool("filesystem", "confirm_file_write", "确认 write_file 修改完成，并删除对应的历史备份文件", confirmFileWrite)
 	RegisterPathTool("filesystem", "delete_file", "删除文件（记录变更日志）", handleDeleteFile)
 	RegisterPathTool("filesystem", "list_directory", "列出目录内容",
 		func(in ListDirectoryInput) (string, error) { return ListDirectory(in.Path) })
@@ -548,22 +781,41 @@ func handleWriteFile(in WriteFileInput) (string, error) {
 		}
 		isNewFile = false
 	}
+
+	backupPath, backupID, err := createWriteBackup(in.Path, oldCode)
+	if err != nil {
+		return fmt.Sprintf("写入文件失败: 创建备份失败: %v", err), nil
+	}
+
 	result, err := WriteFile(in.Path, in.Content)
 	if err != nil {
+		removeWriteBackup(backupPath)
 		return result, err
 	}
 	if strings.Contains(result, "失败") {
+		removeWriteBackup(backupPath)
 		return result, nil
 	}
+
 	changeType := "update"
 	if isNewFile {
 		changeType = "create"
 	}
 	_, _ = service.LogChange(service.LogChangeParams{
 		FilePath: in.Path, ChangeType: changeType,
-		Description: "write_file 操作", OldCode: oldCode, NewCode: in.Content,
+		Description: fmt.Sprintf("write_file 操作，备份ID=%s", backupID), OldCode: oldCode, NewCode: in.Content,
 	})
-	return result, nil
+
+	diffText := generateWriteDiff(oldCode, in.Content)
+	var b strings.Builder
+	b.WriteString(result)
+	b.WriteString("\n\n[写入备份]\n")
+	fmt.Fprintf(&b, "backupId: %s\n", backupID)
+	fmt.Fprintf(&b, "backupPath: %s\n", backupPath)
+	b.WriteString("历史备份目录会保留未确认版本。确认修改无误后请调用 confirm_file_write 删除该备份。\n")
+	b.WriteString("\n[备份与写入后文件 diff]\n")
+	b.WriteString(diffText)
+	return b.String(), nil
 }
 
 func handleDeleteFile(in DeleteFileInput) (string, error) {

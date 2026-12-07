@@ -32,6 +32,10 @@ var (
 	// DataRoot 数据存储默认根目录（文件读写工具未指定路径时的默认根目录）
 	// 与 DefaultWorkspace 职责分离：前者只影响工作区面板展示，后者是文件工具的根目录。
 	DataRoot string
+	// ToolResultLLM 是否启用 LLM 对工具结果做结构化识别（tool_result step）。
+	// 默认 true：由 LLM 识别后的结果才会以 tool_result step 封装并写入上下文。
+	// 设为 false 时退化为纯规则识别（零成本、零延迟，但摘要/关键词质量较弱）。
+	ToolResultLLM bool
 
 	// EmbeddedFS 可选的内嵌前端资源（桌面版单 exe 分发时由 desktop 包注入）。
 	// 其根目录应直接包含 index.html、assets/ 等前端构建产物。
@@ -50,6 +54,10 @@ type BootstrapConfig struct {
 	DefaultWorkspace string `json:"defaultWorkspace,omitempty"`
 	// DataRoot 数据存储默认根目录（文件读写工具的默认根目录）
 	DataRoot string `json:"dataRoot,omitempty"`
+	// ToolResultLLM 是否启用 LLM 对工具结果做结构化识别（tool_result step）。
+	// 关闭时退化为规则识别（零成本、零延迟）；开启后对「有实质内容」的结果调用模型
+	// 生成更准确的关键词/摘要/文件/操作类型。指针类型用于区分「未配置」（默认开启）与「显式关闭」。
+	ToolResultLLM *bool `json:"toolResultLLM,omitempty"`
 }
 
 // BootstrapPath 返回引导配置文件路径。
@@ -83,6 +91,8 @@ func Init() {
 	DataDir = resolveDataDir(boot.DataDir)
 	DefaultWorkspace = boot.DefaultWorkspace
 	DataRoot = boot.DataRoot
+	// tool_result 的 LLM 识别默认开启（未配置时视为 true）。
+	ToolResultLLM = boot.ToolResultLLM == nil || *boot.ToolResultLLM
 
 	Port = 3200
 	if v := os.Getenv("PORT"); v != "" {
@@ -100,6 +110,9 @@ func Init() {
 
 // SetDataRoot 运行时更新数据存储默认根目录（设置页保存后立即生效）。
 func SetDataRoot(dir string) { DataRoot = dir }
+
+// SetToolResultLLM 运行时更新「工具结果 LLM 识别」开关（设置页保存后立即生效）。
+func SetToolResultLLM(enabled bool) { ToolResultLLM = enabled }
 
 // EffectiveDataRoot 返回实际生效的数据根目录。
 // 优先级：DataRoot > DefaultWorkspace > AppDir，保证文件工具始终有可用根目录。
@@ -162,9 +175,15 @@ func resolveDataDir(fromBootstrap string) string {
 // DBPath 返回 SQLite 数据库文件路径。
 func DBPath() string { return filepath.Join(DataDir, "app.db") }
 
+// EmbeddingDir 返回 Embedding 模型文件的默认存放目录。
+func EmbeddingDir() string {
+	return filepath.Join(EffectiveDataRoot(), "embedding")
+}
+
 // BGEModelsDir 返回 Embedding 模型文件的默认存放目录。
+// 保留旧函数名以兼容已有调用，实际目录统一使用 embedding。
 func BGEModelsDir() string {
-	return filepath.Join(EffectiveDataRoot(), "bge-models")
+	return EmbeddingDir()
 }
 
 // FrontendDist 返回前端构建产物目录。

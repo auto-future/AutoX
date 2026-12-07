@@ -23,11 +23,11 @@ import (
 )
 
 const (
-	defaultModel     = "bge-small-zh-v1.5"
+	defaultModel     = "multilingual-e5-small"
 	defaultEndpoint  = "http://localhost:8090/v1/embeddings"
 	defaultPort      = 8090
 	scriptName       = "embedding_server.py"
-	minONNXModelSize = 8 * 1024 * 1024 // 内置轻量级 ONNX 约 19MB；低于 8MB 可判定为模型文件缺失或损坏
+	minONNXModelSize = 8 * 1024 * 1024 // 内置轻量级 ONNX；低于 8MB 可判定为模型文件缺失或损坏
 )
 
 var (
@@ -36,7 +36,7 @@ var (
 	starting          bool
 	modelReady        = false
 	embeddedFS        fs.FS
-	embeddedModelRoot = "embed/bge-models"
+	embeddedModelRoot = "embed/embedding"
 )
 
 type modelFile struct {
@@ -66,7 +66,7 @@ func IsBuiltinModelDownloaded() bool {
 }
 
 // ConfigureEmbeddedAssets 注册桌面端内嵌的 ONNX embedding 模型资源。
-// 传入的 fs.FS 应包含 <root>/bge-small-zh-v1.5/... 目录结构。
+// 传入的 fs.FS 应包含 <root>/multilingual-e5-small/... 目录结构。
 func ConfigureEmbeddedAssets(fsys fs.FS, root string) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -259,7 +259,7 @@ func startIfReady() {
 	if ok {
 		log.Printf("[Embedding] %s", msg)
 	} else {
-		log.Printf("[Embedding] BGE 引擎暂不可用: %s，将在首次调用时自动重试", msg)
+		log.Printf("[Embedding] Embedding 引擎暂不可用: %s，将在首次调用时自动重试", msg)
 	}
 }
 
@@ -288,7 +288,7 @@ func Running() bool {
 // prepareScript 优先复用已有 embedding_server.py，否则在模型目录生成内置脚本。
 func prepareScript() (scriptPath string, modelsDir string, err error) {
 	candidates := []string{
-		config.BGEModelsDir(),
+		config.EmbeddingDir(),
 		config.AppDir,
 		config.DataDir,
 	}
@@ -316,7 +316,7 @@ func prepareScript() (scriptPath string, modelsDir string, err error) {
 		}
 	}
 
-	dir := config.BGEModelsDir()
+	dir := config.EmbeddingDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", err
 	}
@@ -393,8 +393,8 @@ from pydantic import BaseModel
 from typing import Any, Optional
 from tokenizers import Tokenizer
 
-MODELS_DIR = os.environ.get("BGE_MODELS_DIR", "")
-MODEL_NAME = os.environ.get("BGE_MODEL_NAME", "multilingual-e5-small")
+MODELS_DIR = os.environ.get("EMBEDDING_MODELS_DIR", os.environ.get("BGE_MODELS_DIR", ""))
+MODEL_NAME = os.environ.get("EMBEDDING_MODEL_NAME", os.environ.get("BGE_MODEL_NAME", "multilingual-e5-small"))
 PORT = int(os.environ.get("EMBEDDING_PORT", "8090"))
 
 MODEL_DIR = os.path.join(MODELS_DIR, MODEL_NAME)

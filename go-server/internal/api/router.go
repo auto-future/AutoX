@@ -30,6 +30,11 @@ func Router() http.Handler {
 	mux.HandleFunc("GET /api/files/tree", handleFileTree)
 	mux.HandleFunc("GET /api/files/content", handleFileContentGet)
 	mux.HandleFunc("PUT /api/files/content", handleFileContentPut)
+	mux.HandleFunc("POST /api/files/delete", handleFileDelete)
+	mux.HandleFunc("POST /api/files/copy", handleFileCopy)
+	mux.HandleFunc("POST /api/files/move", handleFileMove)
+	mux.HandleFunc("POST /api/files/rename", handleFileRename)
+	mux.HandleFunc("POST /api/files/mkdir", handleFileMkdir)
 
 	mux.HandleFunc("GET /api/git/info", handleGitInfo)
 	mux.HandleFunc("GET /api/git/history", handleGitHistory)

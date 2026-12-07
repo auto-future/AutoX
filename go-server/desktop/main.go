@@ -1,4 +1,4 @@
-// Command desktop 是「自主代码管理平台」的 Windows 桌面版入口。
+﻿// Command desktop 是「自主代码管理平台」的 Windows 桌面版入口。
 //
 // 与 go-server（服务端模式）的区别：
 //   - 不打开浏览器，而是用 Wails + WebView2 打开原生窗口
@@ -62,7 +62,7 @@ var loadingHTML []byte
 
 // embeddedModels 桌面端内置 ONNX embedding 模型资源（构建时随 exe 一起嵌入）。
 //
-//go:embed all:embed/bge-models
+//go:embed all:embed/embedding
 var embeddedModels embed.FS
 
 // app 持有运行时状态
@@ -107,7 +107,7 @@ func main() {
 		}
 	}
 	// 桌面版内置 ONNX embedding 模型；启动本地服务时自动释放到数据目录，无需下载。
-	embedserver.ConfigureEmbeddedAssets(embeddedModels, "embed/bge-models")
+	embedserver.ConfigureEmbeddedAssets(embeddedModels, "embed/embedding")
 
 	// 桌面版固定监听本机回环，不对外暴露
 	os.Setenv("HOST", "127.0.0.1")

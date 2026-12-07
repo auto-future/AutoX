@@ -45,6 +45,11 @@ type Message struct {
 	State       string       `json:"state"` // 消息状态：waiting/evaluating/running/done/failed
 	CreatedAt   string       `json:"createdAt"`
 	Attachments []Attachment `json:"attachments,omitempty"`
+	// ParentID / AssistantMessageID 用于前端把用户消息和真实助手消息绑定。
+	// 多任务排队/跳过等待场景中，助手消息创建顺序可能与用户消息顺序不同，
+	// 不能再用“用户消息之后第一条 assistant”猜。
+	ParentID           int64 `json:"parentId,omitempty"`
+	AssistantMessageID int64 `json:"assistantMessageId,omitempty"`
 }
 
 // ExecutionLog 执行日志
@@ -64,6 +69,18 @@ type ExecutionLog struct {
 	StartedAt   any    `json:"startedAt"`
 	CompletedAt any    `json:"completedAt"`
 	CreatedAt   string `json:"createdAt"`
+
+	// ===== tool_result 专用 =====
+	// ResultStored   原始工具结果是否已存储（false 时 result 为空，仅 summary 可检索）
+	// ResultSummary  LLM 识别后的结果摘要
+	// ResultKeywords 关键词（原始 JSON 数组字符串）
+	// ResultFiles    涉及文件（原始 JSON 数组字符串）
+	// ResultMeta     其它元信息（原始 JSON 对象字符串）
+	ResultStored   any `json:"resultStored"`
+	ResultSummary  any `json:"resultSummary"`
+	ResultKeywords any `json:"resultKeywords"`
+	ResultFiles    any `json:"resultFiles"`
+	ResultMeta     any `json:"resultMeta"`
 }
 
 // LogSummaryItem 单条消息的执行日志摘要（只含条数与是否含最终回答标记）。
@@ -149,7 +166,7 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 	}
 
 	// 消息（按自增 id 排序，保证插入顺序）
-	rows, err := d.Query(`SELECT id, role, content, state, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC`, sessionID)
+	rows, err := d.Query(`SELECT id, role, content, state, created_at, parent_id FROM chat_messages WHERE session_id = ? ORDER BY id ASC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +175,8 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 		var m Message
 		var content sql.NullString
 		var state sql.NullString
-		if err := rows.Scan(&m.ID, &m.Role, &content, &state, &m.CreatedAt); err != nil {
+		var parentID sql.NullInt64
+		if err := rows.Scan(&m.ID, &m.Role, &content, &state, &m.CreatedAt, &parentID); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -170,9 +188,37 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 		} else {
 			m.State = "done" // 默认状态
 		}
+		if parentID.Valid {
+			m.ParentID = parentID.Int64
+		}
 		s.Messages = append(s.Messages, m)
 	}
 	rows.Close()
+
+	// 为每条用户消息绑定真实助手消息 ID。
+	// 先按 parent_id 精确关联；旧数据没有 parent_id 时，回退到紧随其后的 assistant。
+	parentToAssistant := map[int64][]int64{}
+	for _, m := range s.Messages {
+		if m.Role == "assistant" && m.ParentID > 0 {
+			parentToAssistant[m.ParentID] = append(parentToAssistant[m.ParentID], m.ID)
+		}
+	}
+	for i := range s.Messages {
+		if s.Messages[i].Role != "user" {
+			continue
+		}
+		if ids := parentToAssistant[s.Messages[i].ID]; len(ids) > 0 {
+			// 同一条用户输入可能被重试并产生多个助手消息，步骤区域应看最新一次执行。
+			s.Messages[i].AssistantMessageID = ids[len(ids)-1]
+			continue
+		}
+		for j := i + 1; j < len(s.Messages); j++ {
+			if s.Messages[j].Role == "assistant" {
+				s.Messages[i].AssistantMessageID = s.Messages[j].ID
+				break
+			}
+		}
+	}
 
 	// 附件
 	for i := range s.Messages {
@@ -211,6 +257,33 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 		}
 	}
 	summaryRows.Close()
+
+	// 二次校正：同一条用户输入可能被重试多次而产生多个助手消息。
+	// 默认绑定的是最新一条，但最新一条可能只是被中断的「已停止」记录，
+	// 而真正成功执行（done / final_text）的是更早的一条。
+	// 此时应改绑到「有完成标志的最后一条」，保证步骤区展示的是完整执行过程。
+	hasFinished := func(msgID int64) bool {
+		it, ok := s.LogSummary[fmt.Sprintf("%d", msgID)]
+		return ok && (it.HasDone || it.HasFinalText)
+	}
+	for i := range s.Messages {
+		if s.Messages[i].Role != "user" {
+			continue
+		}
+		ids := parentToAssistant[s.Messages[i].ID]
+		if len(ids) <= 1 {
+			continue
+		}
+		if hasFinished(s.Messages[i].AssistantMessageID) {
+			continue
+		}
+		for k := len(ids) - 1; k >= 0; k-- {
+			if hasFinished(ids[k]) {
+				s.Messages[i].AssistantMessageID = ids[k]
+				break
+			}
+		}
+	}
 	return &s, nil
 }
 
@@ -670,6 +743,18 @@ type ExecutionLogParams struct {
 	TotalRounds int
 	StartedAt   string
 	CompletedAt string
+
+	// ===== tool_result 专用（LLM 识别后的结构化结果） =====
+	// ResultStored   原始工具结果是否已落库（nil 视为 true）
+	// ResultSummary  LLM 识别后的结果摘要（stored=false 时唯一可检索内容）
+	// ResultKeywords 关键词（JSON 数组字符串）
+	// ResultFiles    涉及文件（JSON 数组字符串）
+	// ResultMeta     其它元信息（JSON 对象字符串）
+	ResultStored   *bool
+	ResultSummary  string
+	ResultKeywords string
+	ResultFiles    string
+	ResultMeta     string
 }
 
 // CreateExecutionLog 创建执行日志，返回自增 ID
@@ -685,14 +770,25 @@ func CreateExecutionLog(p ExecutionLogParams) (int64, error) {
 	if p.TotalRounds > 0 {
 		totalRounds = p.TotalRounds
 	}
+	// result_stored 默认 1（历史日志/普通事件都按「已存储」处理）
+	resultStored := 1
+	if p.ResultStored != nil {
+		if *p.ResultStored {
+			resultStored = 1
+		} else {
+			resultStored = 0
+		}
+	}
 	res, err := d.Exec(`INSERT INTO execution_logs
 		(session_id, message_id, event_type, round, content, tool_name, tool_args, description,
-		 status, result, error, total_rounds, started_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 status, result, error, total_rounds, started_at, completed_at,
+		 result_stored, result_summary, result_keywords, result_files, result_meta)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.SessionID, p.MessageID, p.EventType, p.Round,
 		nullIfEmpty(p.Content), nullIfEmpty(p.ToolName), nullIfEmpty(p.ToolArgs), nullIfEmpty(p.Description),
 		nil, nullIfEmpty(p.Result), nullIfEmpty(p.Error), totalRounds,
-		nullIfEmpty(p.StartedAt), nullIfEmpty(p.CompletedAt))
+		nullIfEmpty(p.StartedAt), nullIfEmpty(p.CompletedAt),
+		resultStored, nullIfEmpty(p.ResultSummary), nullIfEmpty(p.ResultKeywords), nullIfEmpty(p.ResultFiles), nullIfEmpty(p.ResultMeta))
 	if err != nil {
 		return 0, err
 	}
@@ -732,11 +828,17 @@ func AppendStoppedLog(sessionID string, messageID int64, round int) error {
 //
 // 判定条件：助手消息有执行日志，但缺少 done / final_text / stopped 终止事件。
 // 前端据此在用户输入列表展示「已停止」状态（而非空白）。
+//
+// 重要例外：message_queue 中仍处于 waiting / evaluating / running 的队列项，其用户消息会在
+// StartQueueMonitor() 里被 recoverStuckQueueItems 重置为 waiting 并重新执行。这类任务不是「中断」，
+// 若在这里补写 stopped，前端会把正在恢复执行的任务误判为「已停止」，
+// 进而跳过实时订阅与步骤加载（步骤区空白）。因此必须跳过这些用户消息下的助手消息。
 func ResetIncompleteTasksOnBoot() error {
 	d := db.MustGet()
 	now := nowISO()
 
-	// 找出有执行日志但缺少终止事件的助手消息
+	// 找出有执行日志但缺少终止事件的助手消息。
+	// 通过 parent_id 反查用户消息，排除仍待恢复执行的队列项。
 	rows, err := d.Query(`
 		SELECT el.session_id, el.message_id, COALESCE(MAX(el.round), 0)
 		FROM execution_logs el
@@ -748,6 +850,15 @@ func ResetIncompleteTasksOnBoot() error {
 		       WHERE e2.session_id = el.session_id
 		         AND e2.message_id = el.message_id
 		         AND e2.event_type IN ('done', 'final_text', 'stopped')
+		   )
+		   AND NOT EXISTS (
+		       SELECT 1
+		       FROM chat_messages am
+		       JOIN message_queue mq ON mq.message_id = am.parent_id
+		       JOIN chat_messages um ON um.id = mq.message_id
+		       WHERE am.id = el.message_id
+		         AND am.role = 'assistant'
+		         AND um.state IN ('waiting', 'evaluating', 'running')
 		   )`)
 	if err != nil {
 		return err
@@ -795,7 +906,8 @@ func ResetIncompleteTasksOnBoot() error {
 func GetSessionExecutionLogs(sessionID string) ([]ExecutionLog, error) {
 	d := db.MustGet()
 	rows, err := d.Query(`SELECT id, message_id, event_type, round, content, tool_name, tool_args, description,
-		status, result, error, total_rounds, started_at, completed_at, created_at
+		status, result, error, total_rounds, started_at, completed_at, created_at,
+		result_stored, result_summary, result_keywords, result_files, result_meta
 		FROM execution_logs WHERE session_id = ? ORDER BY id ASC`, sessionID)
 	if err != nil {
 		return nil, err
@@ -807,8 +919,11 @@ func GetSessionExecutionLogs(sessionID string) ([]ExecutionLog, error) {
 		var l ExecutionLog
 		var content, toolName, toolArgs, description, status, result, errText, startedAt, completedAt sql.NullString
 		var totalRounds sql.NullInt64
+		var resultStored sql.NullInt64
+		var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
 		if err := rows.Scan(&l.ID, &l.MessageID, &l.EventType, &l.Round, &content, &toolName, &toolArgs, &description,
-			&status, &result, &errText, &totalRounds, &startedAt, &completedAt, &l.CreatedAt); err != nil {
+			&status, &result, &errText, &totalRounds, &startedAt, &completedAt, &l.CreatedAt,
+			&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta); err != nil {
 			return nil, err
 		}
 		l.Content = nullStr(content)
@@ -823,6 +938,7 @@ func GetSessionExecutionLogs(sessionID string) ([]ExecutionLog, error) {
 		}
 		l.StartedAt = nullStr(startedAt)
 		l.CompletedAt = nullStr(completedAt)
+		fillToolResultFields(&l, resultStored, resultSummary, resultKeywords, resultFiles, resultMeta)
 		out = append(out, l)
 	}
 	return out, rows.Err()
@@ -832,7 +948,8 @@ func GetSessionExecutionLogs(sessionID string) ([]ExecutionLog, error) {
 func GetExecutionLogsByMessage(sessionID string, messageID int64) ([]ExecutionLog, error) {
 	d := db.MustGet()
 	rows, err := d.Query(`SELECT id, message_id, event_type, round, content, tool_name, tool_args, description,
-		status, result, error, total_rounds, started_at, completed_at, created_at
+		status, result, error, total_rounds, started_at, completed_at, created_at,
+		result_stored, result_summary, result_keywords, result_files, result_meta
 		FROM execution_logs WHERE session_id = ? AND message_id = ? ORDER BY id ASC`, sessionID, messageID)
 	if err != nil {
 		return nil, err
@@ -844,8 +961,11 @@ func GetExecutionLogsByMessage(sessionID string, messageID int64) ([]ExecutionLo
 		var l ExecutionLog
 		var content, toolName, toolArgs, description, status, result, errText, startedAt, completedAt sql.NullString
 		var totalRounds sql.NullInt64
+		var resultStored sql.NullInt64
+		var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
 		if err := rows.Scan(&l.ID, &l.MessageID, &l.EventType, &l.Round, &content, &toolName, &toolArgs, &description,
-			&status, &result, &errText, &totalRounds, &startedAt, &completedAt, &l.CreatedAt); err != nil {
+			&status, &result, &errText, &totalRounds, &startedAt, &completedAt, &l.CreatedAt,
+			&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta); err != nil {
 			return nil, err
 		}
 		l.Content = nullStr(content)
@@ -860,9 +980,23 @@ func GetExecutionLogsByMessage(sessionID string, messageID int64) ([]ExecutionLo
 		}
 		l.StartedAt = nullStr(startedAt)
 		l.CompletedAt = nullStr(completedAt)
+		fillToolResultFields(&l, resultStored, resultSummary, resultKeywords, resultFiles, resultMeta)
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// fillToolResultFields 把 tool_result 专用列回填到 ExecutionLog。
+// 历史日志（新增列之前写入）这些列为 NULL，此时 resultStored 保持 nil，
+// 由前端按「未知」处理（不展示 storage 标记）。
+func fillToolResultFields(l *ExecutionLog, stored sql.NullInt64, summary, keywords, files, meta sql.NullString) {
+	if stored.Valid {
+		l.ResultStored = stored.Int64 != 0
+	}
+	l.ResultSummary = nullStr(summary)
+	l.ResultKeywords = nullStr(keywords)
+	l.ResultFiles = nullStr(files)
+	l.ResultMeta = nullStr(meta)
 }
 
 // GetFinalTexts 获取会话内所有消息的最终回答文本（messageId -> finalText），
@@ -968,6 +1102,18 @@ type StepHit struct {
 	Error     string `json:"error"`
 	CreatedAt string `json:"createdAt"`
 	Score     int    `json:"score"`
+
+	// ===== tool_result 专用 =====
+	// ResultStored   原始工具结果是否已存储（false 时 Result 为空，仅 Summary 可检索）
+	// ResultSummary  结果摘要
+	// ResultKeywords 关键词（JSON 数组字符串）
+	// ResultFiles    涉及文件（JSON 数组字符串）
+	// ResultMeta     其它元信息（JSON 对象字符串）
+	ResultStored   *bool  `json:"resultStored,omitempty"`
+	ResultSummary  string `json:"resultSummary,omitempty"`
+	ResultKeywords string `json:"resultKeywords,omitempty"`
+	ResultFiles    string `json:"resultFiles,omitempty"`
+	ResultMeta     string `json:"resultMeta,omitempty"`
 }
 
 // stopRunes 中文虚词/停用字（用于过滤无检索价值的关键词片段）
@@ -1095,7 +1241,8 @@ func SearchExecutionLogsBySession(query, sessionID string, limit int, roundTo in
 	d := db.MustGet()
 
 	sqlStr := `SELECT id, session_id, message_id, event_type, round, content, tool_name, tool_args,
-		result, error, created_at
+		result, error, created_at,
+		result_stored, result_summary, result_keywords, result_files, result_meta
 		FROM execution_logs WHERE session_id = ?`
 	args := []any{sessionID}
 	if roundTo > 0 {
@@ -1119,8 +1266,11 @@ func SearchExecutionLogsBySession(query, sessionID string, limit int, roundTo in
 		var h StepHit
 		var messageID sql.NullInt64
 		var sessionIDCol, content, toolName, toolArgs, result, errText sql.NullString
+		var resultStored sql.NullInt64
+		var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
 		if err := rows.Scan(&h.ID, &sessionIDCol, &messageID, &h.EventType, &h.Round, &content, &toolName,
-			&toolArgs, &result, &errText, &h.CreatedAt); err != nil {
+			&toolArgs, &result, &errText, &h.CreatedAt,
+			&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta); err != nil {
 			return nil, err
 		}
 		if sessionIDCol.Valid {
@@ -1144,6 +1294,22 @@ func SearchExecutionLogsBySession(query, sessionID string, limit int, roundTo in
 		if errText.Valid {
 			h.Error = errText.String
 		}
+		if resultStored.Valid {
+			v := resultStored.Int64 != 0
+			h.ResultStored = &v
+		}
+		if resultSummary.Valid {
+			h.ResultSummary = resultSummary.String
+		}
+		if resultKeywords.Valid {
+			h.ResultKeywords = resultKeywords.String
+		}
+		if resultFiles.Valid {
+			h.ResultFiles = resultFiles.String
+		}
+		if resultMeta.Valid {
+			h.ResultMeta = resultMeta.String
+		}
 		all = append(all, h)
 	}
 	if err := rows.Err(); err != nil {
@@ -1163,9 +1329,12 @@ func SearchExecutionLogsBySession(query, sessionID string, limit int, roundTo in
 	}
 
 	// 打分
+	// 注意：tool_result 步骤的原始结果可能未存储（Result 为空），
+	// 此时只能靠 ResultSummary + ResultKeywords 命中，必须纳入检索文本。
 	for i := range all {
 		text := strings.ToLower(all[i].Content + " " + all[i].ToolName + " " +
-			all[i].ToolArgs + " " + all[i].Result + " " + all[i].Error)
+			all[i].ToolArgs + " " + all[i].Result + " " + all[i].Error + " " +
+			all[i].ResultSummary + " " + all[i].ResultKeywords + " " + all[i].ResultFiles)
 		score := 0
 		for _, kw := range keywords {
 			if !strings.Contains(text, kw) {

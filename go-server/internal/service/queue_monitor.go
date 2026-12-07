@@ -81,6 +81,15 @@ func StopQueueMonitor() {
 
 // processQueueItems 处理 waiting 状态的队列项
 func processQueueItems() {
+	// 兜底修复：先按数据库真实消息状态解除依赖。
+	// 之前依赖 ID 可能来自错误任务 ID，单靠 TaskManager 内存状态/LLM 返回 ID 会漏唤醒，
+	// 导致前置消息已经 done，但 waiting 后续任务永远不执行。
+	if cleared, err := dao.ResolveResolvedDependencies(); err != nil {
+		log.Printf("[QueueMonitor] 清理已结束依赖失败: %v", err)
+	} else if cleared > 0 {
+		log.Printf("[QueueMonitor] 已按消息状态解除 %d 个等待依赖", cleared)
+	}
+
 	// 获取所有 waiting 状态的队列项
 	items, err := dao.ListQueueItemsByState(dao.QueueStateWaiting)
 	if err != nil {
@@ -89,28 +98,38 @@ func processQueueItems() {
 	}
 
 	for _, item := range items {
-		// 对于有依赖的任务，检查依赖是否已完成
+		// 对于有依赖的任务，检查依赖是否已结束
 		if item.DependsOn > 0 {
-			// 检查依赖的任务是否已完成
 			depItem, err := dao.GetQueueItemByMessageID(item.DependsOn)
 			if err != nil || depItem == nil {
 				// 依赖任务不存在，可以直接执行
 				log.Printf("[QueueMonitor] 队列项 %d 的依赖 %d 不存在，直接执行", item.ID, item.DependsOn)
 				dao.UpdateQueueItemDepends(item.MessageID, dao.QueueStateWaiting, 0)
 				item.DependsOn = 0 // 清除依赖
-			} else if depItem.State != dao.QueueStateDone {
-				// 依赖任务还没完成，跳过这个
+			} else if !isDependencyResolved(depItem.State) {
+				// 依赖任务还没结束，跳过这个
 				log.Printf("[QueueMonitor] 队列项 %d 等待依赖 %d (状态: %s)", item.ID, item.DependsOn, depItem.State)
 				continue
 			}
-			// 依赖已完成，清除依赖关系，继续评估
-			log.Printf("[QueueMonitor] 队列项 %d 的依赖 %d 已完成，开始评估", item.ID, item.DependsOn)
+			// 依赖已结束，清除依赖关系，继续评估
+			log.Printf("[QueueMonitor] 队列项 %d 的依赖 %d 已结束，开始评估", item.ID, item.DependsOn)
 			dao.UpdateQueueItemDepends(item.MessageID, dao.QueueStateWaiting, 0)
 			item.DependsOn = 0
 		}
 
 		// 直接评估并执行，所有任务都可以并行
 		processQueueItem(item)
+	}
+}
+
+// isDependencyResolved 判断依赖任务是否已结束。
+// 失败和停止也必须解除后续等待，否则前置任务失败会让同项目后续任务永久卡住。
+func isDependencyResolved(state dao.QueueState) bool {
+	switch state {
+	case dao.QueueStateDone, dao.QueueStateFailed, dao.QueueStateStopped:
+		return true
+	default:
+		return false
 	}
 }
 

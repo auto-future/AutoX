@@ -3,10 +3,39 @@
  * 从 AiChat.vue 抽离，供 composables 与子组件共用
  */
 
+/** 工具结果涉及的文件 */
+export interface ToolResultFileRef {
+  path: string
+  fileType: string
+  operation: string
+}
+
+/** 工具结果的结构化识别结果（tool_result step 的载荷） */
+export interface ToolResultMeta {
+  toolName: string
+  keywords: string[]
+  /** success | failure | partial | empty */
+  status: string
+  summary: string
+  hasFiles: boolean
+  files: ToolResultFileRef[]
+  fileTypes: string[]
+  /** read | write | edit | delete | execute | query | search | wait | other */
+  operation: string
+  /** 原始结果是否已存储（false 时无法通过 searchMemory 检索，需重新读取） */
+  stored: boolean
+  rawSize: number
+  truncated: boolean
+  /** rule | llm */
+  analyzer: string
+}
+
 /** 智能体执行步骤事件 */
 export interface AgentStepEvent {
-  type: 'think' | 'action' | 'observation' | 'error' | 'done' | 'final_text' | 'plain'
+  type: 'think' | 'action' | 'observation' | 'error' | 'done' | 'final_text' | 'plain' | 'tool_result'
   round: number
+  /** 后端下发的真实助手消息 ID；用于排队/跳过任务唤醒后精确绑定步骤区域 */
+  messageId?: number
   content?: string
   tool?: string
   args?: Record<string, unknown>
@@ -15,6 +44,8 @@ export interface AgentStepEvent {
   description?: string
   totalRounds?: number
   expanded?: boolean
+  /** tool_result 专用：工具结果的结构化识别结果 */
+  toolResult?: ToolResultMeta
 }
 
 /** 工具调用展示项 */

@@ -39,11 +39,11 @@ const (
 
 // Task 智能体任务
 type Task struct {
-	MessageID    int64     `json:"messageId"` // 消息 ID（作为任务唯一标识）
+	MessageID    int64     `json:"messageId"` // 用户消息 ID（作为任务唯一标识和依赖 ID）
 	SessionID    string    `json:"sessionId"`
 	UserInput    string    `json:"userInput"`
 	State        TaskState `json:"state"`
-	DependsOn    int64     `json:"dependsOn,omitempty"`    // 依赖的 message_id
+	DependsOn    int64     `json:"dependsOn,omitempty"`    // 依赖的用户 message_id
 	ProjectGroup string    `json:"projectGroup,omitempty"` // 项目分组标识
 	EvalNote     string    `json:"evalNote,omitempty"`     // 评估备注：注入给智能体的先验上下文
 	CreatedAt    time.Time `json:"createdAt"`
@@ -61,11 +61,14 @@ type Task struct {
 	cancel context.CancelFunc `json:"-"`
 	// 任务启动回调（由 ChatStream 注入，依赖解析后自动调用）
 	startFn func() `json:"-"`
+	// 执行日志实际挂在助手消息上；评估同项目时必须用它查日志，不能再用用户消息 ID 查。
+	AssistantMessageID int64 `json:"-"`
 }
 
 // TaskInfo 对外暴露的任务信息（安全子集）
 type TaskInfo struct {
 	MessageID             int64     `json:"messageId"`
+	AssistantMessageID    int64     `json:"assistantMessageId,omitempty"`
 	SessionID             string    `json:"sessionId"`
 	UserInput             string    `json:"userInput"`
 	State                 TaskState `json:"state"`
@@ -244,10 +247,16 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 		fmt.Fprintf(&taskList, "### 运行中的任务 %d（消息ID: %d，开始时间: %s）\n", i+1, rt.MessageID, rt.CreatedAt.Format("15:04:05"))
 		fmt.Fprintf(&taskList, "- 用户输入: %s\n", rt.UserInput)
 
-		// 检索该任务的执行日志，提取操作的文件路径，推断项目工程
+		// 检索该任务的执行日志，提取操作的文件路径，推断项目工程。
+		// 注意：execution_logs.message_id 存的是助手消息 ID；任务/依赖 ID 用的是用户消息 ID。
+		// 两者不能混用，否则评估会一直看不到实际文件操作，导致同项目依赖判断错误。
 		hasFileInfo := false
-		if rt.MessageID > 0 {
-			logs, err := dao.GetExecutionLogsByMessage(rt.SessionID, rt.MessageID)
+		logMessageID := rt.AssistantMessageID
+		if logMessageID <= 0 {
+			logMessageID = rt.MessageID // 兼容旧数据/尚未创建助手消息的任务
+		}
+		if logMessageID > 0 {
+			logs, err := dao.GetExecutionLogsByMessage(rt.SessionID, logMessageID)
 			if err == nil && len(logs) > 0 {
 				files := extractFilesFromLogs(logs)
 				if len(files) > 0 {
@@ -448,6 +457,21 @@ func (tm *TaskManager) StartTask(messageID int64, cancel context.CancelFunc) {
 	fmt.Printf("[TaskManager] 任务 %d 开始运行\n", messageID)
 }
 
+// SetTaskAssistantMessageID 记录任务运行时创建的助手消息 ID。
+// 依赖 ID 仍然使用用户消息 ID，但执行日志存在助手消息 ID 上，评估时必须分开处理。
+func (tm *TaskManager) SetTaskAssistantMessageID(messageID int64, assistantMessageID int64) {
+	if messageID <= 0 || assistantMessageID <= 0 {
+		return
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+
+	if task, ok := tm.tasks[messageID]; ok {
+		task.AssistantMessageID = assistantMessageID
+		fmt.Printf("[TaskManager] 任务 %d 绑定助手消息 %d\n", messageID, assistantMessageID)
+	}
+}
+
 // SetStartFn 设置任务的启动回调（依赖解析后自动调用）
 func (tm *TaskManager) SetStartFn(messageID int64, fn func()) {
 	tm.mu.Lock()
@@ -643,6 +667,7 @@ func (tm *TaskManager) CleanupOldTasks(maxAge time.Duration) int {
 func (tm *TaskManager) toTaskInfo(t *Task) TaskInfo {
 	info := TaskInfo{
 		MessageID:             t.MessageID,
+		AssistantMessageID:    t.AssistantMessageID,
 		SessionID:             t.SessionID,
 		UserInput:             t.UserInput,
 		State:                 t.State,

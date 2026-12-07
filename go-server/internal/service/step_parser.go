@@ -308,9 +308,46 @@ func (a *StreamStepAccumulator) closeFence() {
 	a.inJSONString = false
 }
 
+// sanitizeThinkText 清理推送给前端的 think 文本。
+// LLM 有时会在每次调用工具前单独输出一行无语言标记的 ```；这类空围栏对前端没有语义，
+// 会被误显示成一个只包含三反引号的 think。这里删除所有“不在带语言代码块内部”的裸 ``` 行。
+// 带语言标记的 ```json / ```go 代码块会完整保留，包括它自己的结束 ```。
+func sanitizeThinkText(text string) string {
+	var b strings.Builder
+	inLanguageCodeBlock := false
+
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+
+		isFence, lang, isClose := parseFenceLine(trimmed)
+		if isFence && lang != "" {
+			// ```json / ```go 等带语言代码块：完整保留，直到遇到它的关闭 fence。
+			inLanguageCodeBlock = true
+			b.WriteString(strings.TrimRight(line, "\r"))
+			b.WriteByte('\n')
+			continue
+		}
+		if isClose {
+			if inLanguageCodeBlock {
+				// 这是带语言代码块的正常结束行，保留。
+				b.WriteString(strings.TrimRight(line, "\r"))
+				b.WriteByte('\n')
+				inLanguageCodeBlock = false
+			}
+			// 否则是 LLM 输出的裸 ``` delimiter，直接丢弃。
+			continue
+		}
+
+		b.WriteString(strings.TrimRight(line, "\r"))
+		b.WriteByte('\n')
+	}
+
+	return strings.TrimSpace(b.String())
+}
+
 // emitAggregatedText 在流结束时把全部非 step 内容一次性交付给上层。
 func (a *StreamStepAccumulator) emitAggregatedText() {
-	if trimmed := strings.TrimSpace(a.allTextBuf.String()); trimmed != "" {
+	if trimmed := sanitizeThinkText(a.allTextBuf.String()); trimmed != "" {
 		a.onText(trimmed)
 	}
 	a.allTextBuf.Reset()

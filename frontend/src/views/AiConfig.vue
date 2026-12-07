@@ -188,6 +188,33 @@
               <div class="sys-hint">修改后需重启服务生效。目录必须可写，保存时会自动校验。</div>
             </a-spin>
           </section>
+
+          <section class="settings-section">
+            <div class="section-header">
+              <div>
+                <h3 class="section-title">工具结果识别（tool_result）</h3>
+                <div class="section-desc">
+                  工具调用结束后，把原始返回封装成结构化的 <code>tool_result</code> 步骤（关键词 / 状态 / 涉及文件 / 文件类型 / 操作类型 / 是否存储）。
+                  开启后由 LLM 做识别，准确度更高；关闭后退化为规则识别（零成本、零延迟）。
+                </div>
+              </div>
+            </div>
+            <a-spin :spinning="sysLoading">
+              <div class="switch-row">
+                <div class="switch-info">
+                  <div class="switch-title">启用 LLM 识别</div>
+                  <div class="switch-desc">
+                    仅对「有实质内容」的结果调用模型（跳过 think / finish_task / wait_for，以及 200 字符内的短结果），避免每轮都打模型。
+                    单次识别超时 20 秒，超时或失败自动降级到规则层。
+                  </div>
+                </div>
+                <a-switch v-model:checked="form.toolResultLLM" />
+              </div>
+              <div class="sys-hint">
+                关闭后 <code>tool_result</code> 仍会生成，但摘要与关键词由规则提取；原始结果超过 4000 字符时一律标记「未存储」，无法通过 searchMemory 检索，需要重新读取。
+              </div>
+            </a-spin>
+          </section>
         </template>
 
         <!-- ==================== 索引文件位置 / 当前路径 ==================== -->
@@ -571,6 +598,7 @@ const form = reactive({
   defaultWorkspace: '',
   dataRoot: '',
   dataDir: '',
+  toolResultLLM: true,
 })
 
 async function loadSystemConfig() {
@@ -581,6 +609,8 @@ async function loadSystemConfig() {
     form.defaultWorkspace = data.defaultWorkspace || ''
     form.dataRoot = data.dataRoot || ''
     form.dataDir = data.dataDir || ''
+    // 未配置时默认开启（与后端 config.ToolResultLLM 默认值保持一致）
+    form.toolResultLLM = data.toolResultLLM !== false
   } catch (e: any) {
     message.error('读取系统设置失败: ' + (e?.message || e))
   } finally {
@@ -595,6 +625,7 @@ async function saveSystemConfig() {
       defaultWorkspace: form.defaultWorkspace.trim(),
       dataRoot: form.dataRoot.trim(),
       dataDir: form.dataDir.trim(),
+      toolResultLLM: form.toolResultLLM,
     })
     Object.assign(sys, res.config)
     sys.dataDirNeedRestart = res.needRestart
@@ -982,6 +1013,32 @@ onMounted(() => {
   font-size: 12px;
   color: #9ca3af;
   line-height: 1.6;
+}
+/* tool_result 开关行 */
+.switch-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 14px 16px;
+  border: 1px solid #eef0f3;
+  border-radius: 10px;
+  background: #fafbfc;
+}
+.switch-info {
+  flex: 1;
+  min-width: 0;
+}
+.switch-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #1f2937;
+  margin-bottom: 4px;
+}
+.switch-desc {
+  font-size: 12px;
+  color: #6b7280;
+  line-height: 1.65;
 }
 .info-list {
   border: 1px solid #eef1ef;
