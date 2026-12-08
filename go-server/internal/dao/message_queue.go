@@ -32,6 +32,8 @@ type MessageQueueItem struct {
 	State      QueueState `json:"state"`
 	DependsOn  int64      `json:"dependsOn,omitempty"`  // 依赖的 message_id
 	Evaluation string     `json:"evaluation,omitempty"` // LLM 评估原因（等待原因说明）
+	Project    string     `json:"project,omitempty"`    // 该输入所属项目/归属（运行时由任务补齐）
+	Remark     string     `json:"remark,omitempty"`     // 用户输入备注（运行时由任务补齐）
 	SortOrder  int        `json:"sortOrder"`
 	CreatedAt  string     `json:"createdAt"`
 	UpdatedAt  string     `json:"updatedAt"`

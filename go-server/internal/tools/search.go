@@ -10,7 +10,40 @@ import (
 	"github.com/AutoX/go-server/internal/service"
 )
 
-// ======================== searchMemory 多维度搜索 ========================
+// ======================== searchMemory 多维度搜索（分页版） ========================
+//
+// 设计原则：**不截断，改用分页**。
+//
+// 旧实现把所有命中一次性拼成一个大字符串返回，结果长度不可控（搜索历史步骤时
+// 极易到几万字符），只能靠上层「超阈值丢弃」兜底，导致：
+//   - 内容被静默丢弃，事后无法检索；
+//   - 模型看到的是「已丢弃」提示，而不是真实结果。
+//
+// 新实现：
+//   - 各 scope 只负责「产出命中条目列表」（searchItem），不做任何长度裁剪；
+//   - 顶层统一按 offset/limit 分页，只渲染当前页；
+//   - 每页末尾输出分页元信息（total / offset / limit / has_more / next_offset），
+//     调用方据此翻页取全量，因此单次返回体量可控且内容零丢失。
+
+const (
+	// defaultSearchLimit 未指定 limit 时的每页条数
+	defaultSearchLimit = 10
+
+	// maxSearchLimit 单页条数上限（防止一次拉取过大撑爆上下文）
+	maxSearchLimit = 100
+
+	// searchCandidatePad 候选量冗余：除当前页外多取这么多条，
+	// 保证 offset 增大时仍有足够候选可供切页（各 scope 的检索函数按 limit 截断）。
+	searchCandidatePad = 100
+)
+
+// searchItem 一条可独立分页的最小命中单元。
+// Header 是标题行，Body 是正文；渲染时按 Header + Body 输出。
+type searchItem struct {
+	Scope  string // 来源范围：chat | servers | databases | tools
+	Header string // 标题行（含序号、类型、时间等）
+	Body   string // 正文（可为空）
+}
 
 func handleSearchMemory(args map[string]any, sessionID string) (string, error) {
 	query := str(args, "query")
@@ -21,131 +54,211 @@ func handleSearchMemory(args map[string]any, sessionID string) (string, error) {
 	if scope == "" {
 		scope = "all"
 	}
+
+	// ---- 分页参数 ----
+	offset := intVal(args, "offset")
+	if offset < 0 {
+		offset = 0
+	}
 	limit := intVal(args, "limit")
 	if limit <= 0 {
-		limit = 5
+		limit = defaultSearchLimit
 	}
+	if limit > maxSearchLimit {
+		limit = maxSearchLimit
+	}
+
 	includeCurrent := boolVal(args, "current")
 
+	// 候选量：当前页所需 + 冗余，保证翻页时下层仍有足够结果可切。
+	cand := offset + limit + searchCandidatePad
+
+	// ---- 收集命中条目（不做任何裁剪） ----
+	var items []searchItem
 	switch scope {
 	case "chat":
-		return searchChat(query, sessionID, limit, includeCurrent), nil
+		items = collectChat(query, sessionID, cand, includeCurrent)
 	case "tools":
-		return searchTools(query), nil
+		items = collectTools(query, cand)
 	case "servers":
-		return searchServers(query, limit), nil
+		items = collectServers(query, cand)
 	case "databases":
-		return searchDatabases(query, limit), nil
+		items = collectDatabases(query, cand)
 	case "all":
-		var b strings.Builder
-		b.WriteString("=== 对话与步骤 ===\n")
-		b.WriteString(searchChat(query, sessionID, limit, includeCurrent))
-		b.WriteString("\n\n=== 服务器 ===\n")
-		b.WriteString(searchServers(query, limit))
-		b.WriteString("\n\n=== 数据库连接 ===\n")
-		b.WriteString(searchDatabases(query, limit))
-		return b.String(), nil
-	}
-	return fmt.Sprintf("未知的搜索范围: %s", scope), nil
-}
-
-// searchChat 搜索当前会话的对话消息 + 执行步骤，按时间排序（最近的在前）
-// includeCurrent=false 时只搜索历史用户输入的步骤，排除当前正在执行的步骤
-func searchChat(query, sessionID string, limit int, includeCurrent bool) string {
-	if sessionID == "" {
-		return "缺少会话上下文（sessionId 为空），无法检索对话。"
+		items = append(items, collectChat(query, sessionID, cand, includeCurrent)...)
+		items = append(items, collectServers(query, cand)...)
+		items = append(items, collectDatabases(query, cand)...)
+		items = append(items, collectTools(query, cand)...)
+	default:
+		return fmt.Sprintf("未知的搜索范围: %s（可选：all / chat / tools / servers / databases）", scope), nil
 	}
 
-	msgs, steps, err := dao.SearchChatUnified(query, sessionID, limit, includeCurrent)
-	if err != nil {
-		return "搜索对话失败: " + err.Error()
-	}
-	if len(msgs) == 0 && len(steps) == 0 {
-		scopeDesc := "历史对话"
-		if includeCurrent {
+	if len(items) == 0 {
+		scopeDesc := map[string]string{
+			"all":       "全部范围",
+			"chat":      "历史对话",
+			"tools":     "可用工具",
+			"servers":   "服务器",
+			"databases": "数据库连接",
+		}[scope]
+		if scope == "chat" && includeCurrent {
 			scopeDesc = "对话"
 		}
-		return fmt.Sprintf("当前会话%s中未找到与\"%s\"相关的内容。", scopeDesc, query)
+		return fmt.Sprintf("在%s中未找到与 %q 相关的内容。", scopeDesc, query), nil
 	}
+
+	return renderPage(items, offset, limit, scope, query), nil
+}
+
+// ======================== 分页渲染 ========================
+
+// renderPage 按 offset/limit 切页并渲染，末尾附带分页元信息。
+func renderPage(items []searchItem, offset, limit int, scope, query string) string {
+	total := len(items)
+
+	if offset >= total {
+		return fmt.Sprintf(
+			"搜索结果共 %d 条，已全部取完（请求 offset=%d，超出范围）。\n"+
+				"如需重新查看，请从 offset=0 开始；如需更少范围，请缩小 query 或切换 scope。",
+			total, offset,
+		)
+	}
+
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	page := items[offset:end]
 
 	var b strings.Builder
+	fmt.Fprintf(&b, "找到 %d 条与 %q 相关的结果，本次返回第 %d-%d 条：\n", total, query, offset+1, end)
 
-	// 对话消息部分
-	if len(msgs) > 0 {
-		roleLabel := func(r string) string {
-			if r == "user" {
-				return "用户"
+	for i, it := range page {
+		fmt.Fprintf(&b, "\n[%d] %s\n", offset+i+1, it.Header)
+		if it.Body != "" {
+			b.WriteString(it.Body)
+			if !strings.HasSuffix(it.Body, "\n") {
+				b.WriteString("\n")
 			}
-			return "助手"
-		}
-		fmt.Fprintf(&b, "--- 对话消息 (%d 条) ---\n", len(msgs))
-		for i, m := range msgs {
-			fmt.Fprintf(&b, "\n[%d] %s (%s)\n", i+1, roleLabel(m.Role), m.CreatedAt)
-			fmt.Fprintf(&b, "%s\n", truncateRunes(m.Content, 500))
 		}
 	}
 
-	// 执行步骤部分
-	if len(steps) > 0 {
-		roleLabel := func(t string) string {
-			switch t {
-			case "think":
-				return "思考"
-			case "action":
-				return "行动"
-			case "observation":
-				return "观察"
-			case "error":
-				return "错误"
-			case "tool_result":
-				return "工具结果"
-			case "final_text":
-				return "最终结果"
-			default:
-				return "事件"
-			}
-		}
-		if len(msgs) > 0 {
-			b.WriteString("\n")
-		}
-		fmt.Fprintf(&b, "--- 执行步骤 (%d 条) ---\n", len(steps))
-		for i, s := range steps {
-			fmt.Fprintf(&b, "\n[%d] %s (第 %d 轮, %s)\n", i+1, roleLabel(s.EventType), s.Round, s.CreatedAt)
-			if name := anyToString(s.ToolName); name != "" {
-				fmt.Fprintf(&b, "工具: %s\n", name)
-			}
-			// tool_result 步骤：优先输出结构化识别结果（状态/操作/关键词/文件/存储状态），
-			// 而不是原始 Result——原始结果在 stored=false 时已被丢弃，输出它只会误导。
-			if s.EventType == "tool_result" {
-				if meta := decodeToolResultMeta(anyToString(s.ResultMeta)); meta != nil {
-					b.WriteString(meta.ToContextText())
-					// 仅当原始结果确实已存储时才回填，避免把「已丢弃」误当成「空结果」
-					if meta.Stored {
-						if raw := anyToString(s.Result); raw != "" {
-							fmt.Fprintf(&b, "- 原始结果: %s\n", truncateRunes(raw, 1500))
-						}
-					}
-					continue
-				}
-			}
-			if c := anyToString(s.Content); c != "" {
-				fmt.Fprintf(&b, "内容: %s\n", truncateRunes(c, 500))
-			}
-			if r := anyToString(s.Result); r != "" {
-				fmt.Fprintf(&b, "结果: %s\n", truncateRunes(r, 1000))
-			}
-		}
+	// ---- 分页元信息（让调用方能自主翻页取全量，无需任何截断） ----
+	b.WriteString("\n--- 分页信息 ---\n")
+	fmt.Fprintf(&b, "总数: %d | 本次: 第 %d-%d 条 | limit: %d | offset: %d | scope: %s\n",
+		total, offset+1, end, limit, offset, scope)
+	if end < total {
+		fmt.Fprintf(&b, "还有 %d 条未返回。下一页请调用：searchMemory(query=%q, scope=%q, offset=%d, limit=%d)\n",
+			total-end, query, scope, end, limit)
+	} else {
+		b.WriteString("已返回全部结果（无更多页）。\n")
 	}
 
 	return b.String()
 }
 
-// searchTools 语义搜索 MCP 工具（multilingual-e5-small 单引擎，name+description）
-func searchTools(query string) string {
+// ======================== 各 scope 的收集实现 ========================
+//
+// 注意：这些函数只负责「产出条目」，不负责截断展示文本；
+// 单条正文按原样保留（内容零丢失），分页由 renderPage 统一处理。
+
+// collectChat 搜索当前会话的对话消息 + 执行步骤，按相关度/时间排序。
+// includeCurrent=false 时只搜索历史用户输入的步骤，排除当前正在执行的步骤。
+func collectChat(query, sessionID string, cand int, includeCurrent bool) []searchItem {
+	if sessionID == "" {
+		return []searchItem{{
+			Scope:  "chat",
+			Header: "缺少会话上下文（sessionId 为空），无法检索对话。",
+		}}
+	}
+
+	msgs, steps, err := dao.SearchChatUnified(query, sessionID, cand, includeCurrent)
+	if err != nil {
+		return []searchItem{{
+			Scope:  "chat",
+			Header: "搜索对话失败: " + err.Error(),
+		}}
+	}
+
+	items := make([]searchItem, 0, len(msgs)+len(steps))
+
+	roleLabel := func(r string) string {
+		if r == "user" {
+			return "用户"
+		}
+		return "助手"
+	}
+	for _, m := range msgs {
+		items = append(items, searchItem{
+			Scope:  "chat",
+			Header: fmt.Sprintf("对话消息 · %s (%s)", roleLabel(m.Role), m.CreatedAt),
+			Body:   m.Content,
+		})
+	}
+
+	stepLabel := func(t string) string {
+		switch t {
+		case "think":
+			return "思考"
+		case "action":
+			return "行动"
+		case "observation":
+			return "观察"
+		case "error":
+			return "错误"
+		case "tool_result":
+			return "工具结果"
+		case "final_text":
+			return "最终结果"
+		default:
+			return "事件"
+		}
+	}
+	for _, s := range steps {
+		var body strings.Builder
+		if name := anyToString(s.ToolName); name != "" {
+			fmt.Fprintf(&body, "工具: %s\n", name)
+		}
+		// tool_result 步骤：优先输出结构化识别结果（状态/操作/关键词/文件/存储状态）。
+		// 原始结果已完整落库，这里按需回填全文，不再有任何长度裁剪。
+		if s.EventType == "tool_result" {
+			if meta := decodeToolResultMeta(anyToString(s.ResultMeta)); meta != nil {
+				body.WriteString(meta.ToContextText())
+				if meta.Stored {
+					if raw := anyToString(s.Result); raw != "" {
+						fmt.Fprintf(&body, "- 原始结果: %s\n", raw)
+					}
+				}
+				items = append(items, searchItem{
+					Scope:  "chat",
+					Header: fmt.Sprintf("执行步骤 · %s (第 %d 轮, %s)", stepLabel(s.EventType), s.Round, s.CreatedAt),
+					Body:   body.String(),
+				})
+				continue
+			}
+		}
+		if c := anyToString(s.Content); c != "" {
+			fmt.Fprintf(&body, "内容: %s\n", c)
+		}
+		if r := anyToString(s.Result); r != "" {
+			fmt.Fprintf(&body, "结果: %s\n", r)
+		}
+		items = append(items, searchItem{
+			Scope:  "chat",
+			Header: fmt.Sprintf("执行步骤 · %s (第 %d 轮, %s)", stepLabel(s.EventType), s.Round, s.CreatedAt),
+			Body:   body.String(),
+		})
+	}
+
+	return items
+}
+
+// collectTools 语义搜索 MCP 工具（multilingual-e5-small 单引擎，name+description）
+func collectTools(query string, cand int) []searchItem {
 	pool := service.McpGetPool()
 	cache := pool.GetToolEmbeddings()
 	if len(cache) == 0 {
-		return "当前无可用 MCP 工具。"
+		return []searchItem{{Scope: "tools", Header: "当前无可用 MCP 工具。"}}
 	}
 
 	// 向量化查询
@@ -153,7 +266,7 @@ func searchTools(query string) string {
 
 	// 向量不可用时降级为关键词匹配
 	if len(queryVec) == 0 {
-		return searchToolsFallback(query, cache)
+		return collectToolsFallback(query, cache, cand)
 	}
 
 	const threshold = 0.2
@@ -173,25 +286,38 @@ func searchTools(query string) string {
 	}
 
 	if len(hits) == 0 {
-		return fmt.Sprintf("未找到与\"%s\"相关的 MCP 工具。当前共 %d 个可用工具。", query, len(cache))
+		return []searchItem{{
+			Scope:  "tools",
+			Header: fmt.Sprintf("未找到与 %q 相关的 MCP 工具。当前共 %d 个可用工具。", query, len(cache)),
+		}}
 	}
 
 	sort.Slice(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "找到 %d 个相关 MCP 工具（通过 executeTool 调用）：\n\n", len(hits))
-	for _, h := range hits {
-		fmt.Fprintf(&b, "- %s [%s] (相关度 %.3f): %s\n", h.tool.Name, h.tool.ServerName, h.score, h.tool.Description)
-		if h.tool.InputSchema != nil {
-			schemaJSON, _ := json.Marshal(h.tool.InputSchema)
-			fmt.Fprintf(&b, "  inputSchema: %s\n", string(schemaJSON))
-		}
+	if cand > 0 && len(hits) > cand {
+		hits = hits[:cand]
 	}
-	return b.String()
+
+	items := make([]searchItem, 0, len(hits))
+	for _, h := range hits {
+		var body strings.Builder
+		body.WriteString(h.tool.Description)
+		body.WriteString("\n")
+		if h.tool.InputSchema != nil {
+			if schemaJSON, err := json.Marshal(h.tool.InputSchema); err == nil {
+				fmt.Fprintf(&body, "inputSchema: %s\n", string(schemaJSON))
+			}
+		}
+		items = append(items, searchItem{
+			Scope:  "tools",
+			Header: fmt.Sprintf("%s [%s] (相关度 %.3f) · 通过 executeTool 调用", h.tool.Name, h.tool.ServerName, h.score),
+			Body:   body.String(),
+		})
+	}
+	return items
 }
 
-// searchToolsFallback BGE 不可用时的关键词匹配降级方案
-func searchToolsFallback(query string, embeddings []service.ToolEmbedding) string {
+// collectToolsFallback BGE 不可用时的关键词匹配降级方案
+func collectToolsFallback(query string, embeddings []service.ToolEmbedding, cand int) []searchItem {
 	keywords := dao.SplitKeywords(query)
 	var matched []service.McpToolInfo
 	for _, te := range embeddings {
@@ -201,19 +327,33 @@ func searchToolsFallback(query string, embeddings []service.ToolEmbedding) strin
 		}
 	}
 	if len(matched) == 0 {
-		return fmt.Sprintf("未找到与\"%s\"相关的 MCP 工具。当前共 %d 个可用工具。", query, len(embeddings))
+		return []searchItem{{
+			Scope:  "tools",
+			Header: fmt.Sprintf("未找到与 %q 相关的 MCP 工具。当前共 %d 个可用工具。", query, len(embeddings)),
+		}}
 	}
 	sort.Slice(matched, func(i, j int) bool { return matched[i].Name < matched[j].Name })
-	var b strings.Builder
-	fmt.Fprintf(&b, "找到 %d 个相关 MCP 工具（通过 executeTool 调用）：\n\n", len(matched))
-	for _, t := range matched {
-		fmt.Fprintf(&b, "- %s [%s]: %s\n", t.Name, t.ServerName, t.Description)
-		if t.InputSchema != nil {
-			schemaJSON, _ := json.Marshal(t.InputSchema)
-			fmt.Fprintf(&b, "  inputSchema: %s\n", string(schemaJSON))
-		}
+	if cand > 0 && len(matched) > cand {
+		matched = matched[:cand]
 	}
-	return b.String()
+
+	items := make([]searchItem, 0, len(matched))
+	for _, t := range matched {
+		var body strings.Builder
+		body.WriteString(t.Description)
+		body.WriteString("\n")
+		if t.InputSchema != nil {
+			if schemaJSON, err := json.Marshal(t.InputSchema); err == nil {
+				fmt.Fprintf(&body, "inputSchema: %s\n", string(schemaJSON))
+			}
+		}
+		items = append(items, searchItem{
+			Scope:  "tools",
+			Header: fmt.Sprintf("%s [%s] · 通过 executeTool 调用", t.Name, t.ServerName),
+			Body:   body.String(),
+		})
+	}
+	return items
 }
 
 func matchAnyKeyword(text string, keywords []string) bool {
@@ -225,19 +365,18 @@ func matchAnyKeyword(text string, keywords []string) bool {
 	return false
 }
 
-// searchServers 搜索服务器
-func searchServers(query string, limit int) string {
+// collectServers 搜索服务器
+func collectServers(query string, cand int) []searchItem {
 	servers, err := dao.ListServers()
 	if err != nil {
-		return "读取服务器列表失败: " + err.Error()
+		return []searchItem{{Scope: "servers", Header: "读取服务器列表失败: " + err.Error()}}
 	}
 	if len(servers) == 0 {
-		return "暂无配置的服务器。"
+		return []searchItem{{Scope: "servers", Header: "暂无配置的服务器。"}}
 	}
 
 	keywords := dao.SplitKeywords(query)
-	var b strings.Builder
-	count := 0
+	items := []searchItem{}
 	for _, s := range servers {
 		text := strings.ToLower(s.Name + " " + s.Host + " " + orEmptyAny(s.Description))
 		matched := len(keywords) == 0
@@ -250,27 +389,31 @@ func searchServers(query string, limit int) string {
 		if !matched {
 			continue
 		}
-		fmt.Fprintf(&b, "- [ID %d] %s\n  地址: %s:%d\n  用户: %s (认证: %s)\n  描述: %s\n",
-			s.ID, s.Name, s.Host, s.Port, s.Username, s.AuthType, orEmptyAny(s.Description))
-		count++
-		if count >= limit {
+		items = append(items, searchItem{
+			Scope:  "servers",
+			Header: fmt.Sprintf("[ID %d] %s", s.ID, s.Name),
+			Body: fmt.Sprintf("  地址: %s:%d\n  用户: %s (认证: %s)\n  描述: %s\n",
+				s.Host, s.Port, s.Username, s.AuthType, orEmptyAny(s.Description)),
+		})
+		if cand > 0 && len(items) >= cand {
 			break
 		}
 	}
-	if count == 0 {
-		return fmt.Sprintf("未找到与\"%s\"相关的服务器。", query)
+
+	if len(items) == 0 {
+		return []searchItem{{Scope: "servers", Header: fmt.Sprintf("未找到与 %q 相关的服务器。", query)}}
 	}
-	return b.String()
+	return items
 }
 
-// searchDatabases 语义搜索已配置的数据库连接（使用 BGE 向量引擎）
-func searchDatabases(query string, limit int) string {
+// collectDatabases 语义搜索已配置的数据库连接（使用 BGE 向量引擎）
+func collectDatabases(query string, cand int) []searchItem {
 	store := service.GetDbConnEmbeddingStore()
 	cache := store.GetEmbeddings()
 
 	if len(cache) == 0 {
 		// 缓存为空（可能无连接或 BGE 未就绪），降级为关键词搜索
-		return searchDatabasesFallback(query, limit)
+		return collectDatabasesFallback(query, cand)
 	}
 
 	// 向量化查询
@@ -278,7 +421,7 @@ func searchDatabases(query string, limit int) string {
 
 	// 向量不可用时降级为关键词匹配
 	if len(queryVec) == 0 {
-		return searchDatabasesFallback(query, limit)
+		return collectDatabasesFallback(query, cand)
 	}
 
 	const threshold = 0.2
@@ -315,7 +458,10 @@ func searchDatabases(query string, limit int) string {
 	}
 
 	if len(hitsMap) == 0 {
-		return fmt.Sprintf("未找到与\"%s\"相关的数据库连接。当前共 %d 个数据库连接。", query, len(cache))
+		return []searchItem{{
+			Scope:  "databases",
+			Header: fmt.Sprintf("未找到与 %q 相关的数据库连接。当前共 %d 个数据库连接。", query, len(cache)),
+		}}
 	}
 
 	// 转为切片并排序：向量命中排前面，关键词命中排后面
@@ -324,26 +470,29 @@ func searchDatabases(query string, limit int) string {
 		hits = append(hits, h)
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
-	if limit > 0 && len(hits) > limit {
-		hits = hits[:limit]
+	if cand > 0 && len(hits) > cand {
+		hits = hits[:cand]
 	}
 
-	var b strings.Builder
+	items := make([]searchItem, 0, len(hits))
 	for _, h := range hits {
-		fmt.Fprintf(&b, "- [ID %d] %s (相关度 %.3f)\n  类型: %s | 地址: %s:%d\n  数据库: %s | 用户: %s\n  描述: %s\n",
-			h.conn.ID, h.conn.Name, h.score, h.conn.Type, h.conn.Host, h.conn.Port,
-			h.conn.Database, h.conn.Username, orEmpty(h.conn.Description))
+		items = append(items, searchItem{
+			Scope:  "databases",
+			Header: fmt.Sprintf("[ID %d] %s (相关度 %.3f)", h.conn.ID, h.conn.Name, h.score),
+			Body: fmt.Sprintf("  类型: %s | 地址: %s:%d\n  数据库: %s | 用户: %s\n  描述: %s\n",
+				h.conn.Type, h.conn.Host, h.conn.Port, h.conn.Database, h.conn.Username, orEmpty(h.conn.Description)),
+		})
 	}
-	return b.String()
+	return items
 }
 
-// searchDatabasesFallback BGE 不可用时的关键词匹配降级方案
+// collectDatabasesFallback BGE 不可用时的关键词匹配降级方案
 // 对查询做分词后逐个匹配，避免完整自然语言查询无法命中具体字段
-func searchDatabasesFallback(query string, limit int) string {
+func collectDatabasesFallback(query string, cand int) []searchItem {
 	// 先用原始 query 尝试精确 LIKE 匹配
 	conns, err := dao.ListDbConnections(query)
 	if err != nil {
-		return "读取数据库连接列表失败: " + err.Error()
+		return []searchItem{{Scope: "databases", Header: "读取数据库连接列表失败: " + err.Error()}}
 	}
 
 	// 如果未匹配到，对 query 分词后再逐个关键词匹配
@@ -369,20 +518,22 @@ func searchDatabasesFallback(query string, limit int) string {
 	}
 
 	if len(conns) == 0 {
-		return fmt.Sprintf("未找到与\"%s\"相关的数据库连接。", query)
+		return []searchItem{{Scope: "databases", Header: fmt.Sprintf("未找到与 %q 相关的数据库连接。", query)}}
 	}
 
-	var b strings.Builder
-	count := 0
+	items := []searchItem{}
 	for _, c := range conns {
-		fmt.Fprintf(&b, "- [ID %d] %s\n  类型: %s | 地址: %s:%d\n  数据库: %s | 用户: %s\n  描述: %s\n",
-			c.ID, c.Name, c.Type, c.Host, c.Port, c.Database, c.Username, orEmpty(c.Description))
-		count++
-		if count >= limit {
+		items = append(items, searchItem{
+			Scope:  "databases",
+			Header: fmt.Sprintf("[ID %d] %s", c.ID, c.Name),
+			Body: fmt.Sprintf("  类型: %s | 地址: %s:%d\n  数据库: %s | 用户: %s\n  描述: %s\n",
+				c.Type, c.Host, c.Port, c.Database, c.Username, orEmpty(c.Description)),
+		})
+		if cand > 0 && len(items) >= cand {
 			break
 		}
 	}
-	return b.String()
+	return items
 }
 
 // ======================== 辅助 ========================

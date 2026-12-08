@@ -50,8 +50,7 @@ const (
 	// 超过该长度的片段不是「关键词」而是原文，必须丢弃，否则摘要/关键词会变相回填原始内容。
 	toolResultKeywordMaxRunes = 32
 
-	// toolResultLLMInputChars 交给 LLM 识别的结果最大字符数
-	toolResultLLMInputChars = 2000
+	// 识别模型输入不再限制字符数（固定偏移用的常量已移除）
 
 	// toolResultLLMTimeout LLM 识别的超时上限。
 	// 识别是「锦上添花」，绝不能拖慢智能体主循环：超过该时长直接降级到规则层结果。
@@ -83,9 +82,14 @@ type ToolResultMeta struct {
 	Operation string    `json:"operation"` // 操作类型：read|write|edit|delete|execute|query|search|wait|other
 
 	// 原始结果存储信息
-	Stored    bool `json:"stored"`    // 原始结果是否已存储（false 时无法通过 searchMemory 检索）
+	Stored    bool `json:"stored"`    // 原始结果是否已存储（当前恒为 true：原始内容一律落库）
 	RawSize   int  `json:"rawSize"`   // 原始结果字符数
-	Truncated bool `json:"truncated"` // 原始结果是否被丢弃（等价于 !Stored 且 RawSize>0）
+	Truncated bool `json:"truncated"` // 原始结果是否被丢弃（当前恒为 false）
+
+	// Raw 原始工具输出全文。
+	// 用途：持久化到 execution_logs.result，保证 searchMemory 能检索到完整内容。
+	// json:"-"：不下发给前端、也不写入 result_meta（避免重复占体积）。
+	Raw string `json:"-"`
 
 	// Analyzer 识别来源：rule | llm
 	Analyzer string `json:"analyzer"`
@@ -355,10 +359,12 @@ func buildSummary(result string) string {
 		tail = 0
 	}
 	omitted := len(runes) - head - tail
+	// 说明：摘要只用于「摘要展示 / 检索索引」，原始内容始终完整落库，可按需检索全文。
+	const storedHint = "（全文已存库，可用 searchMemory 检索完整内容）"
 	if tail == 0 {
-		return fmt.Sprintf("%s…（省略 %d 字符）", string(runes[:head]), omitted)
+		return fmt.Sprintf("%s…（省略 %d 字符）%s", string(runes[:head]), omitted, storedHint)
 	}
-	return fmt.Sprintf("%s…（省略 %d 字符）…%s", string(runes[:head]), omitted, string(runes[len(runes)-tail:]))
+	return fmt.Sprintf("%s…（省略 %d 字符）…%s%s", string(runes[:head]), omitted, string(runes[len(runes)-tail:]), storedHint)
 }
 
 // ======================== 规则分析入口 ========================
@@ -387,7 +393,9 @@ func AnalyzeToolResult(toolName string, args map[string]any, result string, err 
 		}
 	}
 
-	stored := rawSize <= ToolResultStoreThreshold
+	// 原始结果一律落库：不再因长度超阈值而「丢弃」。
+	// 超长结果只影响「是否整段回填上下文」，不影响持久化与 searchMemory 检索。
+	stored := true
 
 	meta := &ToolResultMeta{
 		ToolName:  toolName,
@@ -402,12 +410,14 @@ func AnalyzeToolResult(toolName string, args map[string]any, result string, err 
 		RawSize:   rawSize,
 		Truncated: !stored,
 		Analyzer:  "rule",
+		Raw:       result,
 	}
 
-	// 未存储时，摘要必须明确告知「原始结果已丢弃」，否则 LLM 会误以为摘要就是全部
-	if !stored {
-		meta.Summary = fmt.Sprintf("%s\n\n[未存储] 原始结果共 %d 字符，超出存储阈值 %d，已丢弃，无法通过 searchMemory 检索；如需完整内容请重新调用 %s 读取。",
-			meta.Summary, rawSize, ToolResultStoreThreshold, toolName)
+	// 长结果：摘要只是索引，原始内容已完整落库，必须明确告知可检索全文，
+	// 否则 LLM 会误以为摘要就是全部（旧实现此时会「丢弃」原始内容）。
+	if rawSize > ToolResultStoreThreshold {
+		meta.Summary = fmt.Sprintf("%s\n\n[长结果] 原始结果共 %d 字符，已完整存储，可通过 searchMemory 检索全文。",
+			meta.Summary, rawSize)
 	}
 
 	return meta
@@ -494,11 +504,8 @@ func AnalyzeToolResultWithLLM(ctx context.Context, client *LLMClient, toolName s
 	llmCtx, cancel := context.WithTimeout(ctx, toolResultLLMTimeout)
 	defer cancel()
 
-	// 结果过长时只取头部，控制模型输入
+	// 完整结果交给识别模型（不再截断）
 	sample := result
-	if utf8.RuneCountInString(sample) > toolResultLLMInputChars {
-		sample = string([]rune(sample)[:toolResultLLMInputChars]) + "\n…（结果已截断）"
-	}
 
 	argsJSON, _ := json.Marshal(args)
 	userMsg := fmt.Sprintf("工具名：%s\n参数：%s\n执行错误：%v\n结果：\n%s", toolName, string(argsJSON), callErr, sample)
@@ -567,10 +574,10 @@ func AnalyzeToolResultWithLLM(ctx context.Context, client *LLMClient, toolName s
 		meta.FileTypes = types
 	}
 
-	// 未存储提示必须始终存在（LLM 不知道存储策略，由我们补）
-	if !meta.Stored {
-		meta.Summary = fmt.Sprintf("%s\n\n[未存储] 原始结果共 %d 字符，超出存储阈值 %d，已丢弃，无法通过 searchMemory 检索；如需完整内容请重新调用 %s 读取。",
-			meta.Summary, meta.RawSize, ToolResultStoreThreshold, meta.ToolName)
+	// 长结果提示必须始终存在（LLM 不知道存储策略，由我们补）：原始内容已落库，可按需检索
+	if meta.RawSize > ToolResultStoreThreshold {
+		meta.Summary = fmt.Sprintf("%s\n\n[长结果] 原始结果共 %d 字符，已完整存储，可通过 searchMemory 检索全文。",
+			meta.Summary, meta.RawSize)
 	}
 	return &meta
 }
@@ -579,8 +586,8 @@ func AnalyzeToolResultWithLLM(ctx context.Context, client *LLMClient, toolName s
 
 // ToContextText 生成回填给 LLM 的紧凑文本。
 //
-// 关键：stored=false 时绝不回填原始结果（那正是要避免的上下文爆炸），
-// 只回填摘要 + 明确的「未存储」提示。
+// 原文一律完整落库，本函数只用于生成摘要/关键词索引；
+// 需要全文时可通过 searchMemory 检索原始结果。
 func (m *ToolResultMeta) ToContextText() string {
 	if m == nil {
 		return ""
@@ -602,7 +609,8 @@ func (m *ToolResultMeta) ToContextText() string {
 	if m.Stored {
 		fmt.Fprintf(&b, "- 原始结果: 已存储（%d 字符，可通过 searchMemory 检索）\n", m.RawSize)
 	} else {
-		fmt.Fprintf(&b, "- 原始结果: 未存储（%d 字符已丢弃，无法检索，如需完整内容请重新读取）\n", m.RawSize)
+		// 仅当外部显式构造 stored=false 时进入（当前分析链路恒为 true）
+		fmt.Fprintf(&b, "- 原始结果: 已存储但未整段回填（%d 字符，可用 searchMemory 检索全文）\n", m.RawSize)
 	}
 	fmt.Fprintf(&b, "- 摘要: %s\n", m.Summary)
 	return b.String()

@@ -415,13 +415,7 @@ onMounted(loadConnections)
       <a-alert v-if="queryError" type="error" show-icon :message="queryError" style="margin-top: 12px" />
 
       <div v-if="queryResult" class="result-area">
-        <a-alert
-          v-if="queryResult.truncated"
-          type="warning"
-          show-icon
-          message="结果超过 1000 行，已截断显示"
-          style="margin-bottom: 8px"
-        />
+
         <a-table
           v-if="queryResult.columns.length"
           :columns="resultColumns"

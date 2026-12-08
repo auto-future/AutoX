@@ -4,6 +4,7 @@ import Antd, { message } from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
 import App from './App.vue'
 import router from './router'
+import { disablePageZoom } from './utils/disableZoom'
 
 // ── 桌面版检测 ──
 // Go 端（desktop/main.go onDomReady）导航时会在 URL 上带 ?desktop=1，
@@ -32,6 +33,12 @@ if (isDesktop) {
 const style = document.createElement('style')
 style.textContent = '.ant-message { z-index: 10000 !important; }'
 document.head.appendChild(style)
+
+// ── 禁止页面缩放（双指捏合 / Ctrl+滚轮 / Ctrl+加减）──
+// 桌面端主开关在 Go 侧 windows.Options（DisablePinchZoom + IsZoomControlEnabled + ZoomFactor），
+// 这里是前端兜底，同时覆盖浏览器直接访问（服务端模式）的场景。
+// 必须在 mount 之前调用，保证首屏渲染前就生效。
+disablePageZoom()
 
 const app = createApp(App)
 app.use(createPinia())

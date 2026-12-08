@@ -28,6 +28,10 @@ func handleMessageQueueList(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []dao.MessageQueueItem{}
 	}
+	// 补齐项目归属与备注：这两个字段不落库，运行时从任务管理器读取
+	for i := range items {
+		items[i].Project, items[i].Remark = service.TaskProjectRemark(items[i].MessageID)
+	}
 	writeOK(w, items)
 }
 

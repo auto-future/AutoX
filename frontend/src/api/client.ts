@@ -372,7 +372,7 @@ export const api = {
     onRetrieval?: (info: { matchedChunks: number; services: string[]; chains: number }) => void
     onTool?: (event: { type: string; tool: string; args?: Record<string, unknown>; result?: string; error?: string }) => void
     onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
-    onTaskInfo?: (info: { messageId: number; state: string; dependsOnMessage?: number; evaluation?: string; evalNote?: string }) => void
+    onTaskInfo?: (info: { messageId: number; state: string; dependsOnMessage?: number; evaluation?: string; evalNote?: string; project?: string; remark?: string }) => void
     onTaskQueued?: (info: { message: string; reason: string }) => void
     onDone: () => void
     onError: (error: string) => void
@@ -1216,7 +1216,7 @@ export const api = {
   /** 获取所有任务列表（含 token 统计） */
   async getTasks(limit?: number): Promise<{
     messageId: number; assistantMessageId?: number; sessionId: string; userInput: string; state: string;
-    dependsOn?: number; projectGroup?: string; evalNote?: string;
+    dependsOn?: number; projectGroup?: string; evalNote?: string; project?: string; remark?: string;
     createdAt: string; startedAt?: string; finishedAt?: string;
     totalRounds: number;
     evalPromptTokens: number; evalCompletionTokens: number;

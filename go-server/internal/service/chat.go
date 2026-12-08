@@ -133,14 +133,6 @@ func buildRecentHistory(sessionID string, limit int) string {
 	return b.String()
 }
 
-func truncateRunes(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "..."
-}
-
 // ======================== 消息构建 ========================
 
 // buildMessages 构建发送给 LLM 的消息列表
@@ -219,12 +211,17 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			fmt.Printf("[Agent] ⚠ persist skipped: sessionID=%q, assistantMessageID=%v (event=%s)\n", sessionID, assistantMessageID, ev.Type)
 			return
 		}
-		// tool_result 事件的 Result 是「摘要」而非原始结果：stored=false 时必须彻底丢弃原始内容，
-		// 只保留 result_summary / result_keywords / result_files 三列供 searchMemory 检索。
+		// tool_result 事件的 Result 字段携带的是「摘要」，原始全文在 ToolResult.Raw。
+		// 落库策略：只要原始结果已存储（当前恒为 true），就把全文写进 result 列，
+		// 保证 searchMemory 能检索到完整内容，而不是只剩摘要。
 		// 其它事件类型的 Result 语义不变（就是工具原始输出）。
 		resultField := ev.Result
-		if ev.Type == "tool_result" && ev.ToolResult != nil && !ev.ToolResult.Stored {
-			resultField = ""
+		if ev.Type == "tool_result" && ev.ToolResult != nil {
+			if ev.ToolResult.Stored && ev.ToolResult.Raw != "" {
+				resultField = ev.ToolResult.Raw
+			} else {
+				resultField = ""
+			}
 		}
 		params := dao.ExecutionLogParams{
 			SessionID: sessionID, MessageID: *assistantMessageID,
@@ -239,8 +236,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			}
 		}
 		// tool_result：把结构化识别结果平铺到 execution_logs 的 result_* 列。
-		// 未存储（stored=false）时 result 字段为空——原始内容本就该丢弃，
-		// 只保留 summary/keywords 供 searchMemory 检索。
+		// 原始结果始终完整落库（stored 恒为 true），summary/keywords 仅用于快速检索。
 		if ev.ToolResult != nil {
 			stored := ev.ToolResult.Stored
 			params.ResultStored = &stored
@@ -307,7 +303,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// ── think：记录思考 ──
 		if funcName == "think" {
 			thought, _ := funcArgs["thought"].(string)
-			fmt.Printf("[Agent] 💭 思考: %s\n", truncateRunes(thought, 200))
+			fmt.Printf("[Agent] 💭 思考: %s\n", thought)
 			emitAgent(AgentEvent{Type: "think", Round: r, Content: thought})
 			return "[think] 思考已记录", false, ""
 		}
@@ -315,7 +311,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// ── finish_task：终止智能体循环 ──
 		if funcName == "finish_task" {
 			output, _ := funcArgs["output"].(string)
-			fmt.Printf("[Agent] 🏁 任务结束: %s\n", truncateRunes(output, 200))
+			fmt.Printf("[Agent] 🏁 任务结束: %s\n", output)
 			finishResult := output
 			if finishResult == "" {
 				finishResult = "任务已完成"
@@ -333,35 +329,63 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			return "[finish_task] 任务已结束，请输出最终回答。", true, ""
 		}
 
-		// ── wait_for：暂停智能体，等待信箱消息 ──
+		// ── wait_for：切片等待 + 检查点，尽量缩短单次阻塞时间 ──
 		if funcName == "wait_for" {
 			reason, _ := funcArgs["reason"].(string)
 			if reason == "" {
 				reason = "等待异步任务"
 			}
-			timeoutSec := 120
+
+			// timeout 单位：秒。默认 15 秒，单次最多 30 秒，最小 1 秒。
+			// 刻意压小：等待由「一次长阻塞」改为「多次短等待 + 检查点」，
+			// 便于及时感知消息、及时响应任务取消，也避免上下文长时间不刷新。
+			totalSec := int(DefaultWaitTotal / time.Second)
 			if v, ok := funcArgs["timeout"].(float64); ok && v > 0 {
-				timeoutSec = int(v)
+				totalSec = int(v)
 			}
-			if timeoutSec > 300 {
-				timeoutSec = 300
+			if minSec := int(MinWaitTotal / time.Second); minSec > 0 && totalSec < minSec {
+				totalSec = minSec
+			}
+			if maxSec := int(MaxWaitTotal / time.Second); totalSec > maxSec {
+				totalSec = maxSec
+			}
+			totalTimeout := time.Duration(totalSec) * time.Second
+
+			fmt.Printf("[Agent] ⏰ 等待: %s (上限 %ds, 分片 %v, 信箱: %s)\n", reason, totalSec, DefaultWaitSlice, mboxID)
+
+			// 检查点进度只推事件、不落库：前端会把同一 tool 的 observation
+			// 覆盖进同一张 action 卡片，因此不会污染对话也不会膨胀执行日志。
+			pushProgress := func(text string) {
+				ev := AgentEvent{Type: "observation", Round: r, Tool: "wait_for", Result: text}
+				if assistantMessageID != nil {
+					ev.MessageId = *assistantMessageID
+				}
+				emit(StreamEvent{Type: "agent", Data: &ev})
 			}
 
-			fmt.Printf("[Agent] ⏰ 等待: %s (超时 %ds, 信箱: %s)\n", reason, timeoutSec, mboxID)
-			emitAgent(AgentEvent{Type: "observation", Round: r, Tool: "wait_for",
-				Result: fmt.Sprintf("开始等待: %s (最长 %ds)...", reason, timeoutSec)})
+			pushProgress(fmt.Sprintf("检查点 #0：开始等待（%s），上限 %ds，每 %v 检查一次…", reason, totalSec, DefaultWaitSlice))
 
-			msgs := WaitForMailboxContext(ctx, mboxID, time.Duration(timeoutSec)*time.Second)
+			msgs := WaitForMailboxSlices(ctx, mboxID, totalTimeout, DefaultWaitSlice, func(cp WaitForCheckpoint) {
+				// 终态（收到消息/取消/超时）由下方统一汇报，这里只推进度。
+				if len(cp.Messages) > 0 || cp.Cancelled || cp.TimedOut {
+					return
+				}
+				pushProgress(fmt.Sprintf("检查点 #%d：已等待 %.0fs / %ds，暂无通知…", cp.Index, cp.ElapsedSec, totalSec))
+			})
+
 			var result string
-			if len(msgs) > 0 {
+			switch {
+			case len(msgs) > 0:
 				var b strings.Builder
 				fmt.Fprintf(&b, "等待结束，收到 %d 条通知：\n\n", len(msgs))
 				for _, m := range msgs {
 					fmt.Fprintf(&b, "[%s] %s\n\n", m.Source, m.Content)
 				}
 				result = b.String()
-			} else {
-				result = fmt.Sprintf("等待时间已到（%d秒），未收到任何异步通知。你可以继续执行其他步骤，或稍后再次调用 wait_for 等待。", timeoutSec)
+			case ctx.Err() != nil:
+				result = "任务已取消，wait_for 提前结束。"
+			default:
+				result = fmt.Sprintf("等待上限已到（%d秒），未收到任何异步通知。建议继续执行其他步骤，或稍后再调用一次 wait_for（单次最多 %d 秒）。", totalSec, totalSec)
 			}
 			emitAgent(AgentEvent{Type: "observation", Round: r, Tool: "wait_for", Result: result})
 			return "[wait_for] " + result, false, ""
@@ -400,15 +424,15 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			meta = AnalyzeToolResultWithLLM(ctx, client, funcName, funcArgs, result, nil)
 		}
 
-		// observation 的 result 按存储策略裁剪：未存储时用结构化摘要替代原始长文本，
-		// 这是「上下文不被打爆」的关键一步——原始内容此时已被丢弃。
+		// 原始结果已完整落库且 stored 恒为 true，因此 observation 直接携带原文；
+		// 仅在极端情况下（stored=false）才退化为结构化摘要。
 		observationText := result
 		if !meta.Stored {
 			observationText = meta.ToContextText()
 		}
 		emitAgent(AgentEvent{Type: "observation", Round: r, Tool: funcName, Result: observationText})
 		emitAgent(AgentEvent{Type: "tool_result", Round: r, Tool: funcName, Result: meta.Summary, ToolResult: meta})
-		fmt.Printf("[Agent] ⚡ 行动结果: %s %s (stored=%v)\n", funcName, truncateRunes(observationText, 300), meta.Stored)
+		fmt.Printf("[Agent] ⚡ 行动结果: %s %s (stored=%v)\n", funcName, observationText, meta.Stored)
 		return fmt.Sprintf("[%s] %s", funcName, observationText), false, ""
 	}
 
@@ -685,6 +709,8 @@ type ChatStreamResult struct {
 	DependsOnMessage int64     `json:"dependsOnMessage,omitempty"`
 	Evaluation       string    `json:"evaluation,omitempty"`
 	EvalNote         string    `json:"evalNote,omitempty"`
+	Project          string    `json:"project,omitempty"` // 该输入所属项目/归属
+	Remark           string    `json:"remark,omitempty"`  // 用户输入备注
 }
 
 // ChatStream 流式对话，返回事件通道
@@ -912,6 +938,8 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	}
 	if submitResult != nil {
 		result.Evaluation = submitResult.Evaluation
+		result.Project = submitResult.Project
+		result.Remark = submitResult.Remark
 	}
 	return result, nil
 }

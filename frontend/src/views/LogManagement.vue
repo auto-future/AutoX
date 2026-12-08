@@ -482,8 +482,7 @@ function formatTime(t: string | null | undefined): string {
 }
 
 function shortId(id: string | null | undefined): string {
-  if (!id) return '—'
-  return id.length > 12 ? id.slice(0, 12) + '…' : id
+  return id || '—'
 }
 
 function stringify(v: any): string {

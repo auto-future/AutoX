@@ -58,14 +58,9 @@
               </div>
             </div>
           </div>
-          <!-- 步骤历史由侧边栏点击用户输入时动态加载，这里只展示加载中状态 -->
-          <div
-            v-else-if="msg.hasAgentEvents && msg.id && getMessageLogs(msg.id)?.loading"
-            class="agent-reasoning-collapsed"
-          >
-            <a-spin size="small" />
-            <span class="no-logs-hint" style="margin-left: 6px">正在加载执行步骤…</span>
-          </div>
+          <!-- 步骤历史由侧边栏点击用户输入时动态加载；
+               加载期间不显示转圈（步骤很快返回，避免闪烁干扰阅读），
+               仅在没有执行记录时给出轻量提示。 -->
           <div v-else-if="getMessageLogs(msg.id)?.loaded" class="agent-reasoning-collapsed">
             <span class="no-logs-hint">（无执行记录）</span>
           </div>
@@ -214,6 +209,10 @@ function isSystemObservation(tool?: string): boolean {
 function mergeEvents(events: AgentStepEvent[]): AgentStepEvent[] {
   const out: AgentStepEvent[] = []
   for (const ev of events) {
+    // tool_result 是后端为「结构化识别 / searchMemory 检索」生成的步骤，
+    // 其信息已由 observation 的原始结果并入 action 卡片统一展示，
+    // 前端不再单独渲染，避免步骤区出现多余的「工具结果」横条。
+    if (ev.type === 'tool_result') continue
     if (ev.type === 'observation') {
       const tool = ev.tool || ''
       // think 的 observation（“思考已记录”）无展示价值，丢弃

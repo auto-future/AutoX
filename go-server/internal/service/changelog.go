@@ -54,9 +54,6 @@ func LogChange(p LogChangeParams) (int64, error) {
 	}
 
 	desc := p.Description
-	if len([]rune(desc)) > 80 {
-		desc = string([]rune(desc)[:80])
-	}
 	fmt.Printf("[ChangeLog] %s %s: %s\n", p.ChangeType, fileName, desc)
 	return id, nil
 }
@@ -107,10 +104,10 @@ func SearchChangeLog(query string, limit int, startTime, endTime string) string 
 		detail, err := dao.GetChangeLogDetail(log.ID)
 		if err == nil && detail != nil {
 			if s, ok := detail.OldCode.(string); ok && s != "" {
-				fmt.Fprintf(&b, "旧代码:\n```\n%s\n```\n", truncate(s, 200))
+				fmt.Fprintf(&b, "旧代码:\n```\n%s\n```\n", s)
 			}
 			if s, ok := detail.NewCode.(string); ok && s != "" {
-				fmt.Fprintf(&b, "新代码:\n```\n%s\n```\n", truncate(s, 200))
+				fmt.Fprintf(&b, "新代码:\n```\n%s\n```\n", s)
 			}
 		}
 	}
@@ -124,13 +121,6 @@ func orDefault(s, def string) string {
 	return s
 }
 
-func truncate(s string, max int) string {
-	runes := []rune(s)
-	if len(runes) <= max {
-		return s
-	}
-	return string(runes[:max]) + "..."
-}
 
 // NowISO 返回本地时间的 ISO8601 字符串
 func NowISO() string {

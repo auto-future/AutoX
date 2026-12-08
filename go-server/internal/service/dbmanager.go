@@ -14,9 +14,6 @@ import (
 	_ "github.com/lib/pq"
 )
 
-// 查询结果最多返回的行数，超出则截断
-const dbQueryRowLimit = 1000
-
 // DbQueryResult 统一查询结果
 // Columns 列名顺序；Rows 每行按列顺序的字符串值
 type DbQueryResult struct {
@@ -131,10 +128,6 @@ func ExecuteDbQuery(c *dao.DbConnection, sqlText string) (*DbQueryResult, error)
 
 	result := &DbQueryResult{Columns: cols, Rows: [][]string{}}
 	for rows.Next() {
-		if len(result.Rows) >= dbQueryRowLimit {
-			result.Truncated = true
-			break
-		}
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
 		for i := range vals {

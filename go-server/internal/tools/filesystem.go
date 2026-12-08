@@ -17,15 +17,11 @@ import (
 	"github.com/AutoX/go-server/internal/service"
 )
 
-// MaxReadFileBytes 单次 read_file 全文读取的最大字节数（1MB）
-// 超过此大小拒绝全文读取，避免把巨量内容塞进 LLM 上下文
-const MaxReadFileBytes = 1024 * 1024
-
 const (
-	backupDirName   = ".autox-backups"
-	maxDiffLines    = 120
-	maxLcsCells     = 4000000
-	maxPreviewLines = 12
+	backupDirName = ".autox-backups"
+	// maxLcsCells 仅用于在超大文件上避免 O(n×m) LCS 吃光内存；
+	// 超过该阈值时退化为完整逐行输出（内容不丢，只是不做智能对齐）。
+	maxLcsCells = 4000000
 )
 
 // formatSize 格式化文件大小
@@ -203,7 +199,7 @@ func removeWriteBackup(backupPath string) {
 	}
 }
 
-// generateWriteDiff 生成备份旧内容与新内容的行级差异，输出限制在 maxDiffLines 行内。
+// generateWriteDiff 生成备份旧内容与新内容的完整行级差异（不截断输出）。
 func generateWriteDiff(oldContent, newContent string) string {
 	oldLines := splitDiffLines(oldContent)
 	newLines := splitDiffLines(newContent)
@@ -217,10 +213,6 @@ func generateWriteDiff(oldContent, newContent string) string {
 	for _, op := range ops {
 		if op.kind == ' ' {
 			continue
-		}
-		if shown >= maxDiffLines {
-			fmt.Fprintf(&b, "... 差异超过 %d 行，已截断\n", maxDiffLines)
-			break
 		}
 		if op.kind == '-' {
 			fmt.Fprintf(&b, "@@ -%d +%d @@\n-%s\n", op.oldNo, op.newNo, op.text)
@@ -237,32 +229,22 @@ func generateWriteDiff(oldContent, newContent string) string {
 
 func generateDiffPreview(oldLines, newLines []string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "文件较大，跳过逐行 LCS diff（old=%d 行, new=%d 行），仅显示首尾预览：\n", len(oldLines), len(newLines))
-	b.WriteString("--- 备份版本首尾预览\n")
+	fmt.Fprintf(&b, "文件较大，跳过逐行 LCS diff（old=%d 行, new=%d 行），输出完整内容（不做智能对齐）：\n", len(oldLines), len(newLines))
+	b.WriteString("--- 备份版本完整内容\n")
 	b.WriteString(previewDiffLines(oldLines))
-	b.WriteString("+++ 新文件首尾预览\n")
+	b.WriteString("+++ 新文件完整内容\n")
 	b.WriteString(previewDiffLines(newLines))
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// previewDiffLines 输出全部行（不再只取首尾若干行）。
 func previewDiffLines(lines []string) string {
 	if len(lines) == 0 {
 		return "(空)\n"
 	}
 	var b strings.Builder
-	if len(lines) <= maxPreviewLines {
-		for i, line := range lines {
-			fmt.Fprintf(&b, "%6d  %s\n", i+1, line)
-		}
-		return b.String()
-	}
-	half := maxPreviewLines / 2
-	for i := 0; i < half; i++ {
-		fmt.Fprintf(&b, "%6d  %s\n", i+1, lines[i])
-	}
-	b.WriteString("        ...\n")
-	for i := len(lines) - half; i < len(lines); i++ {
-		fmt.Fprintf(&b, "%6d  %s\n", i+1, lines[i])
+	for i, line := range lines {
+		fmt.Fprintf(&b, "%6d  %s\n", i+1, line)
 	}
 	return b.String()
 }
@@ -592,7 +574,7 @@ func FileInfo(path string) (string, error) {
 }
 
 // ReadBinaryFile 读取二进制文件（返回 base64 / hex 内容 + 元信息）
-// offset 起始字节偏移；maxBytes 最多读取字节数（<=0 默认 1MB，上限 8MB）；encoding 取 base64 或 hex
+// offset 起始字节偏移；maxBytes 最多读取字节数（<=0 读取到文件末尾）；encoding 取 base64 或 hex
 func ReadBinaryFile(path string, offset, maxBytes int64, encoding string) (string, error) {
 	if path == "" {
 		return "缺少必填参数: path（文件路径）", nil
@@ -605,15 +587,12 @@ func ReadBinaryFile(path string, offset, maxBytes int64, encoding string) (strin
 		return fmt.Sprintf("读取二进制文件失败: %s 是目录，不是文件", path), nil
 	}
 
-	const hardLimit = 8 * 1024 * 1024
-	if maxBytes <= 0 {
-		maxBytes = 1024 * 1024
-	}
-	if maxBytes > hardLimit {
-		maxBytes = hardLimit
-	}
 	if offset < 0 {
 		offset = 0
+	}
+	// 不再限制读取上限：maxBytes<=0 时读取到文件末尾
+	if maxBytes <= 0 {
+		maxBytes = info.Size() - offset
 	}
 	fileSize := info.Size()
 	if offset >= fileSize {
@@ -717,7 +696,7 @@ type FileInfoInput struct {
 type ReadBinaryFileInput struct {
 	Path     string `json:"path" jsonschema:"文件路径"`
 	Offset   int64  `json:"offset,omitempty" jsonschema:"起始字节偏移（默认0）"`
-	MaxBytes int64  `json:"maxBytes,omitempty" jsonschema:"最多读取字节数（默认1MB，上限8MB）"`
+	MaxBytes int64  `json:"maxBytes,omitempty" jsonschema:"最多读取字节数（默认读取到文件末尾）"`
 	Encoding string `json:"encoding,omitempty" jsonschema:"输出编码: base64（默认）或 hex"`
 }
 

@@ -106,6 +106,11 @@ func ExecuteCommand(command, cwd string, timeoutMs int) (string, error) {
 	cmd.Stderr = &stderr
 
 	if startErr := cmd.Start(); startErr != nil {
+		// 进程还没起来 context 就到期的情形（timeout 设置过小，如把秒当毫秒传），
+		// 直接报 "context deadline exceeded" 会让调用方不知所以，这里转为超时文案。
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Sprintf("命令执行失败: %v\n(命令超时被终止：timeout=%dms，若这不是预期时长，请确认 timeout 单位为【毫秒】)", startErr, timeoutMs), nil
+		}
 		return fmt.Sprintf("命令启动失败: %v", startErr), nil
 	}
 
@@ -158,7 +163,7 @@ func ExecuteCommand(command, cwd string, timeoutMs int) (string, error) {
 			msg += "\nstderr: " + errStr
 		}
 		if ctx.Err() == context.DeadlineExceeded {
-			msg += "\n(命令超时被终止)"
+			msg += fmt.Sprintf("\n(命令超时被终止：timeout=%dms，若这不是预期时长，请确认 timeout 单位为【毫秒】)", timeoutMs)
 		}
 		return msg, nil
 	}
@@ -355,9 +360,9 @@ func ExecuteCommandBackground(command, cwd string) (string, error) {
 
 type ExecuteCommandInput struct {
 	Command    string `json:"command" jsonschema:"要执行的命令（Windows用PowerShell语法，Linux用bash语法）"`
-	Background bool   `json:"background" jsonschema:"false为前台等待（60秒超时），true为后台运行（立即返回PID）"`
-	Cwd        string `json:"cwd,omitempty" jsonschema:"工作目录"`
-	Timeout    int    `json:"timeout,omitempty" jsonschema:"前台执行超时（毫秒，默认30000）"`
+	Background bool   `json:"background,omitempty" jsonschema:"可选，默认false。false为前台等待（默认60秒超时），true为后台运行（立即返回PID，不受超时限制）"`
+	Cwd        string `json:"cwd,omitempty" jsonschema:"工作目录，可选"`
+	Timeout    int    `json:"timeout,omitempty" jsonschema:"前台执行超时，单位【毫秒】，默认30000（即30秒）。注意：传120表示120毫秒，几乎必然超时；如想等120秒请传120000"`
 }
 
 // ======================== MCP 工具自注册 ========================

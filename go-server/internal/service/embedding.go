@@ -208,14 +208,8 @@ func (e *BGEEngine) embedBatchHTTP(texts []string) ([][]float64, error) {
 		return [][]float64{}, nil
 	}
 
-	// 截断过长文本（BGE 最大 512 tokens，粗略按字符截断）
-	truncated := make([]string, len(texts))
-	for i, t := range texts {
-		if len(t) > 2000 {
-			t = t[:2000]
-		}
-		truncated[i] = t
-	}
+	// 不再截断：完整文本交给向量化服务（若超出模型上限，由服务端显式报错）
+	fullTexts := texts
 
 	e.mu.RLock()
 	endpoint := e.endpoint
@@ -223,7 +217,7 @@ func (e *BGEEngine) embedBatchHTTP(texts []string) ([][]float64, error) {
 	apiKey := e.apiKey
 	e.mu.RUnlock()
 
-	reqBody := embeddingRequest{Model: model, Input: truncated}
+	reqBody := embeddingRequest{Model: model, Input: fullTexts}
 	bodyBytes, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, err

@@ -31,11 +31,12 @@ import type {
   SessionListItem,
   ToolStatsData,
 } from '@/types/chat'
+import { formatRelativeTime } from '@/utils/timeFormat'
 
 const SESSION_KEY = 'ai-chat-session-id'
 const USER_PAGE_SIZE = 20
 const STREAM_FLUSH_INTERVAL = 150 // ms，流式文本/事件刷新间隔（约 6-7fps，降低步骤区跳动频率，避免刷新过快）
-const STREAM_RENDER_MAX_CHARS = 30000 // 流式期间最多渲染的字符数，超出只渲染尾部
+// 流式渲染不再限制字符数
 
 export function useChatSession() {
   // ====== 共享 AI 配置 ======
@@ -73,6 +74,8 @@ export function useChatSession() {
     messageId?: number        // 后端消息 ID（作为任务标识）
     dependsOn?: number      // 依赖的消息 ID
     evaluation?: string     // LLM 评估原因
+    project?: string       // 该输入所属项目/归属
+    remark?: string       // 用户输入备注
     createdAt?: string
   }
   const messageQueue = ref<QueuedMessage[]>([])
@@ -87,6 +90,8 @@ export function useChatSession() {
     dependsOn?: number
     evaluation?: string
     evalNote?: string
+    project?: string
+    remark?: string
   }>>([])
 
   // ====== 按任务隔离的流式状态 ======
@@ -213,6 +218,8 @@ export function useChatSession() {
           state: t.state,
           dependsOn: t.dependsOn,
           evaluation: t.evalNote || '',
+          project: (t as any).projectGroup || (t as any).project || '',
+          remark: (t as any).remark || '',
           evalNote: t.evalNote || '',
         }))
       // 构建 messageId → assistantMessageId 映射
@@ -317,6 +324,8 @@ export function useChatSession() {
         messageId: item.messageId,
         dependsOn: item.dependsOn,
         evaluation: item.evaluation || '',
+        project: (item as any).project || '',
+        remark: (item as any).remark || '',
         createdAt: item.createdAt,
       }))
       // 如果没有运行中的任务，waiting 项直接显示为 running（避免页面刷新后闪现 waiting）
@@ -388,7 +397,8 @@ export function useChatSession() {
       }
       await loadMessageQueue()
       // 同步刷新侧边栏用户消息列表（新用户输入可能已写入数据库）
-      await loadUserMessages()
+      // 静默：这是后台轮询，用户可能正在阅读步骤区，不应点亮骨架屏。
+      await loadUserMessages(true)
       // 检查是否有新进入 running 的项，需要订阅任务 SSE
       for (const item of messageQueue.value) {
         if (item.state === 'running' && item.messageId && !taskStreamStates.has(item.messageId)) {
@@ -452,6 +462,8 @@ export function useChatSession() {
     messageId?: number
     dependsOn?: number
     evaluation?: string
+    project?: string
+    remark?: string
     error?: string
   }) {
     const item = messageQueue.value.find(q => q.id === event.queueId)
@@ -466,12 +478,15 @@ export function useChatSession() {
           item.messageId = event.messageId
           item.dependsOn = event.dependsOn
           item.evaluation = event.evaluation
+          item.project = (event as any).project || ''
+          item.remark = (event as any).remark || ''
         }
         if (targetState === 'running' && event.messageId) {
           initTaskStreamForQueueItem(item, event.messageId)
         }
         // 评估完成后用户消息已写入数据库，刷新侧边栏列表
-        loadUserMessages()
+        // 静默：队列事件是后台推送，用户此刻可能正在看步骤区。
+        loadUserMessages(true)
         break
       }
       case 'queue_item_running':
@@ -479,6 +494,9 @@ export function useChatSession() {
         if (item) {
           item.state = 'running'
           item.messageId = event.messageId
+          if (event.evaluation) item.evaluation = event.evaluation
+          if ((event as any).project) item.project = (event as any).project
+          if ((event as any).remark) item.remark = (event as any).remark
         }
         if (event.messageId) {
           initTaskStreamForQueueItem(item, event.messageId)
@@ -487,9 +505,9 @@ export function useChatSession() {
       case 'queue_item_done':
         // 执行完成，从队列移除
         messageQueue.value = messageQueue.value.filter(q => q.id !== event.queueId)
-        // 刷新历史
+        // 刷新历史（静默：后台推送的完成事件，不应打断当前浏览）
         loadHistory()
-        loadUserMessages()
+        loadUserMessages(true)
         loadRunningTasks()
         break
       case 'queue_item_failed':
@@ -566,12 +584,7 @@ export function useChatSession() {
       }
       return { stable: '', tail: renderMarkdown('...'), truncated: false }
     }
-    // 超长文本保护：流式过程中只渲染尾部，避免 marked.parse 处理几十万字把主线程占满
-    if (text.length > STREAM_RENDER_MAX_CHARS) {
-      const tailText = text.slice(-STREAM_RENDER_MAX_CHARS)
-      const hint = `<div class="stream-truncated-hint">（正文较长，流式过程中仅显示最后 ${STREAM_RENDER_MAX_CHARS} 字符，完成后显示全文）</div>`
-      return { stable: hint, tail: renderMarkdown(tailText), truncated: true }
-    }
+    // 流式过程中不再截断：完整渲染全部正文
     const { stable, tail } = splitMarkdownBlocks(text)
     let stableHtml = ''
     if (stable) {
@@ -747,6 +760,87 @@ export function useChatSession() {
   }
 
   /**
+   * 把一条实时步骤并入 messageLogs（步骤历史的统一存储）。
+   *
+   * 去重依据：type + round + tool + content/result 前 32 字符。
+   * 为什么需要去重：后端每条 SSE 连接都会从头回放全部事件，
+   * 重连 / 切回任务时会收到已存在的事件，必须幂等合并，
+   * 否则步骤会出现重复条目。
+   */
+  function pushStepToMessageLogs(aid: number | undefined, step: AgentStepEvent) {
+    // 允许负 id：resolveAssistantId 在消息列表刷新前返回 -uid 占位，
+    // 上一版此处直接丢弃，导致这段时间的实时步骤全部丢失。
+    // 占位桶会在 bindAssistantMessageId 拿到真实 id 后迁移合并。
+    if (aid == null) return
+    const cur = messageLogs.get(aid)
+    const events = cur ? cur.events.slice() : []
+    const target = stepSignature(step)
+
+    const idx = events.findIndex((e) => stepSignature(e) === target)
+    if (idx >= 0) {
+      // 已存在同一条步骤：仅在实时版本带来更完整的 result 时更新
+      if (!events[idx].result && step.result) {
+        events[idx] = { ...events[idx], result: step.result }
+        messageLogs.set(aid, {
+          events,
+          loading: false,
+          loaded: cur?.loaded ?? false,
+          live: true,
+        })
+      }
+      return
+    }
+
+    events.push(step)
+    // 【关键】实时写入不标记 loaded=true。
+    //
+    // 原因：只要标了 loaded，loadMessageLogs 就会短路返回，数据库里
+    // SSE 尚未回放到的更早步骤永远补不进来，切回运行中任务会看到残缺步骤。
+    // 这里标记 live=true 表示「含未与数据库对齐的实时增量」，
+    // 下次切回时会重新拉一次库并与本数组按签名合并。
+    messageLogs.set(aid, {
+      events,
+      loading: false,
+      loaded: cur?.loaded ?? false,
+      live: true,
+    })
+  }
+
+  /**
+   * 把「临时占位桶」（key 为负数）里的步骤合并到真实助手消息 id 的桶里。
+   *
+   * 场景：首条提问刚发出，侧边栏 userMessages 还没拿到 assistantMessageId，
+   * resolveAssistantId() 返回 -uid，实时步骤先落到 messageLogs.get(-uid)。
+   * 随后 SSE 带来真实 messageId，这里把它并过去并删除临时桶。
+   * 合并使用 stepSignature 去重，重复条目不会产生。
+   */
+  function migrateTempStepBucket(tempAid: number, realAid: number) {
+    if (tempAid >= 0 || realAid <= 0) return
+    const temp = messageLogs.get(tempAid)
+    if (!temp || temp.events.length === 0) {
+      if (temp) messageLogs.delete(tempAid)
+      return
+    }
+    const cur = messageLogs.get(realAid)
+    const base = cur ? cur.events.slice() : []
+    const seen = new Set(base.map((e) => stepSignature(e)))
+    for (const e of temp.events) {
+      const sig = stepSignature(e)
+      if (!seen.has(sig)) {
+        base.push(e)
+        seen.add(sig)
+      }
+    }
+    messageLogs.set(realAid, {
+      events: base,
+      loading: false,
+      loaded: cur?.loaded ?? false,
+      live: true,
+    })
+    messageLogs.delete(tempAid)
+  }
+
+  /**
    * 按 messageId 订阅后端活跃任务的实时事件（GET SSE，支持刷新后重连回放）。
    * 每个任务独立订阅，互不干扰；任务不存在（404）时退回轮询。
    */
@@ -791,6 +885,13 @@ export function useChatSession() {
     // 必须以服务端 messageId 为准覆盖映射和侧边栏用户消息的 assistantMessageId。
     const bindAssistantMessageId = (eventMessageId?: number) => {
       if (eventMessageId == null || eventMessageId <= 0) return
+      // 迁移占位桶：此前 resolveAssistantId 可能返回过 -uid，
+      // 那段时间的实时步骤存在 messageLogs.get(-uid) 里，
+      // 现在拿到真实 id，必须把它们并过来，否则早期步骤会丢失。
+      const prevAid = taskToAssistantMsgId.get(messageId)
+      if (prevAid != null && prevAid < 0) {
+        migrateTempStepBucket(prevAid, eventMessageId)
+      }
       taskToAssistantMsgId.set(messageId, eventMessageId)
       const uid = ts.userMessageId
       if (uid != null) {
@@ -818,13 +919,24 @@ export function useChatSession() {
     liveSubs.set(midStr, api.subscribeTaskLive(messageId, {
       onOpen: () => {
         if (currentSessionId.value !== sessionId) return
-        // 后端每次连接从头回放全部事件，清空缓冲避免重复
+        // 后端每条连接都会从头回放全部事件。
+        //
+        // 【历史缺陷】这里曾直接 `ts._eventsRaw = []` 清空缓冲，
+        // 然后依赖回放重建。问题：onOpen 早于回放事件到达，中间存在
+        // 一段 UI 空白窗口；若回放因网络/代理缓冲延迟，用户切回运行中
+        // 任务看到的步骤区就是空白的，且没有任何兜底数据源。
+        //
+        // 【现在】不清空任何已有数据。回放事件经 onAgent 写入时，
+        // pushStepToMessageLogs 会按内容签名去重，重复回放不会产生
+        // 重复步骤；未回放前，内存里已有的步骤继续可见。
+        // 内存缓冲同理：仅在为空时才把回放当作初始数据源，
+        // 已有内容一律保留，由去重逻辑消除重复。
         if (ts.streaming) {
-          ts._eventsRaw = []
           taskFlushState(ts, true)
         } else {
           const aid = resolveAssistantId()
-          if (aid != null) {
+          // 不再把 events 置空：保留已加载的历史，回放事件由去重合并追加
+          if (aid != null && !messageLogs.has(aid)) {
             messageLogs.set(aid, { events: [], loading: false, loaded: true })
           }
         }
@@ -844,19 +956,20 @@ export function useChatSession() {
           error: event.error,
           description: (event as any).description,
         }
+
+        // ── 统一数据源：无论是否流式，这一步都同步写入 messageLogs（步骤历史）──
+        // 原因：历史上实时步骤只存内存 Map（taskStreamStates），一旦切走任务 /
+        // onOpen 清空缓冲 / onDone 删除 Map，切回时步骤就永久空白。
+        // 写入 messageLogs 后，运行中的步骤与历史步骤共用同一份存储，
+        // 切换 / 刷新 / 重新订阅都能从 messageLogs 直接渲染，实时只是加速层。
+        pushStepToMessageLogs(resolveAssistantId(), step)
+
         if (!ts.streaming) {
-          // 刷新后重连 / 后台任务：写入该任务的步骤历史
-          const aid = resolveAssistantId()
-          if (aid != null) {
-            const cur = messageLogs.get(aid)
-            const events = cur ? cur.events.slice() : []
-            events.push(step)
-            messageLogs.set(aid, { events, loading: false, loaded: true })
-          }
+          // 刷新后重连 / 后台任务：已写入 messageLogs，此处仅处理滚动
           if (autoScrollGuard.shouldScrollForUserMessage(ts.userMessageId)) scrollToBottom()
           return
         }
-        // 事件写入该任务的独立缓冲
+        // 事件写入该任务的独立缓冲（用于实时渲染加速）
         ts._eventsRaw.push(step)
         taskFlushState(ts, false)
         // 如果该任务是当前活跃任务，同步更新全局响应式状态
@@ -889,7 +1002,8 @@ export function useChatSession() {
         // 如果没有其他活跃订阅，停止轮询标记
         if (liveSubs.size === 0) taskRunning.value = false
         await loadHistory()
-        await loadUserMessages()
+        // 静默刷新：用户此刻在关注步骤区，对话记录列表已有内容，不需要再转圈
+        await loadUserMessages(true)
         await loadSelectedSteps()
         await loadRunningTasks()
         if (autoScrollGuard.shouldScrollForUserMessage(ts.userMessageId)) scrollToBottom()
@@ -1016,7 +1130,9 @@ export function useChatSession() {
         console.log('[Live] 任务完成，刷新历史')
         stopPolling()
         await loadHistory()
-        await loadUserMessages()
+        // 静默刷新：任务刚结束，用户正盯着步骤区，对话记录列表已有内容，
+        // 再点亮骨架屏纯属干扰。loadUserMessages 内部会在「列表为空」时兜底显示 loading。
+        await loadUserMessages(true)
         await loadSelectedSteps()
         if (autoScrollGuard.selectedIsExecuted() && activeMessageId.value === 0) {
           // 当前查看的是已执行历史，会话级任务完成后不抢动步骤区滚动条。
@@ -1081,8 +1197,10 @@ export function useChatSession() {
         }
 
         // 即便尚未全部完成，也要刷新一次步骤，确保恢复执行后新产生的步骤能及时展示。
+        // 这里是轮询兜底路径（SSE 不可用时每轮都会走到），必须是静默刷新：
+        // 否则对话记录列表会随轮询周期反复闪烁骨架屏，非常刺眼。
         await loadHistory()
-        await loadUserMessages()
+        await loadUserMessages(true)
         await loadSelectedSteps()
 
         if (runningItems.length === 0 || allDone) {
@@ -1415,8 +1533,18 @@ export function useChatSession() {
     }
   }
 
-  async function loadUserMessages() {
-    historyLoading.value = true
+  /**
+   * 加载用户消息列表（对话记录侧栏）。
+   *
+   * @param silent 静默刷新：不点亮 historyLoading（不显示骨架/转圈）。
+   *   任务完成（onDone）、切换选中项、刷新步骤等场景会连带刷新此列表，
+   *   但用户此刻关注的是步骤区，对话记录已有内容时再转圈纯属干扰。
+   *   仅在「当前没有任何已加载数据」时才强制显示 loading 提示。
+   */
+  async function loadUserMessages(silent = false) {
+    // 静默模式且已有数据：不显示 loading，避免无意义的骨架闪烁
+    const showLoading = !silent || allUserMessages.value.length === 0
+    if (showLoading) historyLoading.value = true
     try {
       const session = await api.getHistory(currentSessionId.value)
       if (session && session.messages) {
@@ -1445,6 +1573,8 @@ export function useChatSession() {
               hasStopped,
               assistantMessageId: nextAssistant?.id,
               state: m.state || 'done',  // 从后端获取消息状态
+              project: (m as any).project || '',
+              remark: (m as any).remark || '',
             }
           })
           .reverse()
@@ -1460,7 +1590,8 @@ export function useChatSession() {
     } catch (e) {
       console.warn('[History] 加载用户消息失败:', e)
     } finally {
-      historyLoading.value = false
+      // 只有真正点亮过 loading 才复位，避免静默刷新误清掉其它流程的 loading 状态
+      if (showLoading) historyLoading.value = false
     }
   }
 
@@ -1490,19 +1621,16 @@ export function useChatSession() {
     await loadUserMessages()
   }
 
+  /**
+   * 相对时间显示（今天 HH:mm / 昨天 / N天前 / MM-DD）。
+   *
+   * 【历史缺陷】原实现直接 `new Date(timeStr)`。后端 SQLite 的
+   * `datetime('now')` 存的是 UTC 且格式为 `YYYY-MM-DD HH:mm:ss`（无 T、
+   * 无时区），Chrome 会按本地时区解析，导致整体偏移一个时区（东八区差 8 小时）。
+   * 现统一交给 parseBackendTime 处理：无时区串按 UTC 解析后再转本地显示。
+   */
   function formatTime(timeStr: string): string {
-    if (!timeStr) return ''
-    const date = new Date(timeStr)
-    const now = new Date()
-    const diff = now.getTime() - date.getTime()
-    if (diff < 24 * 60 * 60 * 1000) {
-      return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-    }
-    if (diff < 2 * 24 * 60 * 60 * 1000) return '昨天'
-    if (diff < 7 * 24 * 60 * 60 * 1000) {
-      return `${Math.floor(diff / (24 * 60 * 60 * 1000))}天前`
-    }
-    return date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+    return formatRelativeTime(timeStr)
   }
 
 
@@ -1654,7 +1782,7 @@ export function useChatSession() {
       }
       return { value: parsed }
     } catch {
-      return { '(参数过长已截断)': raw.slice(0, 200) + (raw.length > 200 ? '…' : '') }
+      return { value: raw }
     }
   }
 
@@ -1668,8 +1796,61 @@ export function useChatSession() {
    * 重建后引用失效，展开状态和已加载的明细都会丢失（表现为「查看推理过程」点了没反应）。
    */
   const messageLogs = reactive(
-    new Map<number, { events: AgentStepEvent[]; loading: boolean; loaded: boolean }>()
+    new Map<
+      number,
+      {
+        events: AgentStepEvent[]
+        loading: boolean
+        /** 是否已从数据库完整加载（实时增量写入的条目不置 true） */
+        loaded: boolean
+        /** 条目中含尚未与数据库对齐的实时事件，下次切回时需再拉一次补齐 */
+        live?: boolean
+      }
+    >()
   )
+
+  /**
+   * 步骤事件的去重签名。
+   *
+   * 后端每次建立 SSE 连接都会从头回放全部事件，实时写入与数据库加载
+   * 必然存在重叠，必须按内容判等才能幂等合并。
+   *
+   * 选型说明：
+   * - 用 type + round + tool + content 前 32 字定位「同一条步骤」；
+   * - result 前 32 字也纳入签名，避免同一轮内两次相同工具调用被误合并；
+   * - 不用整个 content：长文本（如 write_file 的 content 参数）会让签名
+   *   比较成本急剧上升，而前 32 字已足够区分同一轮内的不同步骤。
+   */
+  function stepSignature(s: AgentStepEvent): string {
+    return `${s.type}|${s.round ?? ''}|${s.tool ?? ''}|${(s.content ?? '').slice(0, 32)}|${(s.result ?? '').slice(0, 32)}`
+  }
+
+  /**
+   * 合并两组步骤事件：以 base（数据库，顺序权威）为骨架，
+   * 追加 extra（内存实时，可能领先于落库）中 base 还没有的条目。
+   *
+   * 同一事件两处都有时保留 extra 版本——实时事件的 result 到得更早、
+   * 字段更全（数据库里 result 可能因截断而缺失尾部）。
+   */
+  function mergeStepEvents(base: AgentStepEvent[], extra: AgentStepEvent[]): AgentStepEvent[] {
+    const merged = base.slice()
+    const index = new Map<string, number>()
+    merged.forEach((e, i) => index.set(stepSignature(e), i))
+
+    for (const e of extra) {
+      const sig = stepSignature(e)
+      const at = index.get(sig)
+      if (at == null) {
+        index.set(sig, merged.length)
+        merged.push(e)
+        continue
+      }
+      // 已存在：优先补充实时版本里更完整的字段
+      const cur = merged[at]
+      if (!cur.result && e.result) merged[at] = { ...cur, result: e.result }
+    }
+    return merged
+  }
 
   /** 读取某条消息的执行日志明细（供模板渲染） */
   function getMessageLogs(messageId?: number) {
@@ -1681,11 +1862,22 @@ export function useChatSession() {
     // 负数 id 是运行中任务的占位助手消息，实时步骤由 SSE 写入，不请求后端历史日志
     if (messageId < 0) return
     const existing = messageLogs.get(messageId)
-    if (existing?.loaded || existing?.loading) return
+    if (existing?.loading) return
 
-    // 保留旧事件可见（避免加载期间 UI 闪烁），API 返回后再替换
+    // 【关键】只有「真正从数据库完整加载过」的条目才短路。
+    //
+    // 历史缺陷：pushStepToMessageLogs 写入实时步骤时也把 loaded 置为 true，
+    // 于是运行中的任务一旦被实时写过哪怕一条，loadMessageLogs 就直接 return，
+    // 数据库里更早的、SSE 尚未回放到的步骤永远不会被补齐 —— 用户切走再切回
+    // 运行中任务时看到的步骤是残缺的（只有切走之后推送的那几条）。
+    //
+    // 现在实时写入的条目标记为 loaded=false + live=true，允许再次拉库；
+    // 拉回来的数据库事件与内存中已有的实时事件按签名合并去重。
+    if (existing?.loaded && !existing?.live) return
+
+    // 保留旧事件可见（避免加载期间 UI 闪烁），API 返回后与旧事件合并
     const oldEvents = existing?.events || []
-    messageLogs.set(messageId, { events: oldEvents, loading: true, loaded: false })
+    messageLogs.set(messageId, { events: oldEvents, loading: true, loaded: false, live: existing?.live })
     try {
       const logs = await api.getMessageLogs(currentSessionId.value, messageId)
       const finalTextLog = logs.find((l: any) => l.eventType === 'final_text')
@@ -1693,7 +1885,7 @@ export function useChatSession() {
         const target = displayMessages.value.find((m) => m.id === messageId)
         if (target && !target.content) target.content = finalTextLog.content
       }
-      const events: AgentStepEvent[] = logs
+      const fromDb: AgentStepEvent[] = logs
         .filter((l: any) => l.eventType !== 'final_text')
         .map((l: any) => ({
           type: l.eventType,
@@ -1706,16 +1898,95 @@ export function useChatSession() {
           error: l.error,
           totalRounds: l.totalRounds,
         }))
-      messageLogs.set(messageId, { events, loading: false, loaded: true })
+
+      // 合并策略：以数据库事件为骨架（顺序权威），再追加内存中数据库还没有的
+      // 实时事件（SSE 领先于落库的部分）。同一事件的实时版本优先——它的
+      // result 字段比数据库更早到齐。
+      const events = mergeStepEvents(fromDb, oldEvents)
+      messageLogs.set(messageId, {
+        events,
+        loading: false,
+        // 只有「没有实时增量」时才标记为完整加载，否则下次切回还要再补一次
+        loaded: !existing?.live,
+        live: false,
+      })
     } catch (e) {
       console.error('[History] 加载执行日志失败:', e)
-      messageLogs.set(messageId, { events: [], loading: false, loaded: true })
+      // 失败时不能清空已有事件，否则实时步骤会凭空消失
+      messageLogs.set(messageId, {
+        events: oldEvents,
+        loading: false,
+        loaded: false,
+        live: existing?.live,
+      })
       message.error('加载推理过程失败')
     }
   }
 
   /** loadHistory 检测到的「后端任务仍在运行」标志，由调用方在加载完步骤历史后再重建 SSE */
   const pendingIncompleteTask = ref(false)
+
+  /**
+   * 当前选中用户输入应展示的完整执行步骤（实时 + 历史统一数据源）。
+   *
+   * 【为什么必须收敛到数据层】
+   * 原实现把这段判定写在视图层（AiChat.vue 的 compactSteps），且有两处硬伤：
+   *
+   *  1. 索引错位：`filteredDisplayMessages[selectedUserIndex]`。
+   *     filteredDisplayMessages 只含「助手消息」（长度恒为 0 或 1），
+   *     却用「用户消息列表」的下标去索引它。selectedUserIndex=0 时侥幸取到
+   *     唯一元素，>=1 时必然 undefined —— 编辑器右侧步骤区随之空白。
+   *
+   *  2. 数据源串台：`if (agentEvents.length > 0) return agentEvents`。
+   *     agentEvents 是「当前活跃任务」的流式缓冲，与用户选中的是哪一条
+   *     毫无关系。用户切到历史消息 B，只要任务 A 还在跑、agentEvents 非空，
+   *     步骤区显示的就是 A 的步骤。这正是「点走再点回来，加载不出历史步骤」
+   *     的直接原因。
+   *
+   * 【现在的判定】
+   *  - 选中的用户消息 == 当前活跃运行中任务 → 用实时缓冲（最新最全，避免
+   *    落库延迟导致尾部步骤缺失）；
+   *  - 否则一律用 messageLogs（即该消息对应的历史步骤）。
+   *    实时事件本来就同步写入了 messageLogs（pushStepToMessageLogs），
+   *    所以「运行中」与「已结束」读的是同一份存储，不存在两套数据。
+   */
+  const selectedSteps = computed<AgentStepEvent[]>(() => {
+    // 兜底候选：assistantMessageId 缺失时，从 displayMessages 找紧随用户消息的助手消息
+    const fallbackAssistantId = (userId: number | undefined): number | undefined => {
+      if (userId == null) return undefined
+      const userIdx = displayMessages.value.findIndex(
+        (m) => m.role === 'user' && m.id != null && m.id === userId
+      )
+      if (userIdx < 0) return undefined
+      const next = displayMessages.value[userIdx + 1]
+      return next?.role === 'assistant' && next.id != null ? next.id : undefined
+    }
+
+    const idx = selectedUserIndex.value
+    const selected =
+      idx != null && idx >= 0 && idx < userMessages.value.length
+        ? userMessages.value[idx]
+        : undefined
+
+    // 场景 A：还没有任何用户消息（首条提问刚发出、列表尚未刷新）
+    if (!selected) {
+      return agentEvents.value.slice()
+    }
+
+    // 场景 B：选中的正好是当前活跃的运行中任务 → 实时缓冲最新
+    const runningUserId = activeMessageId.value
+      ? taskToUserMsgId.get(activeMessageId.value)
+      : undefined
+    if (runningUserId != null && runningUserId === selected.id && agentEvents.value.length > 0) {
+      return agentEvents.value.slice()
+    }
+
+    // 场景 C：历史步骤（含已结束任务、以及运行中但当前未被选中的任务）
+    const aid = selected.assistantMessageId ?? fallbackAssistantId(selected.id)
+    if (aid == null) return []
+    const logs = messageLogs.get(aid)
+    return logs?.events?.length ? logs.events.slice() : []
+  })
 
   /**
    * 加载当前选中用户输入对应的执行步骤历史。
@@ -2071,7 +2342,7 @@ export function useChatSession() {
     if (entries.length === 0) return ''
     return entries
       .map(([k, v]) => {
-        const val = typeof v === 'string' ? (v.length > 40 ? v.slice(0, 40) + '…' : v) : JSON.stringify(v)
+        const val = typeof v === 'string' ? v : JSON.stringify(v)
         return `${k}: ${val}`
       })
       .join(', ')
@@ -2253,6 +2524,7 @@ export function useChatSession() {
     loadMessageLogs,
     loadSelectedSteps,
     getMessageLogs,
+    selectedSteps,
     // 用户消息分页
     allUserMessages,
     userMessages,

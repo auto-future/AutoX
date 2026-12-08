@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   content    TEXT,
   state      TEXT NOT NULL DEFAULT 'done',
   parent_id  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,  -- 助手消息关联的用户消息 ID
+  project    TEXT,  -- 该用户输入实际所属项目/归属
+  remark     TEXT,  -- 用户输入备注
   created_at TEXT DEFAULT (datetime('now'))
 );
 
@@ -348,6 +350,9 @@ func initTables(d *sql.DB) error {
 	d.Exec("CREATE INDEX IF NOT EXISTS idx_chat_messages_parent ON chat_messages(parent_id)")
 	// 迁移：chat_messages 添加 parent_id 列（助手消息关联的用户消息 ID）
 	ensureColumn(d, "chat_messages", "parent_id", "INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL")
+	// 迁移：chat_messages 添加 project/remark 列（用户输入的评估归属与备注，持久化）
+	ensureColumn(d, "chat_messages", "project", "TEXT")
+	ensureColumn(d, "chat_messages", "remark", "TEXT")
 	// 迁移：删除已废弃的 task_records 和 token_stats 表
 	d.Exec("DROP TABLE IF EXISTS token_stats")
 	d.Exec("DROP TABLE IF EXISTS task_records")

@@ -24,6 +24,8 @@
         <div class="queue-list">
           <div v-for="item in runningItems" :key="item.id" class="queue-item running">
             <span class="queue-item-text">{{ item.text }}</span>
+            <span v-if="item.remark" class="queue-item-eval" title="用户输入备注">备注: {{ item.remark }}</span>
+            <span v-if="item.project" class="queue-item-eval" title="所属项目">归属: {{ item.project }}</span>
           </div>
         </div>
       </div>
@@ -37,6 +39,8 @@
         <div class="queue-list">
           <div v-for="item in evaluatingItems" :key="item.id" class="queue-item evaluating">
             <span class="queue-item-text">{{ item.text }}</span>
+            <span v-if="item.project" class="queue-item-eval" :title="item.project">归属: {{ item.project }}</span>
+            <span v-if="item.remark" class="queue-item-eval" :title="item.remark">备注: {{ item.remark }}</span>
           </div>
         </div>
       </div>
@@ -51,7 +55,8 @@
           <div v-for="item in waitingItems" :key="item.id" class="queue-item waiting">
             <span class="queue-item-text" :title="item.text">{{ item.text }}</span>
             <span v-if="item.dependsOn" class="queue-item-dep">等待: #{{ item.dependsOn }}</span>
-            <span v-if="item.evaluation" class="queue-item-eval" :title="item.evaluation">{{ item.evaluation }}</span>
+            <span v-if="item.project" class="queue-item-eval" :title="item.project">归属: {{ item.project }}</span>
+            <span v-if="item.remark" class="queue-item-eval" :title="item.remark">备注: {{ item.remark }}</span>
             <a-button
               type="text"
               size="small"
@@ -190,6 +195,8 @@ interface QueueItem {
   dependsOn?: number
   evaluation?: string
   createdAt?: string
+  project?: string
+  remark?: string
 }
 
 const props = defineProps<{

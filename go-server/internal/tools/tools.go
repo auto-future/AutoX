@@ -53,7 +53,7 @@ func ToolSpecs() []service.ToolSpec {
 			Type: "function",
 			Function: service.FunctionDef{
 				Name:        "searchMemory",
-				Description: "多维度搜索工具，支持搜索对话与步骤、可用工具、服务器列表、数据库连接列表。通过 scope 参数指定搜索范围，默认搜索全部。",
+				Description: "多维度搜索工具，支持搜索对话与步骤、可用工具、服务器列表、数据库连接列表。通过 scope 参数指定搜索范围，默认搜索全部。结果分页返回、不截断：返回内容末尾会给出版本页信息与下一页 offset，需要完整内容时按 next offset 继续调用即可取全量。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -68,7 +68,11 @@ func ToolSpecs() []service.ToolSpec {
 						},
 						"limit": map[string]any{
 							"type":        "number",
-							"description": "返回结果数量上限（默认 5）",
+							"description": "分页大小：本次返回多少条（默认 10，最大 100）。结果按条分页、不做内容截断，超过一页请用 offset 翻页取全量",
+						},
+						"offset": map[string]any{
+							"type":        "number",
+							"description": "分页偏移：从第几条开始返回（默认 0）。返回内容末尾会给出下一页 offset，按其继续调用即可取到全部内容",
 						},
 						"current": map[string]any{
 							"type":        "boolean",
@@ -83,7 +87,7 @@ func ToolSpecs() []service.ToolSpec {
 			Type: "function",
 			Function: service.FunctionDef{
 				Name:        "wait_for",
-				Description: "通用等待工具。调用后智能体会暂停执行，直到收到异步通知（外部事件、后台任务完成、其他智能体消息等）或超时后才继续。适用于任何需要「等待某个异步结果」的场景，可避免反复轮询导致上下文膨胀。",
+				Description: "通用等待工具。内部把等待切成多个短片段（每个片段结束生成一个「检查点」并实时上报进度），收到异步通知（外部事件、后台任务完成、其他智能体消息等）或到达上限后立即返回。请尽量用短等待：单次默认只等 15 秒、最多 30 秒；需要更久时请分多次调用，并在等待前先设置好检查点（说明你在等什么、下一步做什么），避免长时间空转。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -196,7 +200,7 @@ func CallTool(name string, args map[string]any, sessionID string, messageID *int
 		errMsg = err.Error()
 	} else if isFailureResult(result) {
 		success = false
-		errMsg = truncateRunes(result, 200)
+		errMsg = result
 	}
 
 	_, _ = dao.RecordToolCall(dao.RecordToolCallParams{
@@ -214,14 +218,6 @@ func isFailureResult(result string) bool {
 		}
 	}
 	return false
-}
-
-func truncateRunes(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max])
 }
 
 func callToolInner(name string, args map[string]any, sessionID string) (string, error) {

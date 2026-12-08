@@ -31,9 +31,6 @@ func RecordToolCall(p RecordToolCallParams) (int64, error) {
 		return s
 	}
 	errMsg := p.ErrorMessage
-	if len(errMsg) > 500 {
-		errMsg = errMsg[:500]
-	}
 	res, err := d.Exec(`INSERT INTO tool_call_stats (tool_name, success, duration_ms, error_message, session_id, message_id)
 		VALUES (?, ?, ?, ?, ?, ?)`,
 		p.ToolName, success, p.DurationMs, nullIfEmpty(errMsg), nullIfEmpty(p.SessionID), p.MessageID)

@@ -141,7 +141,7 @@ func processQueueItem(item dao.MessageQueueItem) {
 		log.Printf("[QueueMonitor] 获取消息内容失败: %v", err)
 		return
 	}
-	log.Printf("[QueueMonitor] 开始处理队列项 %d (messageID=%d): %s", item.ID, item.MessageID, truncateStr(userInput, 50))
+	log.Printf("[QueueMonitor] 开始处理队列项 %d (messageID=%d): %s", item.ID, item.MessageID, userInput)
 
 	tm := GetTaskManager()
 
@@ -152,13 +152,18 @@ func processQueueItem(item dao.MessageQueueItem) {
 			log.Printf("[QueueMonitor] 更新状态为 running 失败: %v", err)
 			return
 		}
+		// 计算项目归属与备注（无 LLM 时也要有真实归属，而不是“未指定”）
+		quickProject := inferProjectFromText(userInput)
+		quickRemark := summarizeRemark(userInput)
 		PushQueueEvent(item.SessionID, QueueEvent{
 			Type:      "queue_item_running",
 			QueueID:   item.ID,
 			MessageID: item.MessageID,
+			Project:   quickProject,
+			Remark:    quickRemark,
 		})
 		// 创建任务并直接执行（跳过 LLM 评估）
-		tm.SubmitWithoutEval(item.MessageID, item.SessionID, userInput)
+		tm.SubmitWithoutEval(item.MessageID, item.SessionID, userInput, quickProject, quickRemark)
 		executeQueueItem(item, nil)
 		return
 	}
@@ -197,6 +202,8 @@ func processQueueItem(item dao.MessageQueueItem) {
 			MessageID:  item.MessageID,
 			DependsOn:  submitResult.DependsOnMessage,
 			Evaluation: submitResult.Evaluation,
+			Project:    submitResult.Project,
+			Remark:     submitResult.Remark,
 		})
 
 	default:
@@ -276,6 +283,8 @@ type QueueEvent struct {
 	MessageID  int64  `json:"messageId"`            // 消息 ID（同时作为任务标识）
 	DependsOn  int64  `json:"dependsOn,omitempty"`  // 依赖的 message_id
 	Evaluation string `json:"evaluation,omitempty"` // 评估结果
+	Project    string `json:"project,omitempty"`    // 该输入所属项目/归属
+	Remark     string `json:"remark,omitempty"`     // 用户输入备注
 	Error      string `json:"error,omitempty"`      // 错误信息
 }
 
@@ -321,13 +330,4 @@ func UnsubscribeQueueEvents(sessionID string, ch <-chan QueueEvent) {
 			break
 		}
 	}
-}
-
-// truncateStr 截断字符串
-func truncateStr(s string, maxLen int) string {
-	runes := []rune(s)
-	if len(runes) <= maxLen {
-		return s
-	}
-	return string(runes[:maxLen]) + "..."
 }

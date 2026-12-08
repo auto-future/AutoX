@@ -39,25 +39,24 @@ func TestAnalyzeToolResult_ShortStored(t *testing.T) {
 	}
 }
 
-// TestAnalyzeToolResult_LongNotStored 长结果：应丢弃原始内容，标记未存储
-func TestAnalyzeToolResult_LongNotStored(t *testing.T) {
+// TestAnalyzeToolResult_LongStillStored 长结果：原始内容一律落库，不得丢弃
+// 回归背景：旧实现超阈值即 stored=false，导致工具返回内容被「丢弃」，
+// searchMemory 检索不到、LLM 只能拿到 600 字摘要——用户明确要求不得截断丢弃。
+func TestAnalyzeToolResult_LongStillStored(t *testing.T) {
 	long := strings.Repeat("x", ToolResultStoreThreshold+100)
 	meta := AnalyzeToolResult("read_file", map[string]any{"path": "a/big.ts"}, long, nil)
 
-	if meta.Stored {
-		t.Fatal("超阈值结果应 stored=false")
+	if !meta.Stored {
+		t.Fatal("超阈值结果也必须 stored=true（原始内容一律落库，可检索）")
 	}
-	if !meta.Truncated {
-		t.Fatal("超阈值结果应 truncated=true")
+	if meta.Truncated {
+		t.Fatal("原始内容未被丢弃，truncated 必须为 false")
 	}
 	if meta.RawSize != ToolResultStoreThreshold+100 {
-		t.Fatalf("RawSize = %d", meta.RawSize)
-	}
-	if !strings.Contains(meta.Summary, "未存储") {
-		t.Fatalf("摘要必须包含未存储提示，实际: %q", meta.Summary)
+		t.Fatalf("RawSize = %d, want %d", meta.RawSize, ToolResultStoreThreshold+100)
 	}
 	if !strings.Contains(meta.Summary, "searchMemory") {
-		t.Fatal("摘要必须提示可用 searchMemory 检索（或需重新读取）")
+		t.Fatal("摘要必须提示可用 searchMemory 检索")
 	}
 }
 
@@ -91,15 +90,18 @@ func TestToolResultMeta_ToContextText(t *testing.T) {
 		}
 	}
 
-	// 未存储时只回填摘要（受 toolResultSummaryMaxChars 控制），绝不回填完整原始结果
+	// 长结果：原始内容已落库（可检索），回填上下文仍是紧凑摘要，不整段塞进 prompt
 	long := AnalyzeToolResult("read_file", map[string]any{"path": "a.go"}, strings.Repeat("y", ToolResultStoreThreshold+10), nil)
 	lt := long.ToContextText()
-	if !strings.Contains(lt, "原始结果: 未存储") {
-		t.Fatalf("未存储提示缺失:\n%s", lt)
+	if !strings.Contains(lt, "原始结果: 已存储") {
+		t.Fatalf("长结果应标记已存储（可检索全文）:\n%s", lt)
 	}
-	// 上下文文本长度必须远小于原始结果，否则「丢弃」形同虚设
-	if n := len([]rune(lt)); n > toolResultSummaryMaxChars+200 {
-		t.Fatalf("未存储时回填了过长内容: %d 字符（阈值 %d）", n, toolResultSummaryMaxChars+200)
+	if !strings.Contains(lt, "searchMemory") {
+		t.Fatalf("长结果回填必须提示可按需检索全文:\n%s", lt)
+	}
+	// 上下文文本保持紧凑（这是 prompt 预算控制，与「原始内容不丢弃」不冲突）
+	if n := len([]rune(lt)); n > toolResultSummaryMaxChars+400 {
+		t.Fatalf("回填上下文过长: %d 字符（上限 %d）", n, toolResultSummaryMaxChars+400)
 	}
 }
 

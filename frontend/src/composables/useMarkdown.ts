@@ -123,7 +123,7 @@ export async function renderMermaidDiagrams() {
       el.setAttribute('data-processed', 'true')
     } catch (e) {
       console.warn('[Mermaid] 渲染失败:', e)
-      el.innerHTML = `<code style="color:#f66">图表渲染失败: ${code.substring(0, 100)}</code>`
+      el.innerHTML = `<code style="color:#f66">图表渲染失败: ${code}</code>`
       el.setAttribute('data-processed', 'true')
     }
   }

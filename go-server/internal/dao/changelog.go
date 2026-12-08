@@ -84,21 +84,17 @@ func CreateChangeLog(p ChangeLogParams) (int64, error) {
 	return res.LastInsertId()
 }
 
-// SaveChangeLogContent 保存变更的代码内容（分离存储，超长截断）
+// SaveChangeLogContent 保存变更的代码内容（分离存储，完整保存不截断）
 func SaveChangeLogContent(changeLogID int64, oldCode, newCode *string) error {
 	d := dbGet()
-	truncate := func(code *string) any {
+	toAny := func(code *string) any {
 		if code == nil || *code == "" {
 			return nil
 		}
-		const maxLen = 10000
-		if len(*code) <= maxLen {
-			return *code
-		}
-		return (*code)[:maxLen] + "\n\n... [已截断]"
+		return *code
 	}
 	_, err := d.Exec(`INSERT INTO change_log_contents (change_log_id, old_code, new_code) VALUES (?, ?, ?)`,
-		changeLogID, truncate(oldCode), truncate(newCode))
+		changeLogID, toAny(oldCode), toAny(newCode))
 	return err
 }
 

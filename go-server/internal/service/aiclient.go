@@ -460,8 +460,5 @@ func extractErrorMessage(raw []byte) string {
 		}
 	}
 	s := string(raw)
-	if len(s) > 500 {
-		s = s[:500]
-	}
 	return s
 }

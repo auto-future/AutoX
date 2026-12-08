@@ -49,3 +49,10 @@ launcher/config.json
 # OS
 Thumbs.db
 .DS_Store
+
+# AutoX tool backups
+.autox-backups/
+
+# Wails frontend build backups
+dist.bak-*/
+go-server/desktop/frontend/dist.bak-*/

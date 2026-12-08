@@ -16,7 +16,7 @@ type ExecuteSqlInput struct {
 	DatabaseID int64 `json:"databaseId" jsonschema:"数据库连接 ID（通过 searchMemory scope=databases 查询可得）"`
 
 	// 要执行的 SQL 语句（SELECT 查询 或 INSERT/UPDATE/DELETE）
-	Sql string `json:"sql" jsonschema:"要执行的 SQL 语句（SELECT 查询最多返回 1000 行）"`
+	Sql string `json:"sql" jsonschema:"要执行的 SQL 语句（SELECT 查询或 INSERT/UPDATE/DELETE）"`
 
 	// 本次执行的目的说明（便于日志阅读，选填）
 	Description string `json:"description,omitempty" jsonschema:"本次执行的目的说明（选填，如：查询用户表总数）"`
@@ -26,7 +26,6 @@ func init() {
 	RegisterMcpTool("databases", "execute_sql",
 		"对指定的数据库连接执行 SQL 语句（支持 SELECT/INSERT/UPDATE/DELETE）。"+
 			"支持的数据库类型：MySQL、PostgreSQL、达梦（DM）。"+
-			"SELECT 查询最多返回 1000 行，超出部分会被截断。"+
 			"执行前先用 searchMemory(scope: databases) 查询可用的数据库连接。",
 		handleExecuteSql)
 }
@@ -73,9 +72,6 @@ func handleExecuteSql(in ExecuteSqlInput) (string, error) {
 	if len(result.Columns) > 0 {
 		// SELECT 查询结果
 		b.WriteString(fmt.Sprintf("📊 返回: %d 行 %d 列\n", result.RowCount, len(result.Columns)))
-		if result.Truncated {
-			b.WriteString("⚠️ 结果已截断（超过 1000 行限制）\n")
-		}
 
 		// 格式化为 Markdown 表格
 		if result.RowCount > 0 {
@@ -112,12 +108,7 @@ func buildMarkdownTable(columns []string, rows [][]string) string {
 	for _, row := range rows {
 		b.WriteString("|")
 		for _, cell := range row {
-			// 截断过长的单元格（避免表格变形）
-			c := cell
-			if len(c) > 200 {
-				c = c[:200] + "..."
-			}
-			b.WriteString(fmt.Sprintf(" %s |", c))
+			b.WriteString(fmt.Sprintf(" %s |", cell))
 		}
 		b.WriteString("\n")
 	}

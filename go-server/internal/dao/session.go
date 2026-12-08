@@ -50,6 +50,9 @@ type Message struct {
 	// 不能再用“用户消息之后第一条 assistant”猜。
 	ParentID           int64 `json:"parentId,omitempty"`
 	AssistantMessageID int64 `json:"assistantMessageId,omitempty"`
+	// Project / Remark 用户输入的评估归属与备注（运行时填充，不落库）
+	Project string `json:"project,omitempty"`
+	Remark  string `json:"remark,omitempty"`
 }
 
 // ExecutionLog 执行日志
@@ -166,7 +169,7 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 	}
 
 	// 消息（按自增 id 排序，保证插入顺序）
-	rows, err := d.Query(`SELECT id, role, content, state, created_at, parent_id FROM chat_messages WHERE session_id = ? ORDER BY id ASC`, sessionID)
+	rows, err := d.Query(`SELECT id, role, content, state, created_at, parent_id, project, remark FROM chat_messages WHERE session_id = ? ORDER BY id ASC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +179,8 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 		var content sql.NullString
 		var state sql.NullString
 		var parentID sql.NullInt64
-		if err := rows.Scan(&m.ID, &m.Role, &content, &state, &m.CreatedAt, &parentID); err != nil {
+		var project, remark sql.NullString
+		if err := rows.Scan(&m.ID, &m.Role, &content, &state, &m.CreatedAt, &parentID, &project, &remark); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -190,6 +194,12 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 		}
 		if parentID.Valid {
 			m.ParentID = parentID.Int64
+		}
+		if project.Valid {
+			m.Project = project.String
+		}
+		if remark.Valid {
+			m.Remark = remark.String
 		}
 		s.Messages = append(s.Messages, m)
 	}
@@ -650,30 +660,17 @@ func GetPreviousStepInfo(sessionID string, userMessageID int64, limit int) strin
 		case "action":
 			fmt.Fprintf(&b, "- **工具调用**: %s\n", s.toolName)
 			if s.toolArgs != "" {
-				// 截断过长的参数
-				argsPreview := s.toolArgs
-				if len(argsPreview) > 300 {
-					argsPreview = argsPreview[:300] + "..."
-				}
-				fmt.Fprintf(&b, "- **参数**: %s\n", argsPreview)
+				fmt.Fprintf(&b, "- **参数**: %s\n", s.toolArgs)
 			}
 		case "observation":
 			fmt.Fprintf(&b, "- **工具结果**: %s", s.toolName)
 			if s.result != "" {
-				resultPreview := s.result
-				if len(resultPreview) > 500 {
-					resultPreview = resultPreview[:500] + "..."
-				}
-				fmt.Fprintf(&b, "\n- **结果**: %s", resultPreview)
+				fmt.Fprintf(&b, "\n- **结果**: %s", s.result)
 			}
 			fmt.Fprintf(&b, "\n")
 		case "think":
 			if s.content != "" {
-				thoughtPreview := s.content
-				if len(thoughtPreview) > 300 {
-					thoughtPreview = thoughtPreview[:300] + "..."
-				}
-				fmt.Fprintf(&b, "- **思考**: %s\n", thoughtPreview)
+				fmt.Fprintf(&b, "- **思考**: %s\n", s.content)
 			}
 		case "error":
 			fmt.Fprintf(&b, "- **错误**: %s\n", s.errMsg)
@@ -1329,8 +1326,8 @@ func SearchExecutionLogsBySession(query, sessionID string, limit int, roundTo in
 	}
 
 	// 打分
-	// 注意：tool_result 步骤的原始结果可能未存储（Result 为空），
-	// 此时只能靠 ResultSummary + ResultKeywords 命中，必须纳入检索文本。
+	// 注意：tool_result 步骤的原始结果始终完整落库（Result 非空）；
+	// 同时把 ResultSummary / ResultKeywords / ResultFiles 纳入检索文本，摘要与关键词也能命中，提高召回率。
 	for i := range all {
 		text := strings.ToLower(all[i].Content + " " + all[i].ToolName + " " +
 			all[i].ToolArgs + " " + all[i].Result + " " + all[i].Error + " " +
@@ -1508,4 +1505,31 @@ func SearchChatUnified(query, sessionID string, limit int, includeCurrent bool) 
 	msgs := searchMsgs(keywords, sessionID, limit, excludeMsgID)
 	steps, _ := SearchExecutionLogsBySession(query, sessionID, limit, 0, excludeMsgID)
 	return msgs, steps, nil
+}
+
+// UpdateMessageProjectRemark 写入用户输入的项目归属与备注（持久化，供历史查询）。
+func UpdateMessageProjectRemark(messageID int64, project, remark string) error {
+	if messageID <= 0 {
+		return nil
+	}
+	d := db.MustGet()
+	_, err := d.Exec(`UPDATE chat_messages SET project = ?, remark = ? WHERE id = ?`, project, remark, messageID)
+	return err
+}
+
+// GetMessageProjectRemark 读取用户输入的项目归属与备注。
+func GetMessageProjectRemark(messageID int64) (project, remark string, err error) {
+	if messageID <= 0 {
+		return "", "", nil
+	}
+	d := db.MustGet()
+	var p, r sql.NullString
+	err = d.QueryRow(`SELECT project, remark FROM chat_messages WHERE id = ?`, messageID).Scan(&p, &r)
+	if err == sql.ErrNoRows {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return p.String, r.String, nil
 }

@@ -64,46 +64,7 @@
       <span class="agent-icon err-ico">✗</span>
       <span class="agent-label err-label">失败</span>
       <span class="agent-tool-name err-tool">{{ ev.tool }}</span>
-      <span class="agent-error-text">{{ truncate(ev.error || '', 500) }}</span>
-    </div>
-
-    <!-- 工具结果（结构化识别）：工具名 + 状态 + 操作类型 + 关键词 + 文件 + 存储状态 + 摘要 -->
-    <div v-else-if="ev.type === 'tool_result'" class="agent-tool-result">
-      <div class="tr-head">
-        <span class="agent-icon tr-ico">📦</span>
-        <span class="tr-label">工具结果</span>
-        <span class="tr-tool">{{ trMeta?.toolName || ev.tool }}</span>
-        <span v-if="trMeta" :class="['tr-status', 'tr-status-' + trMeta.status]">
-          {{ statusLabel(trMeta.status) }}
-        </span>
-        <span v-if="trMeta" class="tr-op">{{ trMeta.operation }}</span>
-        <span class="head-spacer"></span>
-        <span
-          v-if="trMeta"
-          :class="['tr-stored', { 'tr-stored-off': !trMeta.stored }]"
-          :title="trMeta.stored ? '原始结果已存储，可通过 searchMemory 检索' : '原始结果已丢弃，无法检索，需重新读取'"
-        >
-          {{ trMeta.stored ? '已存储' : '未存储' }}
-          <template v-if="trMeta.rawSize > 0">· {{ formatLen(trMeta.rawSize) }}</template>
-        </span>
-      </div>
-
-      <!-- 关键词 -->
-      <div v-if="trMeta && trMeta.keywords.length" class="tr-keywords">
-        <span v-for="(kw, i) in trMeta.keywords" :key="i" class="tr-kw">{{ kw }}</span>
-      </div>
-
-      <!-- 涉及文件 -->
-      <div v-if="trMeta && trMeta.files.length" class="tr-files">
-        <div v-for="(f, i) in trMeta.files" :key="i" class="tr-file">
-          <span class="tr-file-op">{{ f.operation }}</span>
-          <span class="tr-file-path">{{ f.path }}</span>
-          <span class="tr-file-type">{{ f.fileType }}</span>
-        </div>
-      </div>
-
-      <!-- 摘要 -->
-      <div v-if="trMeta && trMeta.summary" class="tr-summary msg-text" v-html="renderMarkdown(trMeta.summary)"></div>
+      <span class="agent-error-text">{{ ev.error || '' }}</span>
     </div>
 
     <!-- 完成 -->
@@ -117,7 +78,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { DownOutlined, UpOutlined } from '@ant-design/icons-vue'
-import type { ToolResultMeta } from '../types/chat'
 
 const props = defineProps<{
   ev: any
@@ -131,27 +91,6 @@ const props = defineProps<{
 /** think 工具调用会同时产生 action(tool='think') 和 think 两条事件，
  *  行动卡片与思考卡片内容重复，这里直接不渲染 action+think。 */
 const isThinkAction = computed(() => props.ev.type === 'action' && props.ev.tool === 'think')
-
-// ====== 工具结果（tool_result）：结构化识别结果 ======
-/** tool_result 载荷（后端 AnalyzeToolResult 的结构化输出） */
-const trMeta = computed<ToolResultMeta | undefined>(() => props.ev.toolResult as ToolResultMeta | undefined)
-
-/** 状态中文标签 */
-function statusLabel(status?: string): string {
-  switch (status) {
-    case 'success':
-      return '成功'
-    case 'failure':
-      return '失败'
-    case 'partial':
-      return '部分成功'
-    case 'empty':
-      return '无输出'
-    default:
-      return status || '未知'
-  }
-}
-
 // ====== 行动卡片：真实工具名 + 人类可读描述 + 参数折叠 + 结果 ======
 /** 行动参数（executeTool 时取 mcp_inputs，否则取 args 本身） */
 const actionArgs = computed<Record<string, unknown>>(() => {
@@ -216,9 +155,6 @@ const renderedResult = computed(() => {
   return props.renderMarkdown(raw)
 })
 
-function truncate(text: string, max: number): string {
-  return text.length > max ? text.slice(0, max) + '…' : text
-}
 
 function formatLen(len: number): string {
   if (len < 1024) return `${len}`
@@ -517,136 +453,5 @@ function formatLen(len: number): string {
 .agent-error-text {
   color: #b91c1c;
   font-size: 12px;
-}
-
-/* ====== 工具结果（tool_result）结构化卡片 ====== */
-.agent-tool-result {
-  border-left: 3px solid #8b5cf6;
-  background: #faf8ff;
-  border-radius: 8px;
-  padding: 9px 12px;
-  margin: 6px 0;
-}
-.tr-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.tr-ico {
-  color: #8b5cf6;
-  font-size: 13px;
-}
-.tr-label {
-  font-weight: 600;
-  font-size: 12.5px;
-  color: #6d28d9;
-}
-.tr-tool {
-  font-family: 'SF Mono', Monaco, Consolas, monospace;
-  font-size: 12px;
-  font-weight: 600;
-  color: #4c1d95;
-  background: #f1ebff;
-  padding: 1px 7px;
-  border-radius: 5px;
-}
-.tr-status {
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 1px 7px;
-  border-radius: 10px;
-}
-.tr-status-success { color: #15803d; background: #e8f7ee; }
-.tr-status-failure { color: #b91c1c; background: #fdecec; }
-.tr-status-partial { color: #b45309; background: #fef4e6; }
-.tr-status-empty   { color: #6b7280; background: #f1f3f5; }
-.tr-op {
-  font-size: 11.5px;
-  color: #6b7280;
-  background: #f1f3f5;
-  padding: 1px 7px;
-  border-radius: 10px;
-}
-.head-spacer { flex: 1; }
-.tr-stored {
-  font-size: 11px;
-  color: #15803d;
-  background: #e8f7ee;
-  padding: 1px 8px;
-  border-radius: 10px;
-  cursor: help;
-}
-.tr-stored-off {
-  color: #b91c1c;
-  background: #fdecec;
-}
-.tr-keywords {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 7px;
-}
-.tr-kw {
-  font-size: 11px;
-  color: #7c3aed;
-  background: #f3efff;
-  border: 1px solid #e5dbff;
-  padding: 1px 8px;
-  border-radius: 10px;
-}
-.tr-files {
-  margin-top: 7px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.tr-file {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 11.5px;
-  padding: 3px 8px;
-  background: #fff;
-  border: 1px solid #ede9fe;
-  border-radius: 6px;
-}
-.tr-file-op {
-  font-weight: 600;
-  color: #6d28d9;
-  flex-shrink: 0;
-}
-.tr-file-path {
-  font-family: 'SF Mono', Monaco, Consolas, monospace;
-  color: #374151;
-  word-break: break-all;
-  flex: 1;
-}
-.tr-file-type {
-  font-size: 10.5px;
-  color: #9ca3af;
-  flex-shrink: 0;
-}
-.tr-summary {
-  margin-top: 7px;
-  font-size: 12.5px;
-  color: #374151;
-  line-height: 1.6;
-  word-break: break-word;
-}
-.tr-summary :deep(p) { margin: 0 0 6px 0; }
-.tr-summary :deep(p:last-child) { margin-bottom: 0; }
-.tr-summary :deep(pre) {
-  background: #1f2430;
-  color: #d6deeb;
-  padding: 8px 10px;
-  border-radius: 6px;
-  overflow-x: auto;
-  font-size: 11.5px;
-  margin: 6px 0;
-}
-.tr-summary :deep(code) {
-  font-family: 'SF Mono', Monaco, Consolas, monospace;
-  font-size: 11.5px;
 }
 </style>

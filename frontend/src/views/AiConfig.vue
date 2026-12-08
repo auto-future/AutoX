@@ -211,7 +211,9 @@
                 <a-switch v-model:checked="form.toolResultLLM" />
               </div>
               <div class="sys-hint">
-                关闭后 <code>tool_result</code> 仍会生成，但摘要与关键词由规则提取；原始结果超过 4000 字符时一律标记「未存储」，无法通过 searchMemory 检索，需要重新读取。
+                关闭后 <code>tool_result</code> 仍会生成，但摘要与关键词由规则提取（不消耗模型调用）。
+                无论开关如何，工具原始结果都会完整落库，可随时通过 searchMemory 检索全文。
+                <code>tool_result</code> 仅用于检索与上下文，不会在对话步骤区单独展示。
               </div>
             </a-spin>
           </section>

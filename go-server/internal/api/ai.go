@@ -219,6 +219,8 @@ func handleChatStream(w http.ResponseWriter, r *http.Request) {
 		"dependsOnMessage": events.DependsOnMessage,
 		"evaluation":       events.Evaluation,
 		"evalNote":         events.EvalNote,
+		"remark":           events.Remark,
+		"project":          events.Project,
 	})
 	fmt.Fprintf(w, "data: %s\n\n", taskMeta)
 	flush()

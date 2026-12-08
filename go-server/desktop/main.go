@@ -223,6 +223,26 @@ func main() {
 			Theme:               windows.SystemDefault,
 			// 完全去掉原生窗口装饰（标题栏、边框），由前端自绘标题栏接管
 			DisableFramelessWindowDecorations: true,
+
+			// ── 禁止页面缩放（双指捏合 / Ctrl+滚轮 / Ctrl+加减）──
+			// 这三个开关走的是 WebView2 官方设置 API，在 WebView2 环境创建后由
+			// wails internal/frontend/desktop/windows/frontend.go 调用：
+			//   settings.PutIsZoomControlEnabled(opts.IsZoomControlEnabled)
+			//   settings.PutIsPinchZoomEnabled(!opts.DisablePinchZoom)
+			//   chromium.PutZoomFactor(opts.ZoomFactor)
+			//
+			// 【重要】DisablePinchZoom 的零值是 false，Wails 会据此调用
+			// PutIsPinchZoomEnabled(true) —— 也就是「主动打开捏合缩放」。
+			// 这正是此前 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 里的 --disable-pinch
+			// 迟迟不生效的原因：命令行 flag 被这里的 API 调用覆盖了。
+			// 必须显式置为 true。
+			DisablePinchZoom: true,
+			// 关掉缩放控件（Ctrl+滚轮、Ctrl+加减、部分触控板捏合最终都走这条路径）
+			IsZoomControlEnabled: false,
+			// WebView2 的页面缩放比例持久化在 userData 目录里，
+			// 用户此前若缩放到 125%，即使禁用了缩放能力，重启后仍是 125%。
+			// ZoomFactor > 0 时 Wails 会调用 PutZoomFactor，强制每次启动复位到 100%。
+			ZoomFactor: 1.0,
 		},
 		Debug: options.Debug{OpenInspectorOnStartup: false},
 	})
@@ -423,7 +443,7 @@ func fatalDialog(title string, err error) {
 // 解决的问题：
 //   - 触摸板双指左右滑动被识别为「历史导航」，整个页面被拉跑（前进/后退）
 //   - 双指上下滑动触发 overscroll 橡皮筋回弹，页面被拉动后弹回
-//   - 双指捏合触发页面缩放
+//   - 双指捏合触发页面缩放（本函数只做辅助，主开关见 windows.Options.DisablePinchZoom）
 //
 // 关闭后，页面只保留内容区自身的纵向滚动，横向与回弹均不再发生。
 func setWebView2Args() {
@@ -432,7 +452,8 @@ func setWebView2Args() {
 	// 需要追加的参数（去重，避免与用户已有配置重复）
 	wanted := []string{
 		"--disable-features=OverscrollHistoryNavigation", // 禁用双指左右滑动触发前进/后退
-		"--disable-pinch",                   // 禁用双指捏合缩放
+		// 辅助开关：真正生效的是 windows.Options.DisablePinchZoom（API 优先于命令行 flag）
+		"--disable-pinch",
 		"--overscroll-history-navigation=0", // 旧版 Chromium 的等价开关
 	}
 

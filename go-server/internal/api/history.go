@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/AutoX/go-server/internal/dao"
+	"github.com/AutoX/go-server/internal/service"
 )
 
 // ======================== 会话历史 ========================
@@ -169,6 +170,17 @@ func handleHistoryGet(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if session == nil {
+		writeOK(w, session)
+		return
+	}
+	// 补齐每条用户消息的项目归属与备注（运行时从任务管理器读取）
+	for i := range session.Messages {
+		if session.Messages[i].Role != "user" {
+			continue
+		}
+		session.Messages[i].Project, session.Messages[i].Remark = service.TaskProjectRemark(session.Messages[i].ID)
 	}
 	writeOK(w, session)
 }

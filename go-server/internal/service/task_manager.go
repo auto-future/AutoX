@@ -46,6 +46,8 @@ type Task struct {
 	DependsOn    int64     `json:"dependsOn,omitempty"`    // 依赖的用户 message_id
 	ProjectGroup string    `json:"projectGroup,omitempty"` // 项目分组标识
 	EvalNote     string    `json:"evalNote,omitempty"`     // 评估备注：注入给智能体的先验上下文
+	Remark       string    `json:"remark,omitempty"`       // 用户输入备注
+	Evaluation   string    `json:"evaluation,omitempty"`   // 评估结果文案（归属/备注/原因）
 	CreatedAt    time.Time `json:"createdAt"`
 	StartedAt    time.Time `json:"startedAt,omitempty"`
 	FinishedAt   time.Time `json:"finishedAt,omitempty"`
@@ -75,6 +77,8 @@ type TaskInfo struct {
 	DependsOn             int64     `json:"dependsOn,omitempty"`
 	ProjectGroup          string    `json:"projectGroup,omitempty"`
 	EvalNote              string    `json:"evalNote,omitempty"`
+	Remark                string    `json:"remark,omitempty"`
+	Evaluation            string    `json:"evaluation,omitempty"`
 	CreatedAt             string    `json:"createdAt"`
 	StartedAt             string    `json:"startedAt,omitempty"`
 	FinishedAt            string    `json:"finishedAt,omitempty"`
@@ -93,6 +97,8 @@ type TaskSubmitResult struct {
 	DependsOnMessage int64     `json:"dependsOnMessage,omitempty"`
 	Evaluation       string    `json:"evaluation,omitempty"`
 	EvalNote         string    `json:"evalNote,omitempty"` // 评估备注：注入给智能体的先验上下文
+	Project          string    `json:"project,omitempty"`  // 该用户输入实际所属项目/归属
+	Remark           string    `json:"remark,omitempty"`   // 用户输入备注
 }
 
 // TaskTokenStats 任务 token 统计
@@ -113,6 +119,8 @@ type EvalResult struct {
 	RunningMessage int64  `json:"runningMessage,omitempty"` // 运行中的 message_id
 	Reason         string `json:"reason"`
 	EvalNote       string `json:"evalNote,omitempty"` // 评估备注：给智能体的先验上下文摘要
+	Project        string `json:"project,omitempty"`  // 该用户输入实际所属的项目/工程归属
+	Remark         string `json:"remark,omitempty"`   // 用户输入备注（对该输入的意图摘要）
 }
 
 // TaskManager 管理所有智能体任务
@@ -142,17 +150,15 @@ func (tm *TaskManager) Submit(messageID int64, sessionID, userInput string) *Tas
 	tm.tasks[messageID] = task
 	tm.mu.Unlock()
 
-	fmt.Printf("[TaskManager] 创建任务: messageID=%d (session=%s, input=%.50s...)\n", messageID, sessionID, userInput)
+	fmt.Printf("[TaskManager] 创建任务: messageID=%d (session=%s, input=%.50s...)", messageID, sessionID, userInput)
 
 	// LLM 评估：是否与当前运行中的任务属于同一项目
 	eval, err := tm.evaluate(task)
 	if err != nil {
-		// 评估失败，默认排队依赖最早运行的任务（等待最早完成的即可解除）
 		fmt.Printf("[TaskManager] 任务 %d 评估失败: %v，默认排队\n", messageID, err)
 		runningTasks := tm.GetRunningTasks()
 		var depMessage int64
 		if len(runningTasks) > 0 {
-			// 取最早运行的任务（CreatedAt 最早）
 			earliest := runningTasks[0]
 			for _, rt := range runningTasks[1:] {
 				if rt.CreatedAt.Before(earliest.CreatedAt) {
@@ -162,14 +168,24 @@ func (tm *TaskManager) Submit(messageID int64, sessionID, userInput string) *Tas
 			depMessage = earliest.MessageID
 		}
 		tm.mu.Lock()
-		task.State = TaskStateQueued
-		task.DependsOn = depMessage
+		// 兜底：LLM 不可用时也要给出真实项目归属与备注
+		fbProject := inferProjectFromText(userInput)
+		if fbProject == "" {
+			fbProject = "未确定"
+		}
+		fbRemark := summarizeRemark(userInput)
+		task.Evaluation = fmt.Sprintf("评估失败，默认排队: %s", err)
+		task.ProjectGroup = fbProject
+		task.Remark = fbRemark
+		persistProjectRemark(messageID, task.ProjectGroup, task.Remark)
 		tm.mu.Unlock()
 		return &TaskSubmitResult{
 			MessageID:        messageID,
 			State:            TaskStateQueued,
 			DependsOnMessage: depMessage,
 			Evaluation:       fmt.Sprintf("评估失败，默认排队: %s", err),
+			Project:          fbProject,
+			Remark:           fbRemark,
 		}
 	}
 
@@ -179,6 +195,10 @@ func (tm *TaskManager) Submit(messageID int64, sessionID, userInput string) *Tas
 		task.State = TaskStateQueued
 		task.DependsOn = eval.RunningMessage
 		task.EvalNote = eval.EvalNote
+		task.ProjectGroup = eval.Project
+		task.Remark = eval.Remark
+		persistProjectRemark(messageID, task.ProjectGroup, task.Remark)
+		task.Evaluation = evalSummary(eval)
 		tm.mu.Unlock()
 
 		fmt.Printf("[TaskManager] 任务 %d 排队等待 %d（%s）\n", messageID, eval.RunningMessage, eval.Reason)
@@ -187,8 +207,10 @@ func (tm *TaskManager) Submit(messageID int64, sessionID, userInput string) *Tas
 			MessageID:        messageID,
 			State:            TaskStateQueued,
 			DependsOnMessage: eval.RunningMessage,
-			Evaluation:       eval.Reason,
+			Evaluation:       evalSummary(eval),
 			EvalNote:         eval.EvalNote,
+			Project:          eval.Project,
+			Remark:           eval.Remark,
 		}
 	}
 
@@ -196,6 +218,10 @@ func (tm *TaskManager) Submit(messageID int64, sessionID, userInput string) *Tas
 	tm.mu.Lock()
 	task.State = TaskStateReady
 	task.EvalNote = eval.EvalNote
+	task.ProjectGroup = eval.Project
+	task.Remark = eval.Remark
+	persistProjectRemark(messageID, task.ProjectGroup, task.Remark)
+	task.Evaluation = evalSummary(eval)
 	tm.mu.Unlock()
 
 	fmt.Printf("[TaskManager] 任务 %d 就绪（%s）\n", messageID, eval.Reason)
@@ -203,23 +229,28 @@ func (tm *TaskManager) Submit(messageID int64, sessionID, userInput string) *Tas
 	return &TaskSubmitResult{
 		MessageID:  messageID,
 		State:      TaskStateReady,
-		Evaluation: eval.Reason,
+		Evaluation: evalSummary(eval),
 		EvalNote:   eval.EvalNote,
+		Project:    eval.Project,
+		Remark:     eval.Remark,
 	}
 }
 
 // SubmitWithoutEval 提交任务时跳过 LLM 评估（无运行中任务时直接就绪）
-func (tm *TaskManager) SubmitWithoutEval(messageID int64, sessionID, userInput string) {
+func (tm *TaskManager) SubmitWithoutEval(messageID int64, sessionID, userInput, project, remark string) {
 	task := &Task{
-		MessageID: messageID,
-		SessionID: sessionID,
-		UserInput: userInput,
-		State:     TaskStateReady,
-		CreatedAt: time.Now(),
+		MessageID:    messageID,
+		SessionID:    sessionID,
+		UserInput:    userInput,
+		ProjectGroup: project,
+		Remark:       remark,
+		State:        TaskStateReady,
+		CreatedAt:    time.Now(),
 	}
 	tm.mu.Lock()
 	tm.tasks[messageID] = task
 	tm.mu.Unlock()
+	persistProjectRemark(messageID, project, remark)
 	fmt.Printf("[TaskManager] 创建任务(跳过评估): messageID=%d (session=%s)\n", messageID, sessionID)
 }
 
@@ -233,6 +264,8 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 		return &EvalResult{
 			SameProject: false,
 			Reason:      "没有正在运行的任务，可以直接执行",
+			Project:     "未确定（当前无运行中任务）",
+			Remark:      task.UserInput,
 		}, nil
 	}
 
@@ -306,7 +339,7 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 
 请逐一核对每个运行中任务，判断新的请求是否与某个任务属于同一个项目工程。
 仅返回 JSON 对象，格式如下（不要包含其他内容）：
-{"sameProject": true/false, "runningMessage": 匹配的消息ID数字（多个匹配时返回最早运行的那个ID）或0, "reason": "简要说明原因（20字以内）"}`,
+{"sameProject": true/false, "runningMessage": 匹配的消息ID数字（多个匹配时返回最早运行的那个ID）或0, "project": "该用户请求实际所属的项目工程名或根目录（如 AutoX），无法确定则填 未确定", "remark": "对该用户输入的一句话备注（20字以内，概括其目的/意图）", "reason": "简要说明原因（20字以内）"}`,
 		taskList.String(), newTaskContext.String())
 
 	// 通过统一 LLM 调用方法进行评估（token 记到该任务的 eval 维度）
@@ -354,6 +387,15 @@ func (tm *TaskManager) evaluate(task *Task) (*EvalResult, error) {
 		}
 	}
 
+	// LLM 未给出时兜底：归属与备注必须落到每个输入上
+	if strings.TrimSpace(result.Project) == "" || result.Project == "未确定" {
+		if p := inferProjectFromText(task.UserInput); p != "" {
+			result.Project = p
+		}
+	}
+	if strings.TrimSpace(result.Remark) == "" {
+		result.Remark = summarizeRemark(task.UserInput)
+	}
 	fmt.Printf("[TaskManager] 评估完成: sameProject=%v, runningMessage=%d, reason=%s\n",
 		result.SameProject, result.RunningMessage, result.Reason)
 	return &result, nil
@@ -674,6 +716,8 @@ func (tm *TaskManager) toTaskInfo(t *Task) TaskInfo {
 		DependsOn:             t.DependsOn,
 		ProjectGroup:          t.ProjectGroup,
 		EvalNote:              t.EvalNote,
+		Remark:                t.Remark,
+		Evaluation:            t.Evaluation,
 		TotalRounds:           t.TotalRounds,
 		EvalPromptTokens:      t.EvalPromptTokens,
 		EvalCompletionTokens:  t.EvalCompletionTokens,
@@ -814,5 +858,111 @@ func extractToolsFromLogs(logs []dao.ExecutionLog) []string {
 func ResetIncompleteTasksOnBoot() {
 	if err := dao.ResetIncompleteTasksOnBoot(); err != nil {
 		fmt.Printf("[TaskManager] 重置中断任务状态失败: %v\n", err)
+	}
+}
+
+// evalSummary 生成评估结果文案：归属 + 备注 + 原因
+func evalSummary(e *EvalResult) string {
+	project := e.Project
+	if project == "" {
+		project = "未确定"
+	}
+	parts := []string{"归属：" + project}
+	if e.Remark != "" {
+		parts = append(parts, "备注："+e.Remark)
+	}
+	if e.Reason != "" {
+		parts = append(parts, "原因："+e.Reason)
+	}
+	return strings.Join(parts, "；")
+}
+
+// inferProjectFromText 从一段文本中提取项目归属（盘符路径）。
+// 找不到路径时返回空字符串。
+func inferProjectFromText(text string) string {
+	runes := []rune(text)
+	for i := 0; i+2 < len(runes); i++ {
+		if runes[i+1] == ':' && runes[i+2] == '\\' {
+			start := i
+			end := start
+			for end < len(runes) {
+				c := runes[end]
+				if c == ' ' || c == '\n' || c == '\t' || c == '"' || c == '，' || c == '。' || c == '；' {
+					break
+				}
+				end++
+			}
+			path := string(runes[start:end])
+			if roots := extractProjectRoots([]string{path}); len(roots) > 0 {
+				return roots[0]
+			}
+			return path
+		}
+	}
+	return ""
+}
+
+// summarizeRemark 生成用户输入备注（取首行、不超过 40 个字符）。
+func summarizeRemark(text string) string {
+	text = strings.TrimSpace(text)
+	if idx := strings.IndexAny(text, "\n"); idx >= 0 {
+		text = text[:idx]
+	}
+	runes := []rune(text)
+	if len(runes) > 40 {
+		return string(runes[:40]) + "…"
+	}
+	return text
+}
+
+// TaskProjectRemark 返回任务的项目归属与备注。
+//
+// 内存中存活的运行任务优先；任务已结束/被清理时回落到数据库，保证历史记录仍可展示。
+func TaskProjectRemark(messageID int64) (project, remark string) {
+	taskManager.mu.RLock()
+	if t, ok := taskManager.tasks[messageID]; ok && t != nil {
+		project, remark = t.ProjectGroup, t.Remark
+		taskManager.mu.RUnlock()
+		if project != "" || remark != "" {
+			return project, remark
+		}
+	} else {
+		taskManager.mu.RUnlock()
+	}
+	// 回落数据库
+	if p, r, err := dao.GetMessageProjectRemark(messageID); err == nil {
+		return p, r
+	}
+	return project, remark
+}
+
+// RegisterTestTask 仅供测试：注册一个带归属/备注的任务（模拟运行态）。
+func (tm *TaskManager) RegisterTestTask(messageID int64, sessionID, project, remark string) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	tm.tasks[messageID] = &Task{
+		MessageID:    messageID,
+		SessionID:    sessionID,
+		State:        TaskStateRunning,
+		ProjectGroup: project,
+		Remark:       remark,
+		CreatedAt:    time.Now(),
+	}
+}
+
+// UnregisterTestTask 仅供测试：移除测试任务。
+func (tm *TaskManager) UnregisterTestTask(messageID int64) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	delete(tm.tasks, messageID)
+}
+
+// persistProjectRemark 把用户输入的项目归属与备注写入数据库（供历史查询持久展示）。
+func persistProjectRemark(messageID int64, project, remark string) {
+	if messageID <= 0 {
+		return
+	}
+	if err := dao.UpdateMessageProjectRemark(messageID, project, remark); err != nil {
+		fmt.Printf("[TaskManager] 持久化归属/备注失败 messageID=%d: %v", messageID, err)
 	}
 }

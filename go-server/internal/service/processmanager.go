@@ -15,8 +15,7 @@ import (
 	"github.com/AutoX/go-server/internal/proc"
 )
 
-// processLogLimit 日志环形缓冲保留的最大行数
-const processLogLimit = 300
+// 进程日志不再做内存环形缓冲截断：完整日志同时写入内存快照与数据库
 
 // runningProcess 记录一个正在运行的进程句柄与日志
 type runningProcess struct {
@@ -32,9 +31,6 @@ type runningProcess struct {
 func (rp *runningProcess) append(stream, line string) {
 	rp.mu.Lock()
 	rp.logs = append(rp.logs, line)
-	if len(rp.logs) > processLogLimit {
-		rp.logs = rp.logs[len(rp.logs)-processLogLimit:]
-	}
 	rp.mu.Unlock()
 
 	// 落库失败不影响进程运行，仅打印告警
