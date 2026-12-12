@@ -238,6 +238,12 @@ func (a *StreamStepAccumulator) consumeLine(line string, hasNewline bool) {
 				a.allTextBuf.WriteByte('\n')
 				return
 			}
+			// 进入 step fence 之前，先把已经累积的普通文本作为一次 think 推送出去。
+			// 否则所有文本会一直攒到流结束才 emit，事件顺序变成
+			// 「工具 → 工具 → 思考」，而不是「思考 → 工具 → 思考 → 工具」。
+			if isStepLang(lang) {
+				a.emitAggregatedText()
+			}
 			a.inFence = true
 			a.fenceLang = lang
 			a.fenceBuf.Reset()
@@ -259,6 +265,11 @@ func (a *StreamStepAccumulator) consumeLine(line string, hasNewline bool) {
 		a.closeFence()
 		if !jsonIsClose {
 			// Markdown 中连续的 fence 开启行表示关闭上一个并开始下一个。
+			// 与上面的开启逻辑保持一致：若下一个 fence 是 step，
+			// 先把上一个 fence 产生的普通文本 flush 掉，保证 think 在工具之前。
+			if isStepLang(jsonLang) {
+				a.emitAggregatedText()
+			}
 			a.inFence = true
 			a.fenceLang = jsonLang
 			a.fenceBuf.Reset()
@@ -271,12 +282,16 @@ func (a *StreamStepAccumulator) consumeLine(line string, hasNewline bool) {
 	a.fenceBuf.WriteByte('\n')
 }
 
+// isStepLang 判断 fence 语言标记是否为 step（大小写不敏感）。
+func isStepLang(lang string) bool {
+	return strings.EqualFold(strings.TrimSpace(lang), "step")
+}
+
 // closeFence 关闭当前 fence：step 块立即执行，其他代码块作为普通文本聚合。
 func (a *StreamStepAccumulator) closeFence() {
 	raw := strings.TrimSpace(a.fenceBuf.String())
-	isStep := strings.EqualFold(strings.TrimSpace(a.fenceLang), "step")
 
-	if isStep {
+	if isStepLang(a.fenceLang) {
 		if raw != "" {
 			var steps []ParsedStep
 			if errMsg := tryPushStep(raw, &steps); errMsg != "" {

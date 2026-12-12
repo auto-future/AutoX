@@ -36,29 +36,41 @@
 
             <!-- 第二行：状态（左）+ 时间（右），两端对齐 -->
             <div class="item-meta">
-              <span class="meta-state">
-                <a-tag v-if="item.state === 'running'" color="processing" class="state-tag">运行中</a-tag>
-                <a-tag v-else-if="item.state === 'evaluating'" color="blue" class="state-tag">评估中</a-tag>
-                <a-tag v-else-if="item.state === 'waiting'" color="orange" class="state-tag">等待中</a-tag>
-                <a-tag v-else-if="item.state === 'failed'" color="error" class="state-tag">失败</a-tag>
-                <a-tag v-else-if="item.hasStopped" color="default" class="state-tag">已停止</a-tag>
-                <a-tag v-else-if="item.hasExecution || item.state === 'done'" color="green" class="state-tag">已执行</a-tag>
+              <span class="meta-left">
+                <span class="meta-state">
+                  <a-tag v-if="item.state === 'running'" color="processing" class="state-tag">运行中</a-tag>
+                  <a-tag v-else-if="item.state === 'evaluating'" color="blue" class="state-tag">评估中</a-tag>
+                  <a-tag v-else-if="item.state === 'waiting'" color="orange" class="state-tag">等待中</a-tag>
+                  <a-tag v-else-if="item.state === 'failed'" color="error" class="state-tag">失败</a-tag>
+                  <a-tag v-else-if="item.hasStopped" color="default" class="state-tag">已停止</a-tag>
+                  <a-tag v-else-if="item.hasExecution || item.state === 'done'" color="green" class="state-tag">已执行</a-tag>
+                </span>
+
+                <!-- 归属 / 备注：收进一个说明图标，悬停或点击才展开 -->
+                <a-popover
+                  v-if="item.project || item.remark"
+                  trigger="hover"
+                  placement="bottomLeft"
+                  overlay-class-name="session-tags-popover"
+                >
+                  <template #content>
+                    <div class="session-tags-popover-content" @click.stop>
+                      <div v-if="item.project" class="stp-row stp-project">
+                        <span class="stp-label">📁 归属</span>
+                        <span class="stp-value">{{ item.project }}</span>
+                      </div>
+                      <div v-if="item.remark" class="stp-row stp-remark">
+                        <span class="stp-label">📝 备注</span>
+                        <span class="stp-value">{{ item.remark }}</span>
+                      </div>
+                    </div>
+                  </template>
+                  <span class="meta-info-icon" title="归属 / 备注" @click.stop>
+                    <InfoCircleOutlined />
+                  </span>
+                </a-popover>
               </span>
               <span class="user-message-time" :title="formatFullTime(item.createdAt)">{{ formatFullTime(item.createdAt) }}</span>
-            </div>
-
-            <!-- 第三、四行：归属 / 备注各自独占一行，长文本自动换行 -->
-            <div v-if="item.project || item.remark" class="item-tags">
-              <div v-if="item.project" class="eval-chip project" :title="`所属项目: ${item.project}`">
-                <span class="chip-icon">📁</span>
-                <span class="chip-label">归属</span>
-                <span class="chip-value">{{ item.project }}</span>
-              </div>
-              <div v-if="item.remark" class="eval-chip remark" :title="`备注: ${item.remark}`">
-                <span class="chip-icon">📝</span>
-                <span class="chip-label">备注</span>
-                <span class="chip-value">{{ item.remark }}</span>
-              </div>
             </div>
 
             <!-- 停止按钮 -->
@@ -81,7 +93,7 @@
 </template>
 
 <script setup lang="ts">
-import { BarChartOutlined, CopyOutlined, DeleteOutlined } from '@ant-design/icons-vue'
+import { BarChartOutlined, CopyOutlined, DeleteOutlined, InfoCircleOutlined } from '@ant-design/icons-vue'
 import type { UserMessageItem } from '@/types/chat'
 import { formatAbsoluteTime } from '@/utils/timeFormat'
 
@@ -323,56 +335,70 @@ function formatFullTime(timeStr: string): string {
   padding: 0 6px;
 }
 
-/* 归属 / 备注：纵向逐条整行展示，长文本自动换行，绝不横向挤压 */
-.item-tags {
+/* 归属 / 备注：收进说明图标，内容在 popover 中展开 */
+.meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.meta-info-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  font-size: 12px;
+  line-height: 1;
+  color: #bfbfbf;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.meta-info-icon:hover {
+  color: #1677ff;
+  background: #e6f4ff;
+}
+
+/* popover 内容渲染到 body（脱离 scoped 作用域），必须用 :global 定义 */
+:global(.session-tags-popover .ant-popover-inner-content) {
+  padding: 8px 10px;
+}
+:global(.session-tags-popover-content) {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed #f0f0f0;
+  gap: 6px;
+  max-width: 300px;
+  font-size: 12px;
+  line-height: 17px;
 }
-.eval-chip {
+:global(.session-tags-popover-content .stp-row) {
   display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 3px 8px;
-  font-size: 11px;
-  line-height: 16px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px;
   border-radius: 6px;
-  /* 允许长内容换行，不再截断成省略号 */
   white-space: normal;
   word-break: break-word;
   overflow-wrap: anywhere;
 }
-.chip-icon {
-  flex-shrink: 0;
-  line-height: 16px;
-}
-.chip-label {
-  flex-shrink: 0;
+:global(.session-tags-popover-content .stp-label) {
   font-weight: 600;
-  line-height: 16px;
-  opacity: 0.85;
+  font-size: 11px;
+  opacity: 0.9;
 }
-.chip-label::after {
-  content: '：';
+:global(.session-tags-popover-content .stp-value) {
+  white-space: pre-wrap;
 }
-.chip-value {
-  flex: 1;
-  min-width: 0;
-  line-height: 16px;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-.eval-chip.project {
+:global(.session-tags-popover-content .stp-project) {
   color: #1d39c4;
   background: #f0f5ff;
   border: 1px solid #adc6ff;
 }
-.eval-chip.remark {
+:global(.session-tags-popover-content .stp-remark) {
   color: #874d00;
   background: #fffbe6;
   border: 1px solid #ffe58f;

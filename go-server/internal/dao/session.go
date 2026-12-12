@@ -680,6 +680,48 @@ func GetPreviousStepInfo(sessionID string, userMessageID int64, limit int) strin
 	b.WriteString("请继续执行之前的任务，不要重复上述已完成的操作。")
 	return b.String()
 }
+// GetIncompleteAssistantMessage 查找某条用户消息下「未完成」的助手消息。
+//
+// 用途：服务重启恢复执行时，应复用宕机前那条未跑完的助手消息，继续在其下追加步骤，
+// 而不是每次恢复都新建一条助手消息。否则同一条用户输入会散落 A1/A2/A3… 多条助手消息，
+// 前端只绑定最新一条，导致「恢复后的步骤看不到宕机前的步骤」。
+//
+// 判定「未完成」：该助手消息没有任何 done / final_text / stopped 终止事件。
+// 若最近一条助手消息已带终止事件（正常结束或用户主动停止），说明这轮已结束，返回 0（调用方应新建）。
+//
+// 返回：可复用的助手消息 ID；无则不返回 0。
+func GetIncompleteAssistantMessage(sessionID string, userMessageID int64) int64 {
+	if sessionID == "" || userMessageID <= 0 {
+		return 0
+	}
+	d := db.MustGet()
+
+	// 取该用户消息下最新一条助手消息
+	var assistantID int64
+	err := d.QueryRow(`SELECT id FROM chat_messages
+		WHERE session_id = ? AND parent_id = ? AND role = 'assistant'
+		ORDER BY id DESC LIMIT 1`, sessionID, userMessageID).Scan(&assistantID)
+	if err != nil {
+		return 0
+	}
+
+	// 该助手消息是否已有终止事件
+	var exists int
+	err = d.QueryRow(`SELECT 1 FROM execution_logs
+		WHERE session_id = ? AND message_id = ?
+		  AND event_type IN ('done', 'final_text', 'stopped') LIMIT 1`,
+		sessionID, assistantID).Scan(&exists)
+	if err == nil {
+		// 已有终止事件，说明这轮已结束，不能复用
+		return 0
+	}
+	if err != sql.ErrNoRows {
+		return 0
+	}
+
+	// 无终止事件：这是被中断的助手消息，可复用
+	return assistantID
+}
 
 // ==================== 附件管理 ====================
 
@@ -944,10 +986,31 @@ func GetSessionExecutionLogs(sessionID string) ([]ExecutionLog, error) {
 // GetExecutionLogsByMessage 获取指定消息的执行日志明细（历史回看"查看推理过程"按需加载）
 func GetExecutionLogsByMessage(sessionID string, messageID int64) ([]ExecutionLog, error) {
 	d := db.MustGet()
-	rows, err := d.Query(`SELECT id, message_id, event_type, round, content, tool_name, tool_args, description,
-		status, result, error, total_rounds, started_at, completed_at, created_at,
-		result_stored, result_summary, result_keywords, result_files, result_meta
-		FROM execution_logs WHERE session_id = ? AND message_id = ? ORDER BY id ASC`, sessionID, messageID)
+
+	// 恢复执行兼容：同一条用户输入可能因历史原因散落多条未完成的助手消息（M1/M2/M3…）。
+	// 前端只绑定最新一条，若只按单条 message_id 查询，会看不到更早碎片里的步骤。
+	// 这里在同一父用户消息下、且有多条助手消息时，合并返回全部助手消息的执行日志（按 id 升序），
+	// 保证步骤连续展示。parent_id 缺失（旧数据）时退化为只查单条，避免误合并。
+	var parentID int64
+	_ = d.QueryRow(`SELECT COALESCE(parent_id, 0) FROM chat_messages WHERE id = ? AND session_id = ? AND role = 'assistant'`,
+		messageID, sessionID).Scan(&parentID)
+
+	var rows *sql.Rows
+	var err error
+	if parentID > 0 {
+		rows, err = d.Query(`SELECT id, message_id, event_type, round, content, tool_name, tool_args, description,
+			status, result, error, total_rounds, started_at, completed_at, created_at,
+			result_stored, result_summary, result_keywords, result_files, result_meta
+			FROM execution_logs
+			WHERE session_id = ? AND message_id IN (
+				SELECT id FROM chat_messages WHERE session_id = ? AND role = 'assistant' AND parent_id = ?
+			) ORDER BY id ASC`, sessionID, sessionID, parentID)
+	} else {
+		rows, err = d.Query(`SELECT id, message_id, event_type, round, content, tool_name, tool_args, description,
+			status, result, error, total_rounds, started_at, completed_at, created_at,
+			result_stored, result_summary, result_keywords, result_files, result_meta
+			FROM execution_logs WHERE session_id = ? AND message_id = ? ORDER BY id ASC`, sessionID, messageID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1532,4 +1595,218 @@ func GetMessageProjectRemark(messageID int64) (project, remark string, err error
 		return "", "", err
 	}
 	return p.String, r.String, nil
+}
+
+// SearchAcrossSessions 跨会话检索「其他用户输入」的历史（供 searchMemory cross_session=true / scope=history 使用）。
+// 与 SearchChatUnified 的区别：
+//   - 检索的是除 excludeSessionID 之外的所有会话，用于复用历史经验；
+//   - 消息侧只取 role='user'（用户输入），不返回其他会话的助手回复，减少噪声；
+//   - 步骤侧取 execution_logs 中其他会话的记录（think/action/observation/tool_result 等）。
+// excludeSessionID 为空时，不排除任何会话。
+func SearchAcrossSessions(query, excludeSessionID string, limit int) ([]ChatMessageHit, []StepHit, error) {
+	keywords := SplitKeywords(query)
+	if len(keywords) == 0 {
+		return nil, nil, nil
+	}
+	msgs := searchUserMsgsAcrossSessions(keywords, excludeSessionID, limit)
+	steps := searchStepsAcrossSessions(keywords, excludeSessionID, limit)
+	return msgs, steps, nil
+}
+
+// searchUserMsgsAcrossSessions 跨会话检索 role='user' 的消息，按关键词打分排序。
+func searchUserMsgsAcrossSessions(keywords []string, excludeSessionID string, limit int) []ChatMessageHit {
+	if len(keywords) == 0 {
+		return nil
+	}
+	d := db.MustGet()
+
+	sqlStr := "SELECT id, session_id, role, content, created_at FROM chat_messages WHERE role = 'user' AND content != ''"
+	args := []any{}
+	if excludeSessionID != "" {
+		sqlStr += " AND session_id != ?"
+		args = append(args, excludeSessionID)
+	}
+	sqlStr += " AND ("
+	for i, kw := range keywords {
+		if i > 0 {
+			sqlStr += " OR "
+		}
+		sqlStr += "content LIKE ?"
+		args = append(args, "%"+kw+"%")
+	}
+	sqlStr += ") ORDER BY id DESC LIMIT ?"
+	args = append(args, limitFactor(limit))
+
+	rows, err := d.Query(sqlStr, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	all := []ChatMessageHit{}
+	for rows.Next() {
+		var h ChatMessageHit
+		var content sql.NullString
+		if err := rows.Scan(&h.MessageID, &h.SessionID, &h.Role, &content, &h.CreatedAt); err != nil {
+			continue
+		}
+		if content.Valid {
+			h.Content = content.String
+		}
+		all = append(all, h)
+	}
+
+	for i := range all {
+		all[i].Score = scoreText(all[i].Content, keywords)
+	}
+	matched := []ChatMessageHit{}
+	for _, h := range all {
+		if h.Score > 0 {
+			matched = append(matched, h)
+		}
+	}
+	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].Score != matched[j].Score {
+			return matched[i].Score > matched[j].Score
+		}
+		return matched[i].MessageID > matched[j].MessageID
+	})
+	if limit > 0 && len(matched) > limit {
+		matched = matched[:limit]
+	}
+	return matched
+}
+
+// searchStepsAcrossSessions 跨会话检索 execution_logs（其他会话的执行步骤历史）。
+func searchStepsAcrossSessions(keywords []string, excludeSessionID string, limit int) []StepHit {
+	if len(keywords) == 0 {
+		return nil
+	}
+	d := db.MustGet()
+
+	sqlStr := `SELECT id, session_id, message_id, event_type, round, content, tool_name, tool_args,
+		result, error, created_at,
+		result_stored, result_summary, result_keywords, result_files, result_meta
+		FROM execution_logs WHERE 1 = 1`
+	args := []any{}
+	if excludeSessionID != "" {
+		sqlStr += " AND (session_id IS NULL OR session_id != ?)"
+		args = append(args, excludeSessionID)
+	}
+	sqlStr += " AND ("
+	for i, kw := range keywords {
+		if i > 0 {
+			sqlStr += " OR "
+		}
+		sqlStr += "(content LIKE ? OR tool_name LIKE ? OR result LIKE ? OR tool_args LIKE ?)"
+		like := "%" + kw + "%"
+		args = append(args, like, like, like, like)
+	}
+	sqlStr += ") ORDER BY id DESC LIMIT ?"
+	args = append(args, limitFactor(limit))
+
+	rows, err := d.Query(sqlStr, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	all := []StepHit{}
+	for rows.Next() {
+		var h StepHit
+		var messageID sql.NullInt64
+		var sessionIDCol, content, toolName, toolArgs, result, errText sql.NullString
+		var resultStored sql.NullInt64
+		var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
+		if err := rows.Scan(&h.ID, &sessionIDCol, &messageID, &h.EventType, &h.Round, &content, &toolName,
+			&toolArgs, &result, &errText, &h.CreatedAt,
+			&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta); err != nil {
+			continue
+		}
+		if sessionIDCol.Valid {
+			h.SessionID = sessionIDCol.String
+		}
+		if messageID.Valid {
+			h.MessageID = messageID.Int64
+		}
+		if content.Valid {
+			h.Content = content.String
+		}
+		if toolName.Valid {
+			h.ToolName = toolName.String
+		}
+		if toolArgs.Valid {
+			h.ToolArgs = toolArgs.String
+		}
+		if result.Valid {
+			h.Result = result.String
+		}
+		if errText.Valid {
+			h.Error = errText.String
+		}
+		if resultStored.Valid {
+			v := resultStored.Int64 != 0
+			h.ResultStored = &v
+		}
+		if resultSummary.Valid {
+			h.ResultSummary = resultSummary.String
+		}
+		if resultKeywords.Valid {
+			h.ResultKeywords = resultKeywords.String
+		}
+		if resultFiles.Valid {
+			h.ResultFiles = resultFiles.String
+		}
+		if resultMeta.Valid {
+			h.ResultMeta = resultMeta.String
+		}
+		all = append(all, h)
+	}
+
+	for i := range all {
+		text := all[i].Content + " " + all[i].ToolName + " " + all[i].ToolArgs + " " + all[i].Result + " " + all[i].ResultSummary
+		all[i].Score = scoreText(text, keywords)
+	}
+	matched := []StepHit{}
+	for _, h := range all {
+		if h.Score > 0 {
+			matched = append(matched, h)
+		}
+	}
+	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].Score != matched[j].Score {
+			return matched[i].Score > matched[j].Score
+		}
+		return matched[i].ID > matched[j].ID
+	})
+	if limit > 0 && len(matched) > limit {
+		matched = matched[:limit]
+	}
+	return matched
+}
+
+// limitFactor SQL 预取条数（多取一些供关键词打分后截断）。
+func limitFactor(limit int) int {
+	if limit <= 0 {
+		return 50
+	}
+	return limit * 4
+}
+
+// scoreText 按关键词命中情况给文本打分（与 searchMsgs 的规则保持一致）。
+func scoreText(text string, keywords []string) int {
+	lower := strings.ToLower(text)
+	score := 0
+	for _, kw := range keywords {
+		if !strings.Contains(lower, kw) {
+			continue
+		}
+		score += utf8.RuneCountInString(kw) * 2
+		count := strings.Count(lower, kw)
+		if count > 5 {
+			count = 5
+		}
+		score += count
+	}
+	return score
 }

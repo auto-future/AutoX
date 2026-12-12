@@ -70,6 +70,10 @@ func handleSearchMemory(args map[string]any, sessionID string) (string, error) {
 
 	includeCurrent := boolVal(args, "current")
 
+	// crossSession=true 时，chat 改为检索「其他会话的历史用户输入步骤」（排除当前会话），
+	// 从而把「本对话历史」与「历史会话经验」明确区分开。
+	crossSession := boolVal(args, "cross_session")
+
 	// 候选量：当前页所需 + 冗余，保证翻页时下层仍有足够结果可切。
 	cand := offset + limit + searchCandidatePad
 
@@ -77,7 +81,13 @@ func handleSearchMemory(args map[string]any, sessionID string) (string, error) {
 	var items []searchItem
 	switch scope {
 	case "chat":
-		items = collectChat(query, sessionID, cand, includeCurrent)
+		if crossSession {
+			items = collectHistory(query, sessionID, cand)
+		} else {
+			items = collectChat(query, sessionID, cand, includeCurrent)
+		}
+	case "history":
+		items = collectHistory(query, sessionID, cand)
 	case "tools":
 		items = collectTools(query, cand)
 	case "servers":
@@ -90,19 +100,23 @@ func handleSearchMemory(args map[string]any, sessionID string) (string, error) {
 		items = append(items, collectDatabases(query, cand)...)
 		items = append(items, collectTools(query, cand)...)
 	default:
-		return fmt.Sprintf("未知的搜索范围: %s（可选：all / chat / tools / servers / databases）", scope), nil
+		return fmt.Sprintf("未知的搜索范围: %s（可选：all / chat / history / tools / servers / databases）", scope), nil
 	}
 
 	if len(items) == 0 {
 		scopeDesc := map[string]string{
 			"all":       "全部范围",
-			"chat":      "历史对话",
+			"chat":      "当前对话历史",
+			"history":   "其他会话的步骤历史",
 			"tools":     "可用工具",
 			"servers":   "服务器",
 			"databases": "数据库连接",
 		}[scope]
 		if scope == "chat" && includeCurrent {
-			scopeDesc = "对话"
+			scopeDesc = "当前对话（含本次执行步骤）"
+		}
+		if scope == "chat" && crossSession {
+			scopeDesc = "其他会话的步骤历史"
 		}
 		return fmt.Sprintf("在%s中未找到与 %q 相关的内容。", scopeDesc, query), nil
 	}
@@ -580,4 +594,87 @@ func decodeToolResultMeta(raw string) *service.ToolResultMeta {
 		return nil
 	}
 	return &meta
+}
+
+// collectHistory 检索「其他会话」的历史用户输入与执行步骤（跨会话，排除当前会话）。
+// 与 collectChat（只查当前对话）严格区分：这里是历史经验复用。
+func collectHistory(query, sessionID string, cand int) []searchItem {
+	msgs, steps, err := dao.SearchAcrossSessions(query, sessionID, cand)
+	if err != nil {
+		return []searchItem{{
+			Scope:  "history",
+			Header: "搜索历史会话失败: " + err.Error(),
+		}}
+	}
+
+	items := make([]searchItem, 0, len(msgs)+len(steps))
+
+	for _, m := range msgs {
+		items = append(items, searchItem{
+			Scope:  "history",
+			Header: fmt.Sprintf("历史用户输入 · 会话 %s · 消息 %d (%s)", shortSessionID(m.SessionID), m.MessageID, m.CreatedAt),
+			Body:   m.Content,
+		})
+	}
+
+	stepLabel := func(t string) string {
+		switch t {
+		case "think":
+			return "思考"
+		case "action":
+			return "行动"
+		case "observation":
+			return "观察"
+		case "error":
+			return "错误"
+		case "tool_result":
+			return "工具结果"
+		case "final_text":
+			return "最终结果"
+		default:
+			return "事件"
+		}
+	}
+	for _, s := range steps {
+		var body strings.Builder
+		if s.ToolName != "" {
+			fmt.Fprintf(&body, "工具: %s\n", s.ToolName)
+		}
+		if s.ToolArgs != "" {
+			fmt.Fprintf(&body, "参数: %s\n", s.ToolArgs)
+		}
+		if s.Content != "" {
+			fmt.Fprintf(&body, "内容: %s\n", s.Content)
+		}
+		if s.ResultSummary != "" {
+			fmt.Fprintf(&body, "结果摘要: %s\n", s.ResultSummary)
+		}
+		if s.Result != "" {
+			fmt.Fprintf(&body, "结果: %s\n", s.Result)
+		}
+		if s.Error != "" {
+			fmt.Fprintf(&body, "错误: %s\n", s.Error)
+		}
+		items = append(items, searchItem{
+			Scope:  "history",
+			Header: fmt.Sprintf("历史步骤 · %s · 会话 %s · 第 %d 轮 (%s)", stepLabel(s.EventType), shortSessionID(s.SessionID), s.Round, s.CreatedAt),
+			Body:   body.String(),
+		})
+	}
+
+	if len(items) == 0 {
+		return []searchItem{{
+			Scope:  "history",
+			Header: fmt.Sprintf("未在其他会话中找到与 %q 相关的历史步骤。", query),
+		}}
+	}
+	return items
+}
+
+// shortSessionID 会话 ID 过长时截断展示，便于结果中区分来源会话。
+func shortSessionID(id string) string {
+	if len(id) <= 12 {
+		return id
+	}
+	return id[:12] + "…"
 }

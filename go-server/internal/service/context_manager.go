@@ -24,8 +24,10 @@ const (
 	// ContextTriggerRatio 触发压缩的阈值比例
 	ContextTriggerRatio = 0.8
 
-	// KeepRecentStepGroups 归档时保留的最近步骤组数（一组 = 一条 assistant 消息 + 其后的 tool 消息）
-	KeepRecentStepGroups = 6
+	// KeepRecentMessages 归档时保留的最近对话记录条数（按消息条数计，只保留最近 10 条）
+	// 说明：为避免携带冗长的历史上下文浪费 token，压缩时最多保留最近 10 条消息；
+	// 更早的内容已持久化到 execution_logs，可通过 searchMemory(scope: chat) 检索。
+	KeepRecentMessages = 10
 
 	// MaxSingleMessageChars 单条消息内容的最大字符数（约 15000 token）
 	// 超过则截断，完整内容已在 execution_logs 中，可通过 searchMemory(scope: chat) 检索
@@ -34,8 +36,8 @@ const (
 	// MaxToolResultChars 工具返回结果的最大字符数（约 10000 token）
 	MaxToolResultChars = 40000
 
-	// MinKeepGroups 归档循环的下限：至少保留 1 组（当前轮）
-	MinKeepGroups = 1
+	// MinKeepMessages 归档循环的下限：至少保留最近 1 条消息（当前轮）
+	MinKeepMessages = 1
 )
 
 // contextTriggerTokens 触发压缩的 token 阈值
@@ -156,28 +158,44 @@ type archiveResult struct {
 	LastArchivedRound int
 }
 
-// archiveOldSteps 归档早期步骤：按 assistant 消息分组，保留最近 keepGroups 组，
-// 其余从 working 中移除（这些步骤已持久化到 execution_logs，可通过 searchMemory(scope: chat) 检索）
-func archiveOldSteps(msgs []ChatMessage, keepGroups int) ([]ChatMessage, archiveResult) {
-	res := archiveResult{}
-	if keepGroups < MinKeepGroups {
-		keepGroups = MinKeepGroups
+// safeKeepStart 计算「保留最近 maxMessages 条对话记录」的安全切点下标。
+//
+// 之所以需要「安全」，是因为 LLM 协议要求 assistant(tool_calls) 消息与其对应的
+// tool 响应消息必须成组出现，绝不能在两者之间切开。因此从尾部倒数 maxMessages
+// 条后，若切点落在 tool 消息上，则继续向前回溯到发出该工具调用的 assistant 消息。
+func safeKeepStart(msgs []ChatMessage, maxMessages int) int {
+	if maxMessages <= 0 {
+		maxMessages = MinKeepMessages
 	}
+	n := len(msgs)
+	start := n - maxMessages
+	if start <= 0 {
+		return 0
+	}
+	// 切点落在 tool 消息上 → 向前回溯到对应的 assistant 消息，保证工具调用链完整
+	for start > 0 && msgs[start].Role == "tool" {
+		start--
+	}
+	return start
+}
 
-	// 找出所有 assistant 消息的下标（每组起点）
-	assistantIdxs := []int{}
-	for i, m := range msgs {
-		if m.Role == "assistant" {
-			assistantIdxs = append(assistantIdxs, i)
-		}
+// archiveOldSteps 归档早期步骤：只保留最近 keepMessages 条对话记录，
+// 其余从 working 中移除（这些步骤已持久化到 execution_logs，可通过 searchMemory(scope: chat) 检索）
+func archiveOldSteps(msgs []ChatMessage, keepMessages int) ([]ChatMessage, archiveResult) {
+	res := archiveResult{}
+	if keepMessages < MinKeepMessages {
+		keepMessages = MinKeepMessages
 	}
-	if len(assistantIdxs) <= keepGroups {
+	if len(msgs) <= keepMessages {
 		return msgs, res
 	}
 
-	removeGroups := len(assistantIdxs) - keepGroups
-	startIdx := assistantIdxs[0]
-	endIdx := assistantIdxs[removeGroups] // 保留区起点
+	// 保留开头的 system 消息（系统提示词必须始终存在），归档区间从其后开始
+	startIdx := 0
+	for startIdx < len(msgs) && msgs[startIdx].Role == "system" {
+		startIdx++
+	}
+	endIdx := safeKeepStart(msgs, keepMessages) // 保留区起点
 	if endIdx <= startIdx {
 		return msgs, res
 	}
@@ -251,7 +269,7 @@ type CompressResult struct {
 //
 // 压缩策略（逐级加强，直到低于阈值）：
 //  1. 单条消息截断（> MaxSingleMessageChars）
-//  2. 循环归档早期步骤，保留组数 6 → 4 → 2 → 1
+//  2. 循环归档早期步骤，仅保留最近 10 条对话记录（10 → 6 → 4 → 2 条）
 //  3. 仍超限：对剩余最大的 tool 消息做激进截断
 //  4. 仍超限：截断 system prompt 中的知识库检索结果
 func EnsureContextWithinLimit(working []ChatMessage, tools []ToolSpec,
@@ -290,8 +308,9 @@ func EnsureContextWithinLimit(working []ChatMessage, tools []ToolSpec,
 		fmt.Printf("[Context] ✂ 截断 %d 条超长消息\n", res.TruncatedMsgs)
 	}
 
-	// ── 第 2 步：循环归档，保留组数逐级递减 ──
-	for _, keep := range []int{KeepRecentStepGroups, 4, 2, MinKeepGroups} {
+	// ── 第 2 步：循环归档，仅保留最近 N 条对话记录（条数逐级递减）──
+	// 保留条数逐级递减：最近 10 条 → 6 条 → 4 条 → 2 条
+	for _, keep := range []int{KeepRecentMessages, 6, 4, 2} {
 		if EstimateMessagesTokens(working) <= budget {
 			break
 		}
@@ -302,7 +321,7 @@ func EnsureContextWithinLimit(working []ChatMessage, tools []ToolSpec,
 		}
 		res.ArchivedCount += archived.RemovedMessages
 		res.ArchivedRound += archived.LastArchivedRound
-		fmt.Printf("[Context] 📦 归档 %d 条早期步骤（保留 %d 组，累计 %d 条）\n",
+		fmt.Printf("[Context] 📦 归档 %d 条早期步骤（仅保留最近 %d 条，累计归档 %d 条）\n",
 			archived.RemovedMessages, keep, res.ArchivedCount)
 	}
 

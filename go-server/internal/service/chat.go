@@ -118,7 +118,32 @@ func buildSystemPrompt() string {
 	return prompt
 }
 
+// 最近对话历史注入时的单条内容上限（避免历史全文占用大量 token）
+const (
+	// MaxRecentHistoryUserChars 单条历史中用户输入的字符上限
+	MaxRecentHistoryUserChars = 200
+	// MaxRecentHistoryResultChars 单条历史中助手结果的字符上限
+	MaxRecentHistoryResultChars = 500
+	// MaxRecentHistoryEntries 注入系统提示词的最近对话条数（只保留最近几条，避免浪费 token）
+	MaxRecentHistoryEntries = 5
+)
+
+// clipRunes 按 rune 截断字符串，超出时追加省略标记
+func clipRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + fmt.Sprintf("...（已省略 %d 字符）", len(r)-max)
+}
+
 // buildRecentHistory 构建最近对话历史上下文（注入系统提示词）
+//
+// 只注入最近 limit 条对话，且对每条的用户输入与结果做长度截断，
+// 避免历史内容过长浪费 token；更完整的历史可通过 searchMemory(scope: chat) 检索。
 func buildRecentHistory(sessionID string, limit int) string {
 	entries := dao.GetRecentHistory(sessionID, limit)
 	if len(entries) == 0 {
@@ -128,7 +153,10 @@ func buildRecentHistory(sessionID string, limit int) string {
 	b.WriteString("\n\n## 最近对话历史\n")
 	b.WriteString("以下是本会话中之前的对话记录，供你参考上下文（不要重复已完成的工作）：\n\n")
 	for i, e := range entries {
-		fmt.Fprintf(&b, "### 对话 %d\n- **用户**: %s\n- **结果**: %s\n\n", i+1, e.UserContent, e.Result)
+		fmt.Fprintf(&b, "### 对话 %d\n- **用户**: %s\n- **结果**: %s\n\n",
+			i+1,
+			clipRunes(e.UserContent, MaxRecentHistoryUserChars),
+			clipRunes(e.Result, MaxRecentHistoryResultChars))
 	}
 	return b.String()
 }
@@ -739,7 +767,6 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 
 	client := NewLLMClient(cfg)
 
-	taskCtx, taskCancel := context.WithCancel(context.WithoutCancel(ctx))
 
 	var toolSpecs []ToolSpec
 	if params.UseMCP {
@@ -747,7 +774,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	}
 
 	systemPrompt := buildSystemPrompt()
-	recentHistory := buildRecentHistory(params.SessionID, 5)
+	recentHistory := buildRecentHistory(params.SessionID, MaxRecentHistoryEntries)
 	if recentHistory != "" {
 		systemPrompt += recentHistory
 		fmt.Printf("[Chat Stream] ✓ 已注入最近 %d 次对话历史到系统提示词\n", strings.Count(recentHistory, "### 对话"))
@@ -782,20 +809,40 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		emptyContent := ""
 		var id int64
 		var err error
+		// 恢复执行：若该用户消息下已存在「未完成」的助手消息（宕机前中断、无 done/final_text/stopped），
+		// 复用它继续追加步骤，而不是新建一条。否则同一条用户输入会散落多条助手消息，
+		// 前端只绑定最新一条，导致「恢复后的步骤看不到宕机前的步骤」。
 		if messageID > 0 {
-			id, err = dao.CreateMessageWithParent(params.SessionID, "assistant", &emptyContent, messageID)
-		} else {
-			id, err = dao.CreateMessage(params.SessionID, "assistant", &emptyContent)
+			if reuseID := dao.GetIncompleteAssistantMessage(params.SessionID, messageID); reuseID > 0 {
+				id = reuseID
+				fmt.Printf("[Chat Stream] ↻ 复用未完成的助手消息: %d (parent=%d) — 恢复执行，继续追加步骤\n", id, messageID)
+			}
+		}
+		if id == 0 {
+			if messageID > 0 {
+				id, err = dao.CreateMessageWithParent(params.SessionID, "assistant", &emptyContent, messageID)
+				if err != nil {
+					// 兜底：外键约束（parent 消息不存在）等导致带父消息创建失败时，降级为无父消息创建，
+					// 避免 assistantMessageID 为 nil 导致后续所有步骤静默丢失。
+					fmt.Printf("[Chat Stream] ⚠ 带父消息创建助手消息失败（parent=%d）: %v，降级为无父消息创建\n", messageID, err)
+					id, err = dao.CreateMessage(params.SessionID, "assistant", &emptyContent)
+				}
+			} else {
+				id, err = dao.CreateMessage(params.SessionID, "assistant", &emptyContent)
+			}
 		}
 		if err == nil {
 			assistantMessageID = &id
-			fmt.Printf("[Chat Stream] ✓ 创建助手消息: %d (parent=%d)\n", id, messageID)
+			fmt.Printf("[Chat Stream] ✓ 助手消息就绪: %d (parent=%d)\n", id, messageID)
 			// 依赖 ID 用用户消息 ID；执行日志用助手消息 ID。这里记下映射，供后续同项目评估使用。
 			if messageID > 0 {
 				GetTaskManager().SetTaskAssistantMessageID(messageID, id)
 			}
 		} else {
+			// 连无父消息都无法创建：属于严重错误，必须让调用方感知（任务会被标记为 failed 并可重试），
+			// 而不是继续执行导致步骤全部丢失、任务完成后前端一片空白。
 			fmt.Printf("[Chat Stream] ✗ 创建助手消息失败: sessionID=%s, err=%v\n", params.SessionID, err)
+			return nil, fmt.Errorf("创建助手消息失败（步骤将无法落库）: %w", err)
 		}
 	}
 
@@ -807,6 +854,8 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 			}
 		}
 	}
+
+	taskCtx, taskCancel := context.WithCancel(context.WithoutCancel(ctx))
 
 	out := make(chan StreamEvent, 64)
 

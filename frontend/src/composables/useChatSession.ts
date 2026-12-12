@@ -2259,9 +2259,13 @@ export function useChatSession() {
       }
     }
     if (!targetMessageId) {
-      // 尝试通过 assistantMessageId 直接作为 messageId 停止（后端任务系统使用 messageId）
-      if (item.assistantMessageId && item.assistantMessageId > 0) {
-        targetMessageId = item.assistantMessageId
+      // 第三级回退：用用户消息 id 作为任务标识。
+      // 后端 TaskManager 的任务 map 以【用户消息 ID】(messageId) 为 key，
+      // 而 item.id 正是用户消息 ID、item.assistantMessageId 是助手消息 ID。
+      // 旧实现误用 assistantMessageId 作为停止目标，会导致 DELETE /tasks/{助手消息ID}
+      // 查不到任务（StopTask 返回 false），点停止毫无反应。
+      if (item.id && item.id > 0) {
+        targetMessageId = item.id
       }
     }
     if (!targetMessageId) {

@@ -53,7 +53,7 @@ func ToolSpecs() []service.ToolSpec {
 			Type: "function",
 			Function: service.FunctionDef{
 				Name:        "searchMemory",
-				Description: "多维度搜索工具，支持搜索对话与步骤、可用工具、服务器列表、数据库连接列表。通过 scope 参数指定搜索范围，默认搜索全部。结果分页返回、不截断：返回内容末尾会给出版本页信息与下一页 offset，需要完整内容时按 next offset 继续调用即可取全量。",
+				Description: "多维度搜索工具，支持搜索当前对话的历史记录、其他会话的历史步骤、可用工具、服务器列表、数据库连接列表。通过 scope 参数指定搜索范围，默认搜索全部。scope=chat 只查当前对话（本会话）；scope=history 查其他会话的历史用户输入步骤（跨会话经验复用）；也可用 cross_session=true 让 chat 走跨会话模式。两者严格区分，互不混淆。结果分页返回、不截断：返回内容末尾会给出本页信息与下一页 offset，需要完整内容时按 next offset 继续调用即可取全量。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -63,8 +63,8 @@ func ToolSpecs() []service.ToolSpec {
 						},
 						"scope": map[string]any{
 							"type":        "string",
-							"enum":        []string{"all", "chat", "tools", "servers", "databases"},
-							"description": "搜索范围：all=全部, chat=对话消息与执行步骤, tools=可用工具列表, servers=服务器列表, databases=数据库连接列表",
+							"enum":        []string{"all", "chat", "history", "tools", "servers", "databases"},
+							"description": "搜索范围：all=全部, chat=当前对话的消息与执行步骤（本会话）, history=其他会话的历史用户输入步骤（跨会话）, tools=可用工具列表, servers=服务器列表, databases=数据库连接列表",
 						},
 						"limit": map[string]any{
 							"type":        "number",
@@ -77,6 +77,10 @@ func ToolSpecs() []service.ToolSpec {
 						"current": map[string]any{
 							"type":        "boolean",
 							"description": "是否同时搜索当前用户输入的执行步骤（默认 false，仅搜索历史用户输入的步骤）。当需要回顾当前任务已执行的步骤时设为 true",
+						},
+						"cross_session": map[string]any{
+							"type":        "boolean",
+							"description": "是否改查其他会话的历史用户输入步骤（默认 false，只查当前对话）。设为 true 时与当前对话历史严格区分：只返回除本会话之外的历史会话内容",
 						},
 					},
 					"required": []string{"query"},

@@ -63,13 +63,23 @@ func TestStreamStepAccumulatorTemp_ParseStepWhenNoTrailingNewline(t *testing.T) 
 	}
 }
 
-func TestStreamStepAccumulator_NonStepCodeBlocksAggregatedIntoSingleThinkText(t *testing.T) {
+// TestStreamStepAccumulator_TextFlushedBeforeEachStep 校验「思考 -> 工具 -> 思考」的交错顺序。
+// 回归背景：旧实现把所有非 step 文本攒到流结束才一次性 emit，
+// 用户看到的顺序是「工具 -> 工具 -> 思考」，与期望的交替顺序不符。
+func TestStreamStepAccumulator_TextFlushedBeforeEachStep(t *testing.T) {
+	var seq []string
 	var steps []ParsedStep
 	var texts []string
 
 	acc := NewStreamStepAccumulator(
-		func(s ParsedStep) { steps = append(steps, s) },
-		func(s string) { texts = append(texts, s) },
+		func(s ParsedStep) {
+			steps = append(steps, s)
+			seq = append(seq, "step:"+s.Name)
+		},
+		func(s string) {
+			texts = append(texts, s)
+			seq = append(seq, "text:"+s)
+		},
 	)
 
 	stream := "先说明一下\n" +
@@ -90,22 +100,37 @@ func TestStreamStepAccumulator_NonStepCodeBlocksAggregatedIntoSingleThinkText(t 
 	if steps[0].Name != "searchMemory" {
 		t.Fatalf("step name = %q, want searchMemory", steps[0].Name)
 	}
-	if len(texts) != 1 {
-		t.Fatalf("text callbacks count = %d, want 1; texts=%q", len(texts), texts)
+
+	// 必须是「文本 -> step -> 文本」，即 text 在 step 之前 flush。
+	if len(seq) != 3 {
+		t.Fatalf("event sequence = %q, want exactly 3 events (text, step, text)", seq)
+	}
+	if !strings.HasPrefix(seq[0], "text:") {
+		t.Fatalf("first event should be text, got %q; seq=%q", seq[0], seq)
+	}
+	if seq[1] != "step:searchMemory" {
+		t.Fatalf("second event should be step:searchMemory, got %q; seq=%q", seq[1], seq)
+	}
+	if !strings.HasPrefix(seq[2], "text:") {
+		t.Fatalf("third event should be text, got %q; seq=%q", seq[2], seq)
 	}
 
-	joined := texts[0]
-	for _, want := range []string{
-		"先说明一下",
-		"```json\n{\"a\":1}\n```",
-		"再说明一下",
-		"```go\nfmt.Println(\"hello\")\n```",
-		"结束",
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("aggregated text missing %q: %q", want, joined)
+	// 第一段文本必须包含 step 之前的全部内容，且不能包含 step 之后的内容。
+	if !strings.Contains(seq[0], "先说明一下") || !strings.Contains(seq[0], "```json\n{\"a\":1}\n```") {
+		t.Fatalf("first text missing pre-step content: %q", seq[0])
+	}
+	if strings.Contains(seq[0], "再说明一下") {
+		t.Fatalf("first text must not contain post-step content: %q", seq[0])
+	}
+
+	// 第二段文本必须包含 step 之后的全部内容。
+	for _, want := range []string{"再说明一下", "```go\nfmt.Println(\"hello\")\n```", "结束"} {
+		if !strings.Contains(seq[2], want) {
+			t.Fatalf("second text missing %q: %q", want, seq[2])
 		}
 	}
+
+	joined := strings.Join(texts, "\n")
 	if strings.Contains(joined, "searchMemory") || strings.Contains(joined, "parse_error") {
 		t.Fatalf("unexpected step content leaked into text: %q", joined)
 	}
@@ -216,10 +241,17 @@ func TestStreamStepAccumulator_ThinkTextWithoutBareFenceDelimiters(t *testing.T)
 func TestStreamStepAccumulator_BareFencesBeforeEveryToolCallRemoved(t *testing.T) {
 	var steps []ParsedStep
 	var texts []string
+	var seq []string
 
 	acc := NewStreamStepAccumulator(
-		func(s ParsedStep) { steps = append(steps, s) },
-		func(s string) { texts = append(texts, s) },
+		func(s ParsedStep) {
+			steps = append(steps, s)
+			seq = append(seq, "step:"+s.Name)
+		},
+		func(s string) {
+			texts = append(texts, s)
+			seq = append(seq, "text:"+s)
+		},
 	)
 
 	// 模拟用户描述的问题：每次工具调用前模型都单独输出一行 ```。
@@ -229,6 +261,7 @@ func TestStreamStepAccumulator_BareFencesBeforeEveryToolCallRemoved(t *testing.T
 		"```step\n{\"name\":\"searchMemory\",\"input\":{\"query\":\"AutoX\"}}\n```\n" +
 		"```\n" +
 		"分析第二段\n" +
+		"```\n" +
 		"```json\n{\"ok\":true}\n```\n" +
 		"```\n" +
 		"```step\n{\"name\":\"finish_task\",\"input\":{\"output\":\"done\"}}\n```\n" +
@@ -242,11 +275,22 @@ func TestStreamStepAccumulator_BareFencesBeforeEveryToolCallRemoved(t *testing.T
 	if len(steps) != 2 {
 		t.Fatalf("steps count = %d, want 2; texts=%q", len(steps), texts)
 	}
-	if len(texts) != 1 {
-		t.Fatalf("text callbacks count = %d, want 1; texts=%q", len(texts), texts)
+	if steps[0].Name != "searchMemory" || steps[1].Name != "finish_task" {
+		t.Fatalf("unexpected step names: %q", []string{steps[0].Name, steps[1].Name})
 	}
 
-	joined := texts[0]
+	// 期望顺序：text(分析第一段) -> step(searchMemory) -> text(分析第二段 + json 块) -> step(finish_task)
+	wantSeq := []string{"text", "step:searchMemory", "text", "step:finish_task"}
+	if len(seq) != len(wantSeq) {
+		t.Fatalf("event sequence length = %d, want %d; seq=%q", len(seq), len(wantSeq), seq)
+	}
+	for i := range wantSeq {
+		if !strings.HasPrefix(seq[i], wantSeq[i]) {
+			t.Fatalf("event[%d] = %q, want prefix %q; seq=%q", i, seq[i], wantSeq[i], seq)
+		}
+	}
+
+	joined := strings.Join(texts, "\n")
 	if strings.TrimSpace(joined) == "```" {
 		t.Fatalf("think text contains only a bare fence delimiter: %q", joined)
 	}
@@ -270,7 +314,7 @@ func TestStreamStepAccumulator_BareFencesBeforeEveryToolCallRemoved(t *testing.T
 
 	for _, want := range []string{"分析第一段", "分析第二段", "```json\n{\"ok\":true}\n```"} {
 		if !strings.Contains(joined, want) {
-			t.Fatalf("aggregated text missing %q: %q", want, joined)
+			t.Fatalf("think text missing %q: %q", want, joined)
 		}
 	}
 	if strings.Contains(joined, "searchMemory") || strings.Contains(joined, "finish_task") {
