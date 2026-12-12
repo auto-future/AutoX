@@ -328,15 +328,12 @@ export function useChatSession() {
         remark: (item as any).remark || '',
         createdAt: item.createdAt,
       }))
-      // 如果没有运行中的任务，waiting 项直接显示为 running（避免页面刷新后闪现 waiting）
-      const hasRunning = messageQueue.value.some(q => q.state === 'running')
-      if (!hasRunning) {
-        for (const item of messageQueue.value) {
-          if (item.state === 'waiting') {
-            item.state = 'running'
-          }
-        }
-      }
+      // 说明：这里不再把 waiting 伪造成 running。
+      // 之前为了“避免页面刷新后闪现 waiting”做了本地状态改写，结果是：
+      // 队列面板（用 messageQueue）显示成“运行中”，而对话记录列表读的是
+      // 数据库真实状态仍是“等待中”，两边不一致。
+      // 现在完全信任后端 state —— 后端 tick 每 500ms 同步真实状态，
+      // 且调度器已保证 running 任务重启后仍是 running，不会出现长时间错位。
     } catch (e) {
       console.warn('[Queue] 加载消息队列失败:', e)
     }
@@ -469,20 +466,16 @@ export function useChatSession() {
     const item = messageQueue.value.find(q => q.id === event.queueId)
     switch (event.type) {
       case 'queue_item_queued': {
-        // 评估完成，排队等待
-        // 如果没有其他运行中的任务，直接跳过 waiting 进入 running
-        const hasOtherRunning = messageQueue.value.some(q => q.id !== event.queueId && q.state === 'running')
-        const targetState = hasOtherRunning ? 'waiting' : 'running'
+        // 评估完成、已排队：状态一律按后端真实值显示为 waiting。
+        // 若后端判定可立即执行，会紧接着推 queue_item_running，由该分支切到 running。
+        // 不再在前端本地“推测”成 running，避免与后端/对话记录列表状态不一致。
         if (item) {
-          item.state = targetState
+          item.state = 'waiting'
           item.messageId = event.messageId
           item.dependsOn = event.dependsOn
           item.evaluation = event.evaluation
           item.project = (event as any).project || ''
           item.remark = (event as any).remark || ''
-        }
-        if (targetState === 'running' && event.messageId) {
-          initTaskStreamForQueueItem(item, event.messageId)
         }
         // 评估完成后用户消息已写入数据库，刷新侧边栏列表
         // 静默：队列事件是后台推送，用户此刻可能正在看步骤区。
@@ -2231,10 +2224,8 @@ export function useChatSession() {
     }
     // 停止时只从前端队列移除运行中的项，不清空整个队列（保留等待中的任务）
     messageQueue.value = messageQueue.value.filter(item => item.state !== 'running' && item.state !== 'evaluating')
-    // 等待后端停止完成后再刷新历史（确保 stopped 状态已写入数据库）
-    stopPromise.then(() => {
-      loadHistory().then(() => loadUserMessages())
-    })
+    // UI 已在上方同步停妥；后端结果异步回收，仅用于校正数据库真值（带超时、失败静默）
+    syncAfterStop(stopPromise)
   }
 
   /**
@@ -2323,9 +2314,32 @@ export function useChatSession() {
     scrollToBottom()
     message.info('已中断执行')
 
-    // 等待后端停止完成后再刷新历史（确保 stopped 状态已写入数据库）
-    stopPromise.then(() => {
-      loadHistory().then(() => loadUserMessages())
+    // UI 已在上方同步停妥；这里只把后端结果异步接回来做一次数据校正。
+    // 不阻塞、不弹错，后端慢或失败都不影响「已停止」的界面状态。
+    syncAfterStop(stopPromise)
+  }
+
+  /**
+   * 停止后的异步收尾：等待后端停止结果，然后校正一次前端数据。
+   *
+   * 【为什么需要它】
+   * 点「停止」时前端已经乐观地把界面切到「已停止」——这是用户的直接诉求：
+   * 点了就该立刻停，不能等着后端 HTTP 往返。但数据库里的 stopped 标记、
+   * 会话消息的最终归属仍需以后端为准，因此这里在结果回来后补一次刷新。
+   *
+   * 【约束】
+   *  - 带超时上限：后端若长时间无响应，也要把刷新放出去，避免界面永远停在
+   *    「乐观停止但数据未校正」的中间态；
+   *  - 失败静默：停止请求失败不影响用户已看到的停止结果，只在控制台留痕，
+   *    不弹错误提示打断操作。
+   */
+  function syncAfterStop(stopPromise: Promise<unknown>) {
+    const timeout = new Promise<void>((resolve) => setTimeout(resolve, 5000))
+    // race：任一先到即继续，保证最迟 5s 后校正一次
+    Promise.race([stopPromise.catch(() => {}), timeout]).then(() => {
+      loadHistory().then(() => loadUserMessages()).catch((e) => {
+        console.warn('[Stop] 停止后刷新历史失败:', e)
+      })
     })
   }
 

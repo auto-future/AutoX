@@ -68,7 +68,19 @@ func handleTaskGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleTaskDelete 处理 DELETE /api/tasks/{messageID}
-// 停止运行中的任务
+//
+// 【设计：同步取消 + 异步收尾】
+//
+// 前端点「停止」时只关心「现在就停」，不需要等后端把日志写库等收尾工作做完。
+// 因此这里拆成两段：
+//
+//  1. 同步段：StopTask 只做内存状态切换 + cancel()（微秒级），立刻返回 ok，
+//     前端据此立即确认停止已生效；
+//  2. 异步段：写「已停止」标记到数据库等收尾操作涉及磁盘 IO，放到 goroutine 里做，
+//     绝不阻塞 HTTP 响应。
+//
+// 返回的 ok 语义：true=确实找到并取消了任务；false=任务不存在或已结束
+// （前端据此决定是否需要提示用户，无需回滚已停止的 UI）。
 func handleTaskDelete(w http.ResponseWriter, r *http.Request) {
 	messageID, err := strconv.ParseInt(r.PathValue("messageID"), 10, 64)
 	if err != nil {
@@ -78,18 +90,29 @@ func handleTaskDelete(w http.ResponseWriter, r *http.Request) {
 
 	tm := service.GetTaskManager()
 	ok := tm.StopTask(messageID)
-	msgIDStr := fmt.Sprintf("%d", messageID)
 	if !ok {
-		ok = service.StopLiveTaskByID(msgIDStr)
+		// 兼容按 sessionID 维度登记的实时流任务（旧链路）
+		ok = service.StopLiveTaskByID(fmt.Sprintf("%d", messageID))
 	}
-	if ok {
-		if task := tm.GetTask(messageID); task != nil && task.SessionID != "" && task.MessageID > 0 {
-			if err := dao.AppendStoppedLog(task.SessionID, task.MessageID, 0); err != nil {
-				fmt.Printf("[Stop] 写入已停止标记失败: %v\n", err)
-			}
-		}
-	}
+
+	// 立即返回：前端不必等待任何收尾工作
 	writeOK(w, map[string]any{"ok": ok})
+
+	// ── 以下为异步收尾，只做数据一致性校正，不影响本次响应 ──
+	if !ok {
+		return
+	}
+	task := tm.GetTask(messageID)
+	if task == nil || task.SessionID == "" || task.MessageID <= 0 {
+		return
+	}
+	sessionID := task.SessionID
+	taskID := task.MessageID
+	go func() {
+		if err := dao.AppendStoppedLog(sessionID, taskID, 0); err != nil {
+			fmt.Printf("[Stop] 异步写入已停止标记失败: %v\n", err)
+		}
+	}()
 }
 
 // handleTaskLive 处理 GET /api/tasks/{messageID}/live

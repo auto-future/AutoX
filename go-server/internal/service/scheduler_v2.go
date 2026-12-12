@@ -44,6 +44,11 @@ type taskSchedulerV2 struct {
 	mu       sync.Mutex
 	inflight map[int64]struct{} // 正在被本调度器执行的 messageID
 
+	// evalMu 串行化“评估 + 依赖决策”这一段临界区。
+	// 必须串行，否则同一轮扫描里的多个同项目任务会并发评估、在候选清单里
+	// 只看到彼此，被判定为“互相依赖”，回写 waiting 后形成循环依赖死锁。
+	evalMu sync.Mutex
+
 	running bool
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -73,10 +78,21 @@ func StartTaskSchedulerV2() {
 	ctx := schedulerV2.ctx
 	schedulerV2.mu.Unlock()
 
-	recoverStuckItemsV2()
+	// 恢复上次残留状态，返回需要“继续执行”的 running 队列项。
+	// running 项不会被退回 waiting，否则重启后它会和等待中的同项目任务
+	// 一起重新评估、互相依赖而双双卡死（详见 prepareRecoveryV2 注释）。
+	toResume := prepareRecoveryV2()
 
 	go func() {
 		log.Printf("[SchedulerV2] 调度器已启动（tick=%v）", tickIntervalV2)
+
+		// 先把上次未完成的 running 任务重新拉起：不重新评估，直接续跑。
+		for _, it := range toResume {
+			if schedulerV2.tryAcquire(it.MessageID) {
+				go schedulerV2.resumeItem(it)
+			}
+		}
+
 		ticker := time.NewTicker(tickIntervalV2)
 		defer ticker.Stop()
 		for {
@@ -115,19 +131,41 @@ func (s *taskSchedulerV2) safeTick() {
 	s.tick()
 }
 
-// recoverStuckItemsV2 启动时把上次残留的 evaluating/running 退回 waiting。
-func recoverStuckItemsV2() {
-	for _, st := range []dao.QueueState{dao.QueueStateEvaluating, dao.QueueStateRunning} {
-		items, err := dao.ListQueueItemsByState(st)
-		if err != nil {
-			log.Printf("[SchedulerV2] 恢复 %s 队列失败: %v", st, err)
-			continue
-		}
+// prepareRecoveryV2 处理重启残留的队列状态，返回需要“继续执行”的 running 项。
+//
+// 关键修复（重启互踩 bug）：
+//
+//   - evaluating 项：它本来就没在真正执行，退回 waiting 重新评估是安全的。
+//   - running 项：**绝不能退回 waiting**。若把它退回 waiting，重启后它会和
+//     同项目的、原本就在等待中的任务一起进入 waiting 列表，被同一轮 tick
+//     并发评估；两个任务在候选里只看到彼此，会被判成“互相依赖”，
+//     写回 waiting 后形成循环依赖，直到会话里无关任务跑完依赖被清空才一起
+//     变成 running —— 这正是“重启后两个任务一起卡住、又一起运行”的成因。
+//
+// 正确做法：running 项保持 running 状态原样续跑（不重新评估），这样
+// 等待中的同项目任务在评估时能看到一个真实存在的 running 任务，按确定性
+// 规则排到它后面即可，不会再出现反向依赖。
+func prepareRecoveryV2() []dao.MessageQueueItem {
+	// evaluating → waiting（可安全重新评估）
+	if items, err := dao.ListQueueItemsByState(dao.QueueStateEvaluating); err != nil {
+		log.Printf("[SchedulerV2] 恢复 evaluating 队列失败: %v", err)
+	} else {
 		for _, item := range items {
-			log.Printf("[SchedulerV2] 恢复残留 %s 队列项 messageID=%d", st, item.MessageID)
+			log.Printf("[SchedulerV2] 恢复残留 evaluating 队列项 messageID=%d → waiting", item.MessageID)
 			_ = dao.UpdateMessageState(item.MessageID, dao.QueueStateWaiting)
 		}
 	}
+
+	// running → 保持 running，收集起来稍后续跑
+	running, err := dao.ListQueueItemsByState(dao.QueueStateRunning)
+	if err != nil {
+		log.Printf("[SchedulerV2] 恢复 running 队列失败: %v", err)
+		return nil
+	}
+	for _, item := range running {
+		log.Printf("[SchedulerV2] 发现重启前运行中的任务 messageID=%d，保持 running 并续跑（不重新评估）", item.MessageID)
+	}
+	return running
 }
 
 // ======================== 主循环 ========================
@@ -216,12 +254,20 @@ func (s *taskSchedulerV2) runItem(item dao.MessageQueueItem) {
 		return
 	}
 
-	// 评估：判断是否需要与某个未结束任务串行
+	// ===== 临界区：评估 + 依赖决策必须串行 =====
+	// 同一轮 tick 里可能有多个同项目的 waiting 任务，如果并发评估，它们各自
+	// 只能看到对方（对方还没被置 running），会互相判定“要等对方”，回写 waiting
+	// 后形成循环依赖死锁 —— 这就是“重启后两个同项目任务一起卡住”的直接成因。
+	// 串行后，先评估的任务若可执行会立即置 running 并落库，后评估的任务就能
+	// 通过确定性规则看到它、排到它后面。
+	s.evalMu.Lock()
 	state, depID, evalText, project, remark := s.evaluate(item, userInput)
 
 	if depID > 0 {
 		// 排队：写依赖、回 waiting，下一轮由依赖解除后重新进入
-		if err := dao.UpdateQueueItemDependsEval(item.MessageID, dao.QueueStateWaiting, depID, evalText); err != nil {
+		err := dao.UpdateQueueItemDependsEval(item.MessageID, dao.QueueStateWaiting, depID, evalText)
+		s.evalMu.Unlock()
+		if err != nil {
 			log.Printf("[SchedulerV2] 写入依赖失败 messageID=%d: %v", item.MessageID, err)
 			s.fail(item, "写入依赖失败: "+err.Error())
 			return
@@ -239,12 +285,14 @@ func (s *taskSchedulerV2) runItem(item dao.MessageQueueItem) {
 		return
 	}
 
-	// 无需排队：登记任务、置 running、执行
+	// 无需排队：登记任务、置 running（全程持锁，保证后评估者必能看见）
 	GetTaskManager().SubmitWithoutEval(item.MessageID, item.SessionID, userInput, project, remark)
 	if state != "" {
 		GetTaskManager().SetTaskEvaluation(item.MessageID, evalText)
 	}
-	if err := dao.UpdateMessageState(item.MessageID, dao.QueueStateRunning); err != nil {
+	err = dao.UpdateMessageState(item.MessageID, dao.QueueStateRunning)
+	s.evalMu.Unlock()
+	if err != nil {
 		log.Printf("[SchedulerV2] 置 running 失败 messageID=%d: %v", item.MessageID, err)
 		s.fail(item, "置 running 失败: "+err.Error())
 		return
@@ -257,6 +305,50 @@ func (s *taskSchedulerV2) runItem(item dao.MessageQueueItem) {
 		Project:    project,
 		Remark:     remark,
 	})
+
+	s.execute(item, userInput)
+}
+
+// resumeItem 重启后续跑一个原本处于 running 的任务。
+//
+// 与 runItem 的区别：**不重新评估**，直接按原 running 状态续跑。
+// 这是修复“重启后误把运行中任务退回 waiting、再和同项目等待任务互相依赖”的关键：
+// 运行中的任务重启后依然是运行中，等待中的同项目任务评估时能看到它，
+// 从而只会老老实实排在它后面。
+func (s *taskSchedulerV2) resumeItem(item dao.MessageQueueItem) {
+	defer s.release(item.MessageID)
+
+	userInput, err := dao.GetMessageContent(item.MessageID)
+	if err != nil {
+		log.Printf("[SchedulerV2] 续跑读取消息内容失败 messageID=%d: %v", item.MessageID, err)
+		s.fail(item, "读取消息内容失败: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(userInput) == "" {
+		s.fail(item, "用户输入为空")
+		return
+	}
+
+	project, remark := TaskProjectRemark(item.MessageID)
+	if project == "" {
+		project = inferProjectFromText(userInput)
+	}
+	if remark == "" {
+		remark = summarizeRemark(userInput)
+	}
+
+	GetTaskManager().SubmitWithoutEval(item.MessageID, item.SessionID, userInput, project, remark)
+
+	// 状态本就保持 running，这里广播一次让前端 UI 对齐（SSE 断开重连后也能纠正）。
+	PushQueueEvent(item.SessionID, QueueEvent{
+		Type:       "queue_item_running",
+		QueueID:    item.ID,
+		MessageID:  item.MessageID,
+		Evaluation: item.Evaluation,
+		Project:    project,
+		Remark:     remark,
+	})
+	log.Printf("[SchedulerV2] 任务 %d 续跑中（重启恢复，未重新评估）", item.MessageID)
 
 	s.execute(item, userInput)
 }
@@ -361,7 +453,7 @@ type evalCandidate struct {
 //   - depID：需要依赖的任务 messageID（0 表示可立即执行）
 //   - evalText/project/remark：展示用文案
 func (s *taskSchedulerV2) evaluate(item dao.MessageQueueItem, userInput string) (stateText string, depID int64, evalText, project, remark string) {
-	candidates := s.collectCandidates(item.SessionID, item.MessageID)
+	candidates := s.collectCandidates(item.SessionID, item.MessageID, item.SortOrder)
 	project = inferProjectFromText(userInput)
 	if project == "" {
 		project = "未确定"
@@ -370,6 +462,21 @@ func (s *taskSchedulerV2) evaluate(item dao.MessageQueueItem, userInput string) 
 
 	if len(candidates) == 0 {
 		return "", 0, "没有未结束的任务，可直接执行", project, remark
+	}
+
+	// ===== 确定性硬规则（优先于 LLM，杜绝反向依赖）=====
+	// 若同会话里已经存在**同一项目**的 running 任务，则新任务必须排在它后面，
+	// 不再交给 LLM 判断。这样“运行中的任务存在时，等待中的任务只会继续等待”，
+	// 运行中的任务也不会反过来被判成依赖等待中的任务。
+	if sameProjRunning := s.findSameProjectRunning(candidates, project); sameProjRunning > 0 {
+		tail := s.chainTail(sameProjRunning)
+		if tail <= 0 || tail == item.MessageID {
+			tail = sameProjRunning
+		}
+		if tail != item.MessageID {
+			return fmt.Sprintf("同项目任务#%d 正在运行，需等待其完成", tail), tail,
+				fmt.Sprintf("同项目任务#%d 运行中，排队等待", tail), project, remark
+		}
 	}
 
 	// 构造带标签的候选清单
@@ -452,13 +559,30 @@ func (s *taskSchedulerV2) evaluate(item dao.MessageQueueItem, userInput string) 
 
 	// 链尾聚集：若 matched 本身也在等待别的任务，一路跟到链尾，保证 FIFO
 	depID = s.chainTail(matched)
+
+	// 兜底：依赖不能是自己，也不能追回自己（防环）
+	if depID == item.MessageID || depID == 0 {
+		depID = matched
+	}
+	if depID == item.MessageID {
+		log.Printf("[SchedulerV2] 任务 %d 评估出自身依赖，按可并行处理", item.MessageID)
+		return "评估结果指向自身，可并行执行", 0,
+			"评估结果指向自身，可并行执行", project, remark
+	}
+
 	return fmt.Sprintf("与任务#%d 同项目，需等待其完成", depID), depID,
 		fmt.Sprintf("同项目，排队等待任务#%d（%s）", depID, strings.TrimSpace(out.Reason)), project, remark
 }
 
-// collectCandidates 收集同会话下所有未结束任务（running/evaluating/waiting），
-// 排除自身，并按“链深度、sort_order”稳定排序，赋予 A/B/C… 标签。
-func (s *taskSchedulerV2) collectCandidates(sessionID string, selfID int64) []evalCandidate {
+// collectCandidates 收集可作为“依赖目标”的未结束任务，排除自身，赋予 A/B/C… 标签。
+//
+// 过滤规则（保证依赖链天然无环）：
+//   - 保留所有 **running** 任务（它们必然已开始，排在所有 waiting 之前）；
+//   - 保留 **排在自己前面**（sort_order 更小）的 waiting/evaluating 任务。
+//
+// 这样依赖永远指向“更早”的任务，绝不会出现「后面的任务依赖前面的、前面的又依赖后面的」
+// 这种循环依赖死锁。
+func (s *taskSchedulerV2) collectCandidates(sessionID string, selfID int64, selfSortOrder int) []evalCandidate {
 	items, err := dao.ListQueueItems(sessionID)
 	if err != nil {
 		log.Printf("[SchedulerV2] 收集候选失败: %v", err)
@@ -470,9 +594,7 @@ func (s *taskSchedulerV2) collectCandidates(sessionID string, selfID int64) []ev
 		if it.MessageID == selfID {
 			continue
 		}
-		switch it.State {
-		case dao.QueueStateRunning, dao.QueueStateEvaluating, dao.QueueStateWaiting:
-		default:
+		if !isDependencyCandidate(it.State, it.SortOrder, selfSortOrder) {
 			continue
 		}
 		proj, _ := TaskProjectRemark(it.MessageID)
@@ -496,6 +618,41 @@ func (s *taskSchedulerV2) collectCandidates(sessionID string, selfID int64) []ev
 		out[i].Label = labelOf(i)
 	}
 	return out
+}
+
+// isDependencyCandidate 判断某个未结束任务是否可以成为“依赖目标”。
+//
+// 规则（这是修复“重启后同项目两个任务互相依赖、双双卡死”的关键之一）：
+//   - running：永远可以（它必然已开始，排在任何等待者之前）；
+//   - evaluating / waiting：只有当它排在自己前面（sortOrder 更小）时才可以。
+//
+// 这样依赖只会指向“更早”的任务，依赖图一定是 DAG，不可能成环。
+func isDependencyCandidate(state dao.QueueState, sortOrder, selfSortOrder int) bool {
+	switch state {
+	case dao.QueueStateRunning:
+		return true
+	case dao.QueueStateEvaluating, dao.QueueStateWaiting:
+		return sortOrder < selfSortOrder
+	default:
+		return false
+	}
+}
+
+// findSameProjectRunning 在候选中找到同项目且处于 running 的任务，返回其 messageID（无则 0）。
+func (s *taskSchedulerV2) findSameProjectRunning(candidates []evalCandidate, project string) int64 {
+	if project == "" || project == "未确定" {
+		return 0
+	}
+	var found int64
+	for _, c := range candidates {
+		if c.State != dao.QueueStateRunning {
+			continue
+		}
+		if c.Project == project && c.MessageID > found {
+			found = c.MessageID
+		}
+	}
+	return found
 }
 
 // labelOf 把序号映射为标签：0→A, 1→B, … 25→Z, 26→AA。

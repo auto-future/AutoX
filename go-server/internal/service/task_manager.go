@@ -577,6 +577,13 @@ func (tm *TaskManager) FailTask(messageID int64, reason string) {
 }
 
 // StopTask 停止运行中的任务
+//
+// 【执行顺序：先停后收尾】
+// 只做三件必须在返回前完成的事：切换内存状态、取出 cancel、释放锁，然后 cancel()。
+// 这些都是微秒级操作，所以 StopTask 能立刻返回，前端据返回值即可确认停止生效。
+//
+// 依赖链检查（startDependentTasks 需要遍历任务表并可能触发排队任务的启动回调）
+// 放到 goroutine 异步执行：它属于「停止后的调度收尾」，不该阻塞停止请求本身。
 func (tm *TaskManager) StopTask(messageID int64) bool {
 	tm.mu.Lock()
 	task, ok := tm.tasks[messageID]
@@ -589,11 +596,13 @@ func (tm *TaskManager) StopTask(messageID int64) bool {
 	task.FinishedAt = time.Now()
 	tm.mu.Unlock()
 
+	// 立刻中断执行上下文：agentLoop / 流式回调 / wait_for 都会在下一个检查点退出
 	cancel()
 	fmt.Printf("[TaskManager] 任务 %d 已停止\n", messageID)
 
-	// 停止后也检查依赖链（排队任务可能需要转而依赖已完成的其他任务）
-	tm.startDependentTasks(messageID)
+	// 异步检查依赖链：排队任务可能需要转而依赖其它任务或直接启动。
+	// 放到 goroutine 里，保证 StopTask 的调用方（HTTP handler）不被调度逻辑拖慢。
+	go tm.startDependentTasks(messageID)
 	return true
 }
 
