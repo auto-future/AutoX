@@ -226,13 +226,16 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		toolsBlock = "\n\n## step_tools\n" + string(toolsJSON)
 	}
 
-	// 创建信箱
-	mboxID := sessionID
-	if mboxID == "" {
-		mboxID = fmt.Sprintf("agent_%d", time.Now().UnixMilli())
-	}
-	CreateMailbox(mboxID)
-	defer DestroyMailbox(mboxID)
+	// 创建信箱。
+	//
+	// v2 关键修复：信箱必须是「任务粒度」而不是「会话粒度」。
+	// v1 用 mboxID = sessionID，导致同一会话内多个任务共享同一个信箱：
+	// 用户发给任务 B 的补充消息，可能被任务 A 的等待循环先取走，
+	// 表现就是「发送多个任务后 messageId 匹配错误」。
+	// 改成按 messageID 隔离后，每个任务的补充只会被它自己消费。
+	mboxID := mailboxIDFor(messageID, sessionID)
+	mboxID = RegisterTaskMailbox(mboxID, sessionID)
+	defer ReleaseTaskMailbox(mboxID)
 
 	persist := func(ev AgentEvent) {
 		if sessionID == "" || assistantMessageID == nil {
@@ -393,7 +396,8 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 
 			pushProgress(fmt.Sprintf("检查点 #0：开始等待（%s），上限 %ds，每 %v 检查一次…", reason, totalSec, DefaultWaitSlice))
 
-			msgs := WaitForMailboxSlices(ctx, mboxID, totalTimeout, DefaultWaitSlice, func(cp WaitForCheckpoint) {
+			msgs := WaitTaskSlices(ctx, mboxID, totalTimeout, DefaultWaitSlice, func(cp TaskWaitCheckpoint) {
+
 				// 终态（收到消息/取消/超时）由下方统一汇报，这里只推进度。
 				if len(cp.Messages) > 0 || cp.Cancelled || cp.TimedOut {
 					return
@@ -478,7 +482,8 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		round++
 
 		// ── 动态注入：读取信箱中的待处理消息 ──
-		if injected := ReadMailbox(mboxID); len(injected) > 0 {
+		if injected := DrainTaskMailbox(mboxID); len(injected) > 0 {
+
 			for _, msg := range injected {
 				working = append(working, ChatMessage{
 					Role:    "user",
@@ -491,7 +496,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			}
 		}
 
-		fmt.Printf("[Agent] ─── 第 %d 轮 (信箱: %s, 待处理: %d) ───\n", round, mboxID, PendingCount(mboxID))
+		fmt.Printf("[Agent] ─── 第 %d 轮 (信箱: %s, 待处理: %d) ───\n", round, mboxID, TaskMailboxPendingCount(mboxID))
 
 		// ── 请求发出前压缩上下文 ──
 		var comp CompressResult
@@ -767,7 +772,6 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 
 	client := NewLLMClient(cfg)
 
-
 	var toolSpecs []ToolSpec
 	if params.UseMCP {
 		toolSpecs = toolSpecsProvider()
@@ -867,18 +871,6 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	if messageID > 0 {
 		RegisterLiveTaskByID(fmt.Sprintf("%d", messageID), liveMsgID, taskCancel)
 		tm.StartTask(messageID, taskCancel)
-		runningTasks := tm.GetRunningTasks()
-		hasOtherRunning := false
-		for _, t := range runningTasks {
-			if t.MessageID != messageID {
-				hasOtherRunning = true
-				break
-			}
-		}
-		if hasOtherRunning {
-			dao.UpdateMessageState(messageID, dao.QueueStateEvaluating)
-		}
-		dao.UpdateMessageState(messageID, dao.QueueStateRunning)
 	}
 
 	go func() {

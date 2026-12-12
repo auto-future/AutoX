@@ -501,6 +501,19 @@ func (tm *TaskManager) StartTask(messageID int64, cancel context.CancelFunc) {
 
 // SetTaskAssistantMessageID 记录任务运行时创建的助手消息 ID。
 // 依赖 ID 仍然使用用户消息 ID，但执行日志存在助手消息 ID 上，评估时必须分开处理。
+// SetTaskEvaluation 写入评估结论文案（队列项展示用）。
+// 放在 TaskManager 而不是队列层，保证评估结果随任务生命周期统一保存。
+func (tm *TaskManager) SetTaskEvaluation(messageID int64, evaluation string) {
+	if messageID <= 0 || evaluation == "" {
+		return
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if task, ok := tm.tasks[messageID]; ok {
+		task.Evaluation = evaluation
+	}
+}
+
 func (tm *TaskManager) SetTaskAssistantMessageID(messageID int64, assistantMessageID int64) {
 	if messageID <= 0 || assistantMessageID <= 0 {
 		return
