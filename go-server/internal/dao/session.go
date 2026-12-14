@@ -869,7 +869,7 @@ func AppendStoppedLog(sessionID string, messageID int64, round int) error {
 // 前端据此在用户输入列表展示「已停止」状态（而非空白）。
 //
 // 重要例外：message_queue 中仍处于 waiting / evaluating / running 的队列项，其用户消息会在
-// StartQueueMonitor() 里被 recoverStuckQueueItems 重置为 waiting 并重新执行。这类任务不是「中断」，
+// v2 调度器（scheduler_v2.go）启动时被 recoverStuckItemsV2 重置为 waiting 并重新执行。这类任务不是「中断」，
 // 若在这里补写 stopped，前端会把正在恢复执行的任务误判为「已停止」，
 // 进而跳过实时订阅与步骤加载（步骤区空白）。因此必须跳过这些用户消息下的助手消息。
 func ResetIncompleteTasksOnBoot() error {

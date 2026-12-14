@@ -764,7 +764,6 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 
 	tm := GetTaskManager()
 	messageID := params.MessageID
-	var submitResult *TaskSubmitResult
 
 	if messageID == 0 {
 		fmt.Printf("[ChatStream] messageID 为 0，作为普通对话处理\n")
@@ -785,9 +784,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	}
 
 	evalNote := ""
-	if submitResult != nil {
-		evalNote = submitResult.EvalNote
-	} else if messageID > 0 {
+	if messageID > 0 {
 		if t := tm.GetTask(messageID); t != nil {
 			evalNote = t.EvalNote
 		}
@@ -976,11 +973,6 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		Events:    out,
 		MessageID: messageID,
 		State:     TaskStateRunning,
-	}
-	if submitResult != nil {
-		result.Evaluation = submitResult.Evaluation
-		result.Project = submitResult.Project
-		result.Remark = submitResult.Remark
 	}
 	return result, nil
 }

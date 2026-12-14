@@ -1,9 +1,10 @@
 // Package service —— 多任务队列调度器 v2。
 //
-// ============================ v1 的问题 ============================
+// ========================= v1 的问题（背景） =========================
 //
-// v1（queue_monitor.go + task_manager.go）在一次会话中存在多个任务时，会出现
-// 「发送多个任务后 messageId 匹配错误」，根因有四条：
+// v1 的调度实现（旧的 queue_monitor.go + task_manager.go 中的 Submit/evaluate/
+// startDependentTasks 依赖链）已从代码库移除，下面仅留作设计背景。
+// v1 在一次会话中存在多个任务时，会出现「发送多个任务后 messageId 匹配错误」，根因有四条：
 //
 //  1. 信箱按 session 共享（见 mailbox_v2.go 注释），消息被错误的任务消费。
 //  2. 依赖 ID 由 LLM 直接“编造”数字（EvalResult.RunningMessage）。模型一旦

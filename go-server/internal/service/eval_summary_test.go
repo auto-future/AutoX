@@ -5,33 +5,6 @@ import (
 	"testing"
 )
 
-// TestEvalSummary_WithProjectAndRemark 验证评估文案包含归属与备注
-func TestEvalSummary_WithProjectAndRemark(t *testing.T) {
-	e := &EvalResult{Project: "AutoX", Remark: "修改集群纳管页面", Reason: "同项目"}
-	got := evalSummary(e)
-	if got != "归属：AutoX；备注：修改集群纳管页面；原因：同项目" {
-		t.Fatalf("unexpected: %s", got)
-	}
-}
-
-// TestEvalSummary_EmptyProject 无归属时回落为未确定
-func TestEvalSummary_EmptyProject(t *testing.T) {
-	e := &EvalResult{Remark: "随便看看"}
-	got := evalSummary(e)
-	if got != "归属：未确定；备注：随便看看" {
-		t.Fatalf("unexpected: %s", got)
-	}
-}
-
-// TestEvalSummary_OnlyReason 仅原因
-func TestEvalSummary_OnlyReason(t *testing.T) {
-	e := &EvalResult{Project: "bi-agent", Reason: "不同项目"}
-	got := evalSummary(e)
-	if got != "归属：bi-agent；原因：不同项目" {
-		t.Fatalf("unexpected: %s", got)
-	}
-}
-
 // TestInferProjectFromText 从用户输入提取项目归属
 func TestInferProjectFromText(t *testing.T) {
 	got := inferProjectFromText("改一下 D:\\code-project\\AutoX 的页面")
