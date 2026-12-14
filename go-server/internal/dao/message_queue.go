@@ -40,10 +40,19 @@ type MessageQueueItem struct {
 }
 
 // QueueAttachment 队列附件信息（JSON 序列化存储）
+//
+// 关键：Type=image 的附件必须携带可还原的内容，否则调度器执行时无法把图片
+// 交给视觉模型。两种携带方式（二选一）：
+//   - Content：入队时前端直接把 base64 内容传上来（后端落盘后清空，只留 URL）
+//   - URL：附件已落盘到 DataDir 下的相对路径（后端落盘后回填）
+// 调度器执行时优先读 URL，其次用 Content。
 type QueueAttachment struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
-	Size int64  `json:"size"`
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Size     int64  `json:"size"`
+	MimeType string `json:"mimeType,omitempty"`
+	URL      string `json:"url,omitempty"`      // 相对 DataDir 的文件路径
+	Content  string `json:"content,omitempty"`  // 入队时的 base64/纯文本，落盘后置空
 }
 
 // CreateQueueItem 创建队列条目，同时设置 chat_messages.state = 'waiting'

@@ -1171,7 +1171,7 @@ export const api = {
   },
 
   /** 添加消息到队列 */
-  async addMessageQueueItem(sessionId: string, text: string, attachments?: { name: string; type: string; size: number }[]): Promise<{ ok: boolean; id: number }> {
+  async addMessageQueueItem(sessionId: string, text: string, attachments?: { name: string; type: string; size: number; mimeType?: string; content?: string }[]): Promise<{ ok: boolean; id: number }> {
     const { data } = await http.post('/message-queue', { sessionId, text, attachments: attachments || [] })
     return data
   },

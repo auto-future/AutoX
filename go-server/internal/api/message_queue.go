@@ -63,6 +63,15 @@ func handleMessageQueueCreate(w http.ResponseWriter, r *http.Request) {
 	if atts == nil {
 		atts = []dao.QueueAttachment{}
 	}
+	// ── 附件落盘 ──
+	// 关键修复：调度器执行任务时看不到图片，根因是入队时附件只有 name/type/size，
+	// 图片二进制从未离开浏览器。这里把前端传来的 base64 content 落盘成文件，
+	// 并回填相对 DataDir 的 URL；之后调度器执行时按 URL 读回文件即可还原图片。
+	if err := service.PersistQueueAttachments(body.SessionID, atts); err != nil {
+		log.Printf("[QueueAPI] 附件落盘失败: sessionId=%s, err=%v", body.SessionID, err)
+		writeError(w, http.StatusInternalServerError, "附件落盘失败: "+err.Error())
+		return
+	}
 	// 先创建用户消息，再创建队列项并关联 message_id
 	messageID, err := dao.CreateMessage(body.SessionID, "user", &body.Text)
 	if err != nil {
@@ -71,13 +80,23 @@ func handleMessageQueueCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[QueueAPI] 创建消息成功: messageID=%d", messageID)
+	// 同步写 message_attachments，供历史回看与 GetMessageAttachments 使用
+	for i := range atts {
+		a := &atts[i]
+		var suPtr *string
+		if a.URL != "" {
+			su := a.URL
+			suPtr = &su
+		}
+		_, _ = dao.CreateAttachment(messageID, a.Name, a.Type, a.MimeType, a.Size, suPtr)
+	}
 	id, err := dao.CreateQueueItem(body.SessionID, messageID, atts, maxOrder+1)
 	if err != nil {
 		log.Printf("[QueueAPI] 创建队列项失败: sessionId=%s, messageID=%d, err=%v", body.SessionID, messageID, err)
 		writeError(w, http.StatusInternalServerError, "创建队列项失败: "+err.Error())
 		return
 	}
-	log.Printf("[QueueAPI] >>>>>> 成功创建队列项: id=%d, messageId=%d", id, messageID)
+	log.Printf("[QueueAPI] >>>>>> 成功创建队列项: id=%d, messageId=%d, 附件数=%d", id, messageID, len(atts))
 	writeOK(w, map[string]any{"ok": true, "id": id, "messageId": messageID})
 }
 

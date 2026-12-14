@@ -656,7 +656,25 @@ export function useChatSession() {
       const isExecutedTag = selected.state === 'done' || (!selected.state && selected.hasExecution)
       return isExecutedTag && !runningUserMessageIds.value.includes(selected.id)
     },
+    /**
+     * 当前打开/选中的这条用户对话是否正在运行。
+     * 打开历史对话记录（非运行中）时，后台实时推送来的步骤不应触发步骤区自动滚动；
+     * 这是所有自动滚动的前置门槛——先判定「当前打开的是不是正在运行的对话记录」。
+     */
+    currentSelectedIsRunning(): boolean {
+      const idx = selectedUserIndex.value
+      if (idx === null || idx < 0 || idx >= userMessages.value.length) {
+        // 没有明确选中项：仅当当前会话仍有活跃流式渲染时才视为运行中
+        return streaming.value || activeMessageId.value > 0
+      }
+      const selected = userMessages.value[idx]
+      if (!selected) return streaming.value || activeMessageId.value > 0
+      // 选中的这条用户对话出现在「运行中列表」里 → 是正在运行的对话
+      return runningUserMessageIds.value.includes(selected.id)
+    },
     shouldScrollForUserMessage(userMessageId?: number | null): boolean {
+      // 前置门槛：当前打开的不是正在运行的对话（历史记录），后台推送一律不滚动步骤区
+      if (!this.currentSelectedIsRunning()) return false
       if (userMessageId == null) return true
       if (!this.selectedIsExecuted()) return true
       const idx = selectedUserIndex.value
@@ -666,6 +684,8 @@ export function useChatSession() {
       return selected?.id === userMessageId
     },
     shouldScrollForAgentEvent(event: { messageId?: number }, fallbackUserMessageId?: number | null): boolean {
+      // 前置门槛：当前打开的不是正在运行的对话（历史记录），后台推送一律不滚动步骤区
+      if (!this.currentSelectedIsRunning()) return false
       const idx = selectedUserIndex.value
       const selected = idx !== null && idx >= 0 && idx < userMessages.value.length
         ? userMessages.value[idx]
@@ -2067,6 +2087,65 @@ export function useChatSession() {
     await doSend(text, files)
   }
 
+  /**
+   * 把待发送的 File[] 转成队列附件载荷。
+   *
+   * - 图片：读成 base64（不含 data URL 前缀），带 mimeType，让后端能还原成
+   *   多模态 image_url 交给视觉模型；单张上限 8MB，超限仅保留元数据并提示。
+   * - 文本类文件：读成原文（限制 1MB），后端会作为附件正文注入对话。
+   * - 其它二进制：仅保留元数据（后端无法还原，模型也读不出内容）。
+   */
+  async function buildAttachmentPayloads(files: File[]): Promise<Array<{ name: string; type: string; size: number; mimeType?: string; content?: string }>> {
+    const out: Array<{ name: string; type: string; size: number; mimeType?: string; content?: string }> = []
+    const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+    const MAX_TEXT_BYTES = 1024 * 1024
+
+    const readAsBase64 = (file: File): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => {
+          const result = String(reader.result || '')
+          const comma = result.indexOf(',')
+          resolve(comma >= 0 ? result.slice(comma + 1) : result)
+        }
+        reader.onerror = () => reject(reader.error)
+        reader.readAsDataURL(file)
+      })
+
+    const readAsText = (file: File): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.onerror = () => reject(reader.error)
+        reader.readAsText(file)
+      })
+
+    for (const f of files) {
+      const isImage = (f.type || '').startsWith('image/')
+      const base = { name: f.name, type: isImage ? 'image' : 'file', size: f.size, mimeType: f.type }
+      try {
+        if (isImage) {
+          if (f.size > MAX_IMAGE_BYTES) {
+            message.warning(`图片「${f.name}」超过 8MB，已跳过内容上传（模型无法读取该图）`)
+            out.push(base)
+            continue
+          }
+          const content = await readAsBase64(f)
+          out.push({ ...base, content })
+        } else if (f.size <= MAX_TEXT_BYTES) {
+          const content = await readAsText(f)
+          out.push({ ...base, content })
+        } else {
+          out.push(base)
+        }
+      } catch (e: any) {
+        console.warn('[Queue] 读取附件失败:', f.name, e)
+        out.push(base)
+      }
+    }
+    return out
+  }
+
   /** 执行实际的发送：POST 到队列 API，由后端监控线程处理 */
   async function doSend(text: string, files: File[]) {
     const sessionId = currentSessionId.value
@@ -2088,7 +2167,10 @@ export function useChatSession() {
     messageQueue.value.push(newItem)
 
     // 2. POST 到后端队列 API
-    const attachments = files.map((f) => ({ name: f.name, type: f.type, size: f.size }))
+    // 关键修复：调度器执行任务时看不到图片，根因是这里只传了 name/type/size 三个元数据，
+    // 图片二进制从未离开浏览器。下面把图片/文本文件读成 base64（图片）或原文（文本），
+    // 随队列一起上传；后端会落盘并在执行时还原成多模态 image_url 交给模型。
+    const attachments = await buildAttachmentPayloads(files)
     try {
       const result = await api.addMessageQueueItem(sessionId, text, attachments)
       // 用后端返回的真实 ID 替换本地 ID

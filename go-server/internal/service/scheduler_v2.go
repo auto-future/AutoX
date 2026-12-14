@@ -363,11 +363,20 @@ func (s *taskSchedulerV2) execute(item dao.MessageQueueItem, userInput string) {
 		ctx = s.ctx
 	}
 
+	// 关键修复：还原队列附件（图片/文件）一并交给 ChatStream。
+	// 否则 ChatParams.Attachments 为空，buildMessages 不会把图片转成 image_url，
+	// 模型就完全看不到用户发送的图片（表现为「发送图片后不读图」）。
+	attachments := LoadQueueAttachments(item.SessionID, item.Attachment)
+	if len(attachments) > 0 {
+		log.Printf("[SchedulerV2] 任务 %d 还原附件 %d 个（图片将作为多模态输入）", item.MessageID, len(attachments))
+	}
+
 	params := ChatParams{
-		Messages:  []ChatMessage{{Role: "user", Content: userInput}},
-		SessionID: item.SessionID,
-		MessageID: item.MessageID,
-		UseMCP:    true,
+		Messages:    []ChatMessage{{Role: "user", Content: userInput}},
+		Attachments: attachments,
+		SessionID:   item.SessionID,
+		MessageID:   item.MessageID,
+		UseMCP:      true,
 	}
 
 	done := make(chan error, 1)
