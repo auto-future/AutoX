@@ -917,10 +917,17 @@ export function useChatSession() {
         // 渲染层通过 getMessageLogs(displayMessage.id) 取步骤；恢复执行会创建新的助手消息，
         // 若只改 userMessages 不改 displayMessages，SSE 事件写入新 id 而 UI 仍读旧 id，
         // 步骤就永远显示不出来（服务重启恢复时尤甚）。
+        //
+        // ⚠ 只改「本用户消息的占位助手」(id<0) 或「原本就绑定的助手」(id === prevAid)。
+        // 不能无条件改相邻的 assistant —— 那可能是其他任务（等待后新插入）的助手消息，
+        // 错改会把别人的步骤挂到本任务下。
         const di = displayMessages.value.findIndex(m => m.role === 'user' && m.id === uid)
         if (di >= 0 && di + 1 < displayMessages.value.length) {
           const am = displayMessages.value[di + 1]
-          if (am.role === 'assistant' && am.id !== eventMessageId) {
+          const ownedByThisTask = am.role === 'assistant' && (
+            (am.id != null && am.id < 0) || (prevAid != null && am.id === prevAid)
+          )
+          if (ownedByThisTask && am.id !== eventMessageId) {
             displayMessages.value[di + 1] = { ...am, id: eventMessageId, hasAgentEvents: true }
           }
         }
@@ -1355,10 +1362,19 @@ export function useChatSession() {
       }
     }
     if (userIdx >= 0) {
-      const assistantMsg = displayMessages.value[userIdx + 1]
-      if (assistantMsg && assistantMsg.role === 'assistant') {
-        result.push(assistantMsg)
+      // 优先按 assistantMessageId 精确匹配：displayMessages 里相邻的 assistant 未必属于
+      // 本任务（等待期间可能插入别的提问/助手消息），按 id 匹配才不会串消息。
+      let assistantMsg: DisplayMessage | undefined
+      if (selectedUser.assistantMessageId != null) {
+        assistantMsg = displayMessages.value.find(
+          (m) => m.role === 'assistant' && m.id === selectedUser.assistantMessageId
+        )
       }
+      if (!assistantMsg) {
+        const adjacent = displayMessages.value[userIdx + 1]
+        if (adjacent && adjacent.role === 'assistant') assistantMsg = adjacent
+      }
+      if (assistantMsg) result.push(assistantMsg)
     }
     return result
   })
@@ -1456,12 +1472,13 @@ export function useChatSession() {
           .filter((m: any) => m.role === 'user')
           .map((m: any) => {
             // 后端按 parent_id 绑定的真实助手消息优先。
-            // 排队/跳过等待场景下，助手消息创建顺序可能和用户消息顺序不同，不能按相邻 ID 猜。
+            // 排队/等待场景下，助手消息创建顺序可能和用户消息顺序不同，不能按相邻 ID 猜：
+            // 等待任务尚未创建助手消息时，相邻 ID 命中是之后新任务插入的 assistant，
+            // 会把别人的步骤错绑到本任务上（「等待任务执行后步骤跟任务 ID 匹配不上」）。
+            // 缺失就留空，等 SSE 的 bindAssistantMessageId 拿到真实 ID 再补。
             const nextAssistant = m.assistantMessageId != null
               ? session.messages.find((am: any) => am.id === m.assistantMessageId)
-              : session.messages.find(
-                  (am: any) => am.role === 'assistant' && am.id > m.id
-                )
+              : undefined
             // 「已执行」= 智能体循环真正结束（done 事件）或产出了最终回答（final_text）。
             // 不能用「有任意执行日志」判断：首条 think 日志在任务刚开始时就会写入，
             // 会把正在运行的对话误标为已执行。
@@ -1887,7 +1904,9 @@ export function useChatSession() {
    *    所以「运行中」与「已结束」读的是同一份存储，不存在两套数据。
    */
   const selectedSteps = computed<AgentStepEvent[]>(() => {
-    // 兜底候选：assistantMessageId 缺失时，从 displayMessages 找紧随用户消息的助手消息
+    // 兜底候选：assistantMessageId 缺失时，只接受「相邻的负 id 占位助手」作为兜底。
+    // 绝不能接受正 id 的真实 assistant：那可能是其他任务（等待后新插入的）的助手消息，
+    // 错绑会让本任务显示别人的步骤。
     const fallbackAssistantId = (userId: number | undefined): number | undefined => {
       if (userId == null) return undefined
       const userIdx = displayMessages.value.findIndex(
@@ -1895,7 +1914,8 @@ export function useChatSession() {
       )
       if (userIdx < 0) return undefined
       const next = displayMessages.value[userIdx + 1]
-      return next?.role === 'assistant' && next.id != null ? next.id : undefined
+      if (next?.role === 'assistant' && next.id != null && next.id < 0) return next.id
+      return undefined
     }
 
     const idx = selectedUserIndex.value
@@ -1933,7 +1953,10 @@ export function useChatSession() {
     if (idx === null || idx >= userMessages.value.length) return
     const item = userMessages.value[idx]
     if (!item) return
-    // 优先用用户消息上记录的 assistantMessageId；缺失时回退到 displayMessages 里紧随其后的助手消息
+    // 只用后端按 parent_id 绑定好的 assistantMessageId。
+    // 缺失时仅接受 displayMessages 里紧跟的「负 id 占位助手」（本任务等待中的占位），
+    // 绝不把相邻的正 id 真实 assistant 当兜底 —— 那可能是别的任务（等待后新插入）
+    // 的助手消息，会把别人的步骤显示到本任务上。
     let assistantId = item.assistantMessageId
     if (assistantId == null) {
       const userIdx = displayMessages.value.findIndex(
@@ -1941,23 +1964,14 @@ export function useChatSession() {
       )
       if (userIdx >= 0) {
         const next = displayMessages.value[userIdx + 1]
-        if (next?.role === 'assistant') assistantId = next.id
+        if (next?.role === 'assistant' && next.id != null && next.id < 0) {
+          assistantId = next.id
+        }
       }
     }
     if (assistantId == null) return
-    // 负数 id 是「运行中任务尚未落库」的占位助手消息。
-    //
-    // 服务重启恢复场景下，前端可能尚未建立 SSE 订阅（live 快照 404 后回退轮询），
-    // 此时若直接 return，步骤区会一直空白。因此先尝试在 displayMessages 里查找
-    // 该用户消息紧邻的真实助手消息（id > 0）作为兜底；确实找不到才放弃。
-    if (assistantId < 0) {
-      const userIdx = displayMessages.value.findIndex(
-        (m) => m.role === 'user' && m.id != null && m.id === item.id
-      )
-      const next = userIdx >= 0 ? displayMessages.value[userIdx + 1] : undefined
-      if (next?.role !== 'assistant' || next.id == null || next.id <= 0) return
-      assistantId = next.id
-    }
+    // 负数 id 是「运行中任务尚未落库」的占位助手消息，没有历史日志可拉。
+    if (assistantId < 0) return
     await loadMessageLogs(assistantId)
   }
 

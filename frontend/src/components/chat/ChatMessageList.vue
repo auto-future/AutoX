@@ -72,8 +72,10 @@
       <!-- 正在输入指示器 -->
       <div v-if="streaming" class="message-row assistant">
         <div class="message-content">
-          <!-- 智能体执行步骤（全部直接渲染，不做懒加载） -->
-          <div v-if="agentEvents.length > 0" class="agent-reasoning">
+          <!-- 智能体执行步骤（全部直接渲染，不做懒加载）。
+               仅当当前展示的就是活跃流式任务（或尚无助手消息）时才渲染，
+               否则历史区的消息本身已经在渲染步骤，会出现两份。 -->
+          <div v-if="agentEvents.length > 0 && showLivePanel" class="agent-reasoning">
             <div class="agent-event-list">
               <div v-for="(ev, ei) in mergedLiveEvents" :key="ei" class="agent-event-row">
                 <AgentEventItem
@@ -263,6 +265,27 @@ const activeStreamMessageId = computed(() => {
 function isActiveStreaming(msg: { id?: number | null }): boolean {
   return props.streaming && msg.id != null && msg.id > 0 && msg.id === activeStreamMessageId.value
 }
+
+/**
+ * 是否允许渲染「正在输入」实时步骤区（仅控制步骤列表，流式正文不受影响）。
+ *
+ * 重复展示的根因：流式区之前只看 streaming 标志，不看「当前选中的消息是不是
+ * 正在运行的那个任务」。于是：
+ *   1. 用户选中一条历史消息时，只要后台还有任务在跑（streaming=true），
+ *      历史区会渲染该历史消息的步骤，流式区又渲染一遍活跃任务的步骤 → 两份；
+ *   2. 首个提问的占位助手消息 id 为负，isActiveStreaming 的 `msg.id > 0` 不成立，
+ *      历史区（messageLogs 负 id 桶）照样渲染，流式区又渲染一份 → 两份。
+ *
+ * 现在收口：只有「当前选中的过滤结果中没有助手消息」（首条提问、助手消息尚未
+ * 插入）或「其中的助手消息正是活跃流式任务」时，才由流式区接管渲染；
+ * 其它情况说明历史区已经在展示当前任务的步骤，流式区必须让位。
+ */
+const showLivePanel = computed(() => {
+  if (!props.streaming) return false
+  const assistants = props.filteredDisplayMessages.filter((m) => m.role === 'assistant')
+  if (assistants.length === 0) return true
+  return assistants.some((m) => isActiveStreaming(m))
+})
 </script>
 
 <style scoped>

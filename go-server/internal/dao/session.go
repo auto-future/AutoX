@@ -206,13 +206,20 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 	rows.Close()
 
 	// 为每条用户消息绑定真实助手消息 ID。
-	// 先按 parent_id 精确关联；旧数据没有 parent_id 时，回退到紧随其后的 assistant。
+	// 先按 parent_id 精确关联；只有旧数据（本会话完全没有 parent_id 绑定）时，
+	// 才回退到紧随其后的 assistant 作为兼容。
 	parentToAssistant := map[int64][]int64{}
 	for _, m := range s.Messages {
 		if m.Role == "assistant" && m.ParentID > 0 {
 			parentToAssistant[m.ParentID] = append(parentToAssistant[m.ParentID], m.ID)
 		}
 	}
+	// hasParentBinding：本会话已经使用 parent_id 体系（新数据）。
+	// 这种数据里「用户消息没有对应 parent 的 assistant」是**合法状态**——
+	// 该任务还在排队/等待，助手消息尚未创建。此时若退化成「相邻 ID 猜测」，
+	// 会把之后新插入的其他任务的助手消息错绑上来，表现为
+	// 「等待的任务执行后，步骤跟任务 ID 对不上」。
+	hasParentBinding := len(parentToAssistant) > 0
 	for i := range s.Messages {
 		if s.Messages[i].Role != "user" {
 			continue
@@ -222,6 +229,10 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 			s.Messages[i].AssistantMessageID = ids[len(ids)-1]
 			continue
 		}
+		if hasParentBinding {
+			continue
+		}
+		// 旧数据兼容：没有任何 parent_id 绑定时才按相邻 assistant 猜。
 		for j := i + 1; j < len(s.Messages); j++ {
 			if s.Messages[j].Role == "assistant" {
 				s.Messages[i].AssistantMessageID = s.Messages[j].ID
