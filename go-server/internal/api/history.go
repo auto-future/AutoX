@@ -12,12 +12,13 @@ import (
 // ======================== 会话历史 ========================
 
 func handleHistoryList(w http.ResponseWriter, r *http.Request) {
-	sessions, err := dao.ListSessions()
+	// 去 session 概念：历史列表返回「用户任务」维度，每个用户输入即一个任务。
+	tasks, err := dao.ListUserTasks("default")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeOK(w, sessions)
+	writeOK(w, tasks)
 }
 
 func handleHistorySave(w http.ResponseWriter, r *http.Request) {
@@ -138,7 +139,7 @@ func handleHistorySave(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, ev := range dm.AgentEvents {
 				params := dao.ExecutionLogParams{
-					SessionID: body.ID, MessageID: dm.ID,
+					MessageID: dm.ID,
 					EventType: ev.Type, Round: ev.Round,
 					Content: ev.Content, ToolName: ev.Tool,
 					Result: ev.Result, Error: ev.Error, TotalRounds: ev.TotalRounds,
@@ -195,13 +196,12 @@ func handleHistoryDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleHistoryLogs(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
 	messageID, err := strconv.ParseInt(r.URL.Query().Get("messageId"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "缺少或非法的 messageId")
 		return
 	}
-	logs, err := dao.GetExecutionLogsByMessage(id, messageID)
+	logs, err := dao.GetExecutionLogsByMessage(messageID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -210,8 +210,7 @@ func handleHistoryLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleHistoryFinalTexts(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	texts, err := dao.GetFinalTexts(id)
+	texts, err := dao.GetFinalTexts()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

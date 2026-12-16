@@ -106,10 +106,9 @@ func handleTaskDelete(w http.ResponseWriter, r *http.Request) {
 	if task == nil || task.SessionID == "" || task.MessageID <= 0 {
 		return
 	}
-	sessionID := task.SessionID
 	taskID := task.MessageID
 	go func() {
-		if err := dao.AppendStoppedLog(sessionID, taskID, 0); err != nil {
+		if err := dao.AppendStoppedLog(taskID, 0); err != nil {
 			fmt.Printf("[Stop] 异步写入已停止标记失败: %v\n", err)
 		}
 	}()

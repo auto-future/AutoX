@@ -346,7 +346,7 @@ func handleChatStop(w http.ResponseWriter, r *http.Request) {
 	ok := service.StopLiveTask(sessionID)
 
 	if ok && hasMsg {
-		if err := dao.AppendStoppedLog(sessionID, msgID, 0); err != nil {
+		if err := dao.AppendStoppedLog(msgID, 0); err != nil {
 			fmt.Printf("[Stop] 写入已停止标记失败: %v\n", err)
 		}
 	}

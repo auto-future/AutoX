@@ -70,8 +70,8 @@ func handleSearchMemory(args map[string]any, sessionID string) (string, error) {
 
 	includeCurrent := boolVal(args, "current")
 
-	// crossSession=true 时，chat 改为检索「其他会话的历史用户输入步骤」（排除当前会话），
-	// 从而把「本对话历史」与「历史会话经验」明确区分开。
+	// crossSession=true 时，chat 改为检索全部历史（含当前），与 collectChat 的
+	// 「排除当前执行步骤」形成对照；去 session 化后历史统一在用户维度下。
 	crossSession := boolVal(args, "cross_session")
 
 	// 候选量：当前页所需 + 冗余，保证翻页时下层仍有足够结果可切。
@@ -82,12 +82,12 @@ func handleSearchMemory(args map[string]any, sessionID string) (string, error) {
 	switch scope {
 	case "chat":
 		if crossSession {
-			items = collectHistory(query, sessionID, cand)
+			items = collectHistory(query, cand)
 		} else {
-			items = collectChat(query, sessionID, cand, includeCurrent)
+			items = collectChat(query, cand, includeCurrent)
 		}
 	case "history":
-		items = collectHistory(query, sessionID, cand)
+		items = collectHistory(query, cand)
 	case "tools":
 		items = collectTools(query, cand)
 	case "servers":
@@ -95,7 +95,7 @@ func handleSearchMemory(args map[string]any, sessionID string) (string, error) {
 	case "databases":
 		items = collectDatabases(query, cand)
 	case "all":
-		items = append(items, collectChat(query, sessionID, cand, includeCurrent)...)
+		items = append(items, collectChat(query, cand, includeCurrent)...)
 		items = append(items, collectServers(query, cand)...)
 		items = append(items, collectDatabases(query, cand)...)
 		items = append(items, collectTools(query, cand)...)
@@ -176,17 +176,11 @@ func renderPage(items []searchItem, offset, limit int, scope, query string) stri
 // 注意：这些函数只负责「产出条目」，不负责截断展示文本；
 // 单条正文按原样保留（内容零丢失），分页由 renderPage 统一处理。
 
-// collectChat 搜索当前会话的对话消息 + 执行步骤，按相关度/时间排序。
+// collectChat 搜索对话消息 + 执行步骤，按相关度/时间排序。
 // includeCurrent=false 时只搜索历史用户输入的步骤，排除当前正在执行的步骤。
-func collectChat(query, sessionID string, cand int, includeCurrent bool) []searchItem {
-	if sessionID == "" {
-		return []searchItem{{
-			Scope:  "chat",
-			Header: "缺少会话上下文（sessionId 为空），无法检索对话。",
-		}}
-	}
-
-	msgs, steps, err := dao.SearchChatUnified(query, sessionID, cand, includeCurrent)
+// 去 session 化：在固定用户维度（user_id='default'）下检索。
+func collectChat(query string, cand int, includeCurrent bool) []searchItem {
+	msgs, steps, err := dao.SearchChatUnified(query, cand, includeCurrent)
 	if err != nil {
 		return []searchItem{{
 			Scope:  "chat",
@@ -596,10 +590,11 @@ func decodeToolResultMeta(raw string) *service.ToolResultMeta {
 	return &meta
 }
 
-// collectHistory 检索「其他会话」的历史用户输入与执行步骤（跨会话，排除当前会话）。
-// 与 collectChat（只查当前对话）严格区分：这里是历史经验复用。
-func collectHistory(query, sessionID string, cand int) []searchItem {
-	msgs, steps, err := dao.SearchAcrossSessions(query, sessionID, cand)
+// collectHistory 检索全部历史用户输入与执行步骤（跨会话经验复用）。
+// 去 session 化后统一在用户维度下检索全部历史（含当前）；
+// 与 collectChat 的区别：collectHistory 不做「排除当前执行步骤」的过滤。
+func collectHistory(query string, cand int) []searchItem {
+	msgs, steps, err := dao.SearchChatUnified(query, cand, true)
 	if err != nil {
 		return []searchItem{{
 			Scope:  "history",

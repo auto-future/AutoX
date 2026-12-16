@@ -145,7 +145,7 @@ func clipRunes(s string, max int) string {
 // 只注入最近 limit 条对话，且对每条的用户输入与结果做长度截断，
 // 避免历史内容过长浪费 token；更完整的历史可通过 searchMemory(scope: chat) 检索。
 func buildRecentHistory(sessionID string, limit int) string {
-	entries := dao.GetRecentHistory(sessionID, limit)
+	entries := dao.GetRecentHistory(limit)
 	if len(entries) == 0 {
 		return ""
 	}
@@ -255,7 +255,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			}
 		}
 		params := dao.ExecutionLogParams{
-			SessionID: sessionID, MessageID: *assistantMessageID,
+			MessageID: *assistantMessageID,
 			EventType: ev.Type, Round: ev.Round,
 			Content: ev.Content, ToolName: ev.Tool, Result: resultField,
 			Error: ev.Error, TotalRounds: ev.TotalRounds,
@@ -795,7 +795,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	}
 
 	if messageID > 0 && params.SessionID != "" {
-		prevStepInfo := dao.GetPreviousStepInfo(params.SessionID, messageID, 3)
+		prevStepInfo := dao.GetPreviousStepInfo(messageID, 3)
 		if prevStepInfo != "" {
 			systemPrompt += prevStepInfo
 			fmt.Printf("[Chat Stream] ✓ 已注入之前的执行步骤到系统提示词（服务重启恢复）\n")
@@ -814,7 +814,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		// 复用它继续追加步骤，而不是新建一条。否则同一条用户输入会散落多条助手消息，
 		// 前端只绑定最新一条，导致「恢复后的步骤看不到宕机前的步骤」。
 		if messageID > 0 {
-			if reuseID := dao.GetIncompleteAssistantMessage(params.SessionID, messageID); reuseID > 0 {
+			if reuseID := dao.GetIncompleteAssistantMessage(messageID); reuseID > 0 {
 				id = reuseID
 				fmt.Printf("[Chat Stream] ↻ 复用未完成的助手消息: %d (parent=%d) — 恢复执行，继续追加步骤\n", id, messageID)
 			}

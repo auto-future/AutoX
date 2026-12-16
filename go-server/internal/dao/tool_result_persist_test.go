@@ -31,7 +31,6 @@ func TestToolResultPersistAndSearch(t *testing.T) {
 
 	stored := false
 	_, err = CreateExecutionLog(ExecutionLogParams{
-		SessionID:      "sess-tr",
 		MessageID:      msgID,
 		EventType:      "tool_result",
 		Round:          1,
@@ -48,7 +47,7 @@ func TestToolResultPersistAndSearch(t *testing.T) {
 	}
 
 	// 1. 按摘要关键词检索
-	hits, err := SearchExecutionLogsBySession("自动滚动到底部", "sess-tr", 8, 0, 0)
+	hits, err := SearchExecutionLogsBySession("自动滚动到底部", 8, 0, 0)
 	if err != nil {
 		t.Fatalf("检索失败: %v", err)
 	}
@@ -60,7 +59,7 @@ func TestToolResultPersistAndSearch(t *testing.T) {
 	}
 
 	// 2. 按关键词检索
-	hits2, err := SearchExecutionLogsBySession("candidate_compressor", "sess-tr", 8, 0, 0)
+	hits2, err := SearchExecutionLogsBySession("candidate_compressor", 8, 0, 0)
 	if err != nil {
 		t.Fatalf("检索失败: %v", err)
 	}
@@ -69,7 +68,7 @@ func TestToolResultPersistAndSearch(t *testing.T) {
 	}
 
 	// 3. 按文件路径检索（result_files 参与检索文本）
-	hits3, err := SearchExecutionLogsBySession("AiChat.vue", "sess-tr", 8, 0, 0)
+	hits3, err := SearchExecutionLogsBySession("AiChat.vue", 8, 0, 0)
 	if err != nil {
 		t.Fatalf("检索失败: %v", err)
 	}

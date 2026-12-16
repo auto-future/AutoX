@@ -33,21 +33,38 @@ type toolEntry struct {
 	desc    string
 	inType  reflect.Type
 	handler func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error)
+	// localFn 进程内直连调用函数：入参是 AI function calling 传来的原始 map，
+	// 直接调用 typed handler，不经过 MCP 传输层 / JSON-RPC / session。
+	// 用于「关键工具非 MCP 方式」：MCP 通信层异常时工具依然可用。
+	localFn func(map[string]any) (string, error)
 }
 
 // mcpToolRegistry 全局工具注册表，各域文件 init() 追加条目
 var mcpToolRegistry []toolEntry
 
+// localToolRegistry 进程内直连注册表：工具名 → 直连调用函数。
+// 与 mcpToolRegistry 同步填充；只在 init() 阶段写入，运行期只读，因此无需加锁。
+var localToolRegistry = make(map[string]func(map[string]any) (string, error))
+
 // RegisterMcpTool 注册一个 MCP 工具到指定分组的注册表。
 // group 决定该工具属于哪个 MCP Server（如 "shell", "filesystem", "chain"）。
+//
+// 同时注册一份「进程内直连」调用函数到 localToolRegistry：
+// 该路径不做 JSON-RPC 编解码、不依赖 MCP session，MCP 通信层出问题时仍可调用。
 func RegisterMcpTool[In any](group, name, desc string, fn func(In) (string, error)) {
+	local := localAdapter(fn)
 	mcpToolRegistry = append(mcpToolRegistry, toolEntry{
 		group:   group,
 		name:    name,
 		desc:    desc,
 		inType:  reflect.TypeOf((*In)(nil)).Elem(),
 		handler: toolAdapter(fn),
+		localFn: local,
 	})
+	if _, dup := localToolRegistry[name]; dup {
+		log.Printf("[Tools] 警告: 工具名 %q 重复注册，后注册者覆盖前者", name)
+	}
+	localToolRegistry[name] = local
 }
 
 // RegisterPathTool 注册带路径归一化的工具（自动解析 Path 和 Cwd 字段）。
@@ -88,6 +105,92 @@ func toolAdapter[In any](fn func(In) (string, error)) func(context.Context, *mcp
 			Content: []mcp.Content{&mcp.TextContent{Text: text}},
 		}, nil
 	}
+}
+
+// ======================== 进程内直连（非 MCP）调用 ========================
+
+// localAdapter 将 typed handler 适配为「进程内直连」调用函数。
+//
+// 参数转换语义与 MCP 路径一致（都是 JSON → typed struct），
+// 但完全不涉及 MCP 传输层、session、JSON-RPC 报文。因此即使 MCP
+// 协议层出现 bug（序列化失败、session 断开、transport 阻塞、schema 推断异常等），
+// 关键工具依然可以正常执行。
+func localAdapter[In any](fn func(In) (string, error)) func(map[string]any) (string, error) {
+	return func(args map[string]any) (string, error) {
+		var in In
+		if len(args) > 0 {
+			raw, err := json.Marshal(args)
+			if err != nil {
+				return "参数解析失败: " + err.Error(), nil
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "参数解析失败: " + err.Error(), nil
+			}
+		}
+		return fn(in)
+	}
+}
+
+// InvokeLocalTool 以「进程内直连」方式调用内置工具，完全绕开 MCP 传输层。
+// 返回 (结果文本, 是否找到该工具, 错误)。
+func InvokeLocalTool(name string, args map[string]any) (string, bool, error) {
+	fn, ok := localToolRegistry[name]
+	if !ok {
+		return "", false, nil
+	}
+	if args == nil {
+		args = make(map[string]any)
+	}
+	text, err := fn(args)
+	return text, true, err
+}
+
+// HasLocalTool 判断某工具是否支持进程内直连调用。
+func HasLocalTool(name string) bool {
+	_, ok := localToolRegistry[name]
+	return ok
+}
+
+// LocalToolNames 返回全部支持进程内直连的工具名（用于启动日志与自检）。
+func LocalToolNames() []string {
+	names := make([]string, 0, len(localToolRegistry))
+	for n := range localToolRegistry {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// LocalToolMeta 内置工具的元信息（供工具发现降级使用）。
+type LocalToolMeta struct {
+	Group       string
+	Name        string
+	Description string
+	InputSchema map[string]any
+}
+
+// LocalToolMetas 返回全部内置工具的元信息（含分组、描述、入参 schema）。
+//
+// 用途：当本地 MCP Server 不可用（启动失败 / 通信异常）时，工具发现
+// （searchMemory scope=tools）依然能列出全部内置工具，避免「工具不可见」。
+func LocalToolMetas() []LocalToolMeta {
+	metas := make([]LocalToolMeta, 0, len(mcpToolRegistry))
+	for _, e := range mcpToolRegistry {
+		var schemaMap map[string]any
+		if schema, err := jsonschema.ForType(e.inType, &jsonschema.ForOptions{IgnoreInvalidTypes: true}); err == nil && schema != nil {
+			if raw, merr := json.Marshal(schema); merr == nil {
+				_ = json.Unmarshal(raw, &schemaMap)
+			}
+		}
+		metas = append(metas, LocalToolMeta{
+			Group:       e.group,
+			Name:        e.name,
+			Description: e.desc,
+			InputSchema: schemaMap,
+		})
+	}
+	sort.Slice(metas, func(i, j int) bool { return metas[i].Name < metas[j].Name })
+	return metas
 }
 
 // ======================== 辅助函数 ========================

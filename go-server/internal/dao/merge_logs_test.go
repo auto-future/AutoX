@@ -28,14 +28,14 @@ func TestGetExecutionLogsByMessage_MergeFragments(t *testing.T) {
 		t.Fatalf("create a2: %v", err)
 	}
 	// logs in a1 (pre-crash), then a2 (post-recovery)
-	if _, err := CreateExecutionLog(ExecutionLogParams{SessionID: sess, MessageID: a1, EventType: "think", Round: 1, Content: "pre"}); err != nil {
+	if _, err := CreateExecutionLog(ExecutionLogParams{MessageID: a1, EventType: "think", Round: 1, Content: "pre"}); err != nil {
 		t.Fatalf("log a1: %v", err)
 	}
-	if _, err := CreateExecutionLog(ExecutionLogParams{SessionID: sess, MessageID: a2, EventType: "think", Round: 2, Content: "post"}); err != nil {
+	if _, err := CreateExecutionLog(ExecutionLogParams{MessageID: a2, EventType: "think", Round: 2, Content: "post"}); err != nil {
 		t.Fatalf("log a2: %v", err)
 	}
 	// load logs of latest fragment a2 should include both
-	logs, err := GetExecutionLogsByMessage(sess, a2)
+	logs, err := GetExecutionLogsByMessage(a2)
 	if err != nil {
 		t.Fatalf("get logs: %v", err)
 	}

@@ -24,7 +24,7 @@
                               ↓
 ┌─────────────────────────────────────────────────────────────┐
 │                      工具与记忆层                             │
-│   工具注册表 (MCP)    │    语义检索 (向量数据库)    │   持久化  │
+│  工具注册表(直连+MCP) │    语义检索 (向量数据库)    │   持久化  │
 │   - executeTool      │    - searchMemory(scope)   │  执行日志 │
 │   - wait_for         │                            │  对话历史 │
 │   - finish_task      │                            │          │
@@ -126,7 +126,8 @@ LLM 输出 Markdown
 | | `wait_for` | 暂停循环，等待异步事件（最长 300 秒） |
 | | `finish_task` | 终止循环，输出最终结果 |
 | **执行入口** | `executeTool` | 所有业务工具的**统一调用入口** |
-| **业务工具** | （动态注册） | 通过 MCP（Model Context Protocol）注册的外部工具 |
+| **业务工具** | 内置工具（20 个） | `execute_command`、`read_file`、`write_file`、`ssh_execute` 等，**默认走进程内直连** |
+| | 外部 MCP 工具 | 通过 MCP（Model Context Protocol）注册的第三方 Server 工具 |
 
 **关键约束**：除核心元工具外，LLM **不允许**直接调用任何业务工具。正确流程：
 
@@ -136,6 +137,32 @@ LLM 输出 Markdown
 ```
 
 如果 LLM 直接调用业务工具名（如 `read_file`），系统会拒绝并提示："请通过 executeTool 调用"。
+
+#### 3.4.1 工具传输层：内置工具走进程内直连（非 MCP）
+
+内置工具虽然也注册成 MCP 工具（用于工具发现、前端展示、外部客户端接入），但**执行时默认不经过 MCP 传输层**：
+
+| 路径 | 链路 | 何时使用 |
+|------|------|----------|
+| **进程内直连**（默认） | `executeTool` → `InvokeLocalTool` → typed handler | 内置工具一律走此路径 |
+| MCP 传输 | `executeTool` → `McpPool.CallTool` → ClientSession → JSON-RPC → Server handler | 仅外部 MCP Server 提供的工具 |
+
+**为什么**：MCP 通信层（JSON-RPC 序列化、in-memory transport、session 生命周期、schema 推断）任何一环出 bug，都会导致工具不可用。`execute_command` 这类关键工具一旦失效，智能体直接瘫痪。进程内直连把这条链路的失败面缩小到「函数本身」，从架构上消除该风险。
+
+**参数转换一致性**：两条路径都做 `JSON → typed struct`，语义完全等价（数值 `float64 → int`、`omitempty` 行为均一致）。
+
+**模式开关**（环境变量 `ACM_TOOL_TRANSPORT`）：
+
+| 值 | 行为 | 用途 |
+|---|---|---|
+| `local`（默认） | 内置工具只走直连，绝不走 MCP | 生产运行 |
+| `auto` | 直连优先，报错时回落 MCP | 排查对比 |
+| `mcp` | 强制走 MCP Pool | 应急回退到旧行为 |
+
+**降级保障**：
+
+1. 本地 MCP Server 初始化失败 **不再 Fatal**，仅记录日志并继续启动；
+2. 内置工具元信息（name/description/schema）在启动时直接注入 `McpPool`（`RegisterLocalTools`），因此 `searchMemory(scope: "tools")` 的工具发现**不依赖 MCP 连接**，MCP 全挂时内置工具依然可见可调。
 
 ---
 

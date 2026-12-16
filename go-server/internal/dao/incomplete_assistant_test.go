@@ -26,7 +26,7 @@ func TestGetIncompleteAssistantMessage(t *testing.T) {
 	}
 
 	// 场景 1：还没有助手消息
-	if got := GetIncompleteAssistantMessage(sess, userID); got != 0 {
+	if got := GetIncompleteAssistantMessage(userID); got != 0 {
 		t.Fatalf("无助手消息时应返回 0，实际 %d", got)
 	}
 
@@ -39,21 +39,21 @@ func TestGetIncompleteAssistantMessage(t *testing.T) {
 
 	// 场景 2：助手消息存在但无任何终止事件 → 应复用
 	if _, err := CreateExecutionLog(ExecutionLogParams{
-		SessionID: sess, MessageID: assistantID, EventType: "think", Round: 1, Content: "正在思考",
+		MessageID: assistantID, EventType: "think", Round: 1, Content: "正在思考",
 	}); err != nil {
 		t.Fatalf("写入 think 日志失败: %v", err)
 	}
-	if got := GetIncompleteAssistantMessage(sess, userID); got != assistantID {
+	if got := GetIncompleteAssistantMessage(userID); got != assistantID {
 		t.Fatalf("未完成助手消息应复用 %d，实际 %d", assistantID, got)
 	}
 
 	// 场景 3：写入 done → 应返回 0
 	if _, err := CreateExecutionLog(ExecutionLogParams{
-		SessionID: sess, MessageID: assistantID, EventType: "done", Round: 1, Content: "完成",
+		MessageID: assistantID, EventType: "done", Round: 1, Content: "完成",
 	}); err != nil {
 		t.Fatalf("写入 done 日志失败: %v", err)
 	}
-	if got := GetIncompleteAssistantMessage(sess, userID); got != 0 {
+	if got := GetIncompleteAssistantMessage(userID); got != 0 {
 		t.Fatalf("已有 done 时应返回 0，实际 %d", got)
 	}
 }
@@ -77,16 +77,16 @@ func TestGetIncompleteAssistantMessage_Stopped(t *testing.T) {
 		t.Fatalf("创建助手消息失败: %v", err)
 	}
 	if _, err := CreateExecutionLog(ExecutionLogParams{
-		SessionID: sess, MessageID: assistantID, EventType: "think", Round: 1, Content: "执行中",
+		MessageID: assistantID, EventType: "think", Round: 1, Content: "执行中",
 	}); err != nil {
 		t.Fatalf("写入 think 日志失败: %v", err)
 	}
 	if _, err := CreateExecutionLog(ExecutionLogParams{
-		SessionID: sess, MessageID: assistantID, EventType: "stopped", Round: 1, Content: "已停止",
+		MessageID: assistantID, EventType: "stopped", Round: 1, Content: "已停止",
 	}); err != nil {
 		t.Fatalf("写入 stopped 日志失败: %v", err)
 	}
-	if got := GetIncompleteAssistantMessage(sess, userID); got != 0 {
+	if got := GetIncompleteAssistantMessage(userID); got != 0 {
 		t.Fatalf("已有 stopped 时应返回 0，实际 %d", got)
 	}
 }

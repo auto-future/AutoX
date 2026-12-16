@@ -45,14 +45,14 @@ func seedLogs(t *testing.T) {
 		t.Fatalf("创建消息失败: %v", err)
 	}
 	logs := []ExecutionLogParams{
-		{SessionID: "sess-test", MessageID: msgID, EventType: "think", Round: 1, Content: "我要先读取 chat.go 文件了解结构"},
-		{SessionID: "sess-test", MessageID: msgID, EventType: "action", Round: 1, ToolName: "executeTool", ToolArgs: `{"mcp_tool_name":"read_file","mcp_inputs":{"path":"internal/service/chat.go"}}`},
-		{SessionID: "sess-test", MessageID: msgID, EventType: "observation", Round: 1, ToolName: "executeTool", Result: "package service func agentLoop"},
-		{SessionID: "sess-test", MessageID: msgID, EventType: "think", Round: 2, Content: "现在执行命令编译项目"},
-		{SessionID: "sess-test", MessageID: msgID, EventType: "action", Round: 2, ToolName: "executeTool", ToolArgs: `{"mcp_tool_name":"execute_command","mcp_inputs":{"command":"go build ./..."}}`},
-		{SessionID: "sess-test", MessageID: msgID, EventType: "observation", Round: 2, ToolName: "executeTool", Result: "编译成功，无错误输出"},
-		{SessionID: "sess-test", MessageID: msgID, EventType: "think", Round: 3, Content: "搜索数据库相关的代码"},
-		{SessionID: "sess-test", MessageID: msgID, EventType: "observation", Round: 3, ToolName: "searchMemory", Result: "找到 3 条相关代码 dao/session.go 中的 SearchExecutionLogs"},
+		{MessageID: msgID, EventType: "think", Round: 1, Content: "我要先读取 chat.go 文件了解结构"},
+		{MessageID: msgID, EventType: "action", Round: 1, ToolName: "executeTool", ToolArgs: `{"mcp_tool_name":"read_file","mcp_inputs":{"path":"internal/service/chat.go"}}`},
+		{MessageID: msgID, EventType: "observation", Round: 1, ToolName: "executeTool", Result: "package service func agentLoop"},
+		{MessageID: msgID, EventType: "think", Round: 2, Content: "现在执行命令编译项目"},
+		{MessageID: msgID, EventType: "action", Round: 2, ToolName: "executeTool", ToolArgs: `{"mcp_tool_name":"execute_command","mcp_inputs":{"command":"go build ./..."}}`},
+		{MessageID: msgID, EventType: "observation", Round: 2, ToolName: "executeTool", Result: "编译成功，无错误输出"},
+		{MessageID: msgID, EventType: "think", Round: 3, Content: "搜索数据库相关的代码"},
+		{MessageID: msgID, EventType: "observation", Round: 3, ToolName: "searchMemory", Result: "找到 3 条相关代码 dao/session.go 中的 SearchExecutionLogs"},
 	}
 	for _, l := range logs {
 		if _, err := CreateExecutionLog(l); err != nil {
@@ -67,7 +67,7 @@ func TestSearchExecutionLogsBySession(t *testing.T) {
 	seedLogs(t)
 
 	// 1. 中文查询命中
-	hits, err := SearchExecutionLogsBySession("读取 chat.go", "sess-test", 8, 0, 0)
+	hits, err := SearchExecutionLogsBySession("读取 chat.go", 8, 0, 0)
 	if err != nil {
 		t.Fatalf("检索失败: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestSearchExecutionLogsBySession(t *testing.T) {
 	t.Logf("中文查询命中 %d 条，Top1: [%s] 第%d轮 score=%d", len(hits), hits[0].EventType, hits[0].Round, hits[0].Score)
 
 	// 2. 英文/命令查询命中
-	hits2, err := SearchExecutionLogsBySession("go build", "sess-test", 8, 0, 0)
+	hits2, err := SearchExecutionLogsBySession("go build", 8, 0, 0)
 	if err != nil {
 		t.Fatalf("检索失败: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestSearchExecutionLogsBySession(t *testing.T) {
 	t.Logf("命令查询命中 %d 条，Top1: [%s] 第%d轮", len(hits2), hits2[0].EventType, hits2[0].Round)
 
 	// 3. roundTo 过滤
-	hits3, err := SearchExecutionLogsBySession("读取", "sess-test", 8, 1, 0)
+	hits3, err := SearchExecutionLogsBySession("读取", 8, 1, 0)
 	if err != nil {
 		t.Fatalf("检索失败: %v", err)
 	}
@@ -101,23 +101,17 @@ func TestSearchExecutionLogsBySession(t *testing.T) {
 	}
 	t.Logf("roundTo=1 命中 %d 条（全部 <= 第1轮）", len(hits3))
 
-	// 4. 会话隔离：其他会话检索不到
-	hits4, err := SearchExecutionLogsBySession("读取 chat.go", "sess-other", 8, 0, 0)
+	// 4. 去 session 后按用户维度检索：传入其他会话 ID 仍可命中（同属 default 用户）
+	hits4, err := SearchExecutionLogsBySession("读取 chat.go", 8, 0, 0)
 	if err != nil {
 		t.Fatalf("检索失败: %v", err)
 	}
-	if len(hits4) != 0 {
-		t.Errorf("其他会话不应检索到本会话步骤，实际 %d 条", len(hits4))
+	if len(hits4) == 0 {
+		t.Errorf("去 session 后按用户维度检索，其他会话 ID 下仍应命中本用户步骤")
 	}
 
-	// 5. 空会话 ID
-	hits5, err := SearchExecutionLogsBySession("读取", "", 8, 0, 0)
-	if err != nil {
-		t.Fatalf("检索失败: %v", err)
-	}
-	if len(hits5) != 0 {
-		t.Errorf("空 sessionID 应返回空，实际 %d 条", len(hits5))
-	}
+	// 5. 去 session 后统一检索：此函数不再接受 sessionID 参数
+	_ = hits4
 }
 
 // TestSplitKeywords 验证关键词切分（含中文 bigram）
@@ -151,7 +145,7 @@ func TestSearchExecutionLogsBySessionNoMatch(t *testing.T) {
 	seedLogs(t)
 
 	// 无关键词命中且未指定 roundTo -> 返回最近步骤
-	hits, err := SearchExecutionLogsBySession("zzzz不存在的关键词zzzz", "sess-test", 3, 0, 0)
+	hits, err := SearchExecutionLogsBySession("zzzz不存在的关键词zzzz", 3, 0, 0)
 	if err != nil {
 		t.Fatalf("检索失败: %v", err)
 	}
@@ -163,7 +157,7 @@ func TestSearchExecutionLogsBySessionNoMatch(t *testing.T) {
 	}
 
 	// 无命中且指定 roundTo -> 返回空（精确检索）
-	hits2, err := SearchExecutionLogsBySession("zzzz不存在的关键词zzzz", "sess-test", 3, 2, 0)
+	hits2, err := SearchExecutionLogsBySession("zzzz不存在的关键词zzzz", 3, 2, 0)
 	if err != nil {
 		t.Fatalf("检索失败: %v", err)
 	}

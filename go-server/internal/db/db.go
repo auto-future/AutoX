@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS message_attachments (
 -- 执行日志表（合并工具调用和 Agent 事件）
 CREATE TABLE IF NOT EXISTS execution_logs (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id   TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  session_id   TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE,
   message_id   INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
   event_type   TEXT NOT NULL,
   round        INTEGER NOT NULL,
@@ -304,6 +304,26 @@ CREATE INDEX IF NOT EXISTS idx_message_queue_session ON message_queue(session_id
 func initTables(d *sql.DB) error {
 	if _, e := d.Exec(schema); e != nil {
 		return e
+	}
+	// 迁移（session 去除）：为所有原 session 维度的表补充 user_id 列，回填默认用户 'default'。
+	// 后续业务代码全部改为 user_id 维度，session_id 仅作为历史兼容列保留（不再被引用）。
+	for _, t := range []struct{ table, col string }{
+		{"chat_messages", "user_id"},
+		{"execution_logs", "user_id"},
+		{"change_logs", "user_id"},
+		{"ssh_executions", "user_id"},
+		{"message_queue", "user_id"},
+		{"tool_call_stats", "user_id"},
+	} {
+		if e := ensureColumn(d, t.table, t.col, "TEXT NOT NULL DEFAULT 'default'"); e != nil {
+			return e
+		}
+	}
+	// 为兼容旧数据，把已有行的 user_id 回填为 'default'（旧库只有单一用户）。
+	for _, t := range []string{"chat_messages", "execution_logs", "change_logs", "ssh_executions", "message_queue", "tool_call_stats"} {
+		if _, e := d.Exec("UPDATE " + t + " SET user_id = 'default' WHERE user_id IS NULL OR user_id = ''"); e != nil {
+			return e
+		}
 	}
 	// 迁移：旧库的 execution_logs 可能缺少 description 列，补上。
 	if e := ensureColumn(d, "execution_logs", "description", "TEXT"); e != nil {

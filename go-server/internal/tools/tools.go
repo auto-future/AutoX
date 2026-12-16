@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -91,7 +92,7 @@ func ToolSpecs() []service.ToolSpec {
 			Type: "function",
 			Function: service.FunctionDef{
 				Name:        "wait_for",
-				Description: "通用等待工具。内部把等待切成多个短片段（每个片段结束生成一个「检查点」并实时上报进度），收到异步通知（外部事件、后台任务完成、其他智能体消息等）或到达上限后立即返回。请尽量用短等待：单次默认只等 15 秒、最多 30 秒；需要更久时请分多次调用，并在等待前先设置好检查点（说明你在等什么、下一步做什么），避免长时间空转。",
+				Description: "通用等待工具。仅当前一步启动的是异步任务（如后台命令、异步工具调用、其他智能体任务等），需要等待该任务的结果或通知时才可使用。内部把等待切成多个短片段（每个片段结束生成一个「检查点」并实时上报进度），收到异步通知（外部事件、后台任务完成、其他智能体消息等）或到达上限后立即返回。请尽量用短等待：单次默认只等 15 秒、最多 30 秒；需要更久时请分多次调用，并在等待前先设置好检查点（说明你在等什么、下一步做什么），避免长时间空转。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -101,7 +102,7 @@ func ToolSpecs() []service.ToolSpec {
 						},
 						"timeout": map[string]any{
 							"type":        "number",
-							"description": "等待时间（秒，默认 120，最大 300）",
+							"description": "等待时间（秒，默认 15，最大 30），内部按 3 秒切片检查并上报检查点",
 						},
 					},
 					"required": []string{"reason"},
@@ -236,7 +237,28 @@ func callToolInner(name string, args map[string]any, sessionID string) (string, 
 	return fmt.Sprintf("工具不存在: %s\n\n可用工具：%s", name, strings.Join(knownTools, ", ")), nil
 }
 
-// handleExecuteTool 通过 MCP Pool 分发工具调用到 builtin / 远程 MCP Server
+// ToolTransportMode 返回工具调用传输模式，由环境变量 ACM_TOOL_TRANSPORT 控制：
+//
+//	local（默认）— 内置工具一律走进程内直连，完全不经过 MCP 传输层；
+//	               只有本地注册表里没有的工具（远程 MCP Server 提供的）才走 MCP Pool。
+//	auto          — 内置工具优先本地直连，直连报错时回落 MCP Pool。
+//	mcp           — 强制走 MCP Pool（保留旧行为，用于对比排查 / 应急回退）。
+func ToolTransportMode() string {
+	m := strings.ToLower(strings.TrimSpace(os.Getenv("ACM_TOOL_TRANSPORT")))
+	switch m {
+	case "local", "auto", "mcp":
+		return m
+	}
+	return "local"
+}
+
+// handleExecuteTool 分发工具调用。
+//
+// 关键设计：内置工具默认走「进程内直连」（localToolRegistry），
+// 不经过 MCP Server / JSON-RPC / session 这一层，因此 MCP 通信协议本身
+// 出 bug（序列化异常、session 断开、in-memory transport 阻塞等）时，
+// execute_command 等关键工具依然可用。
+// 仅当工具不在本地注册表中（即由远程 MCP Server 提供）才回落到 MCP Pool。
 func handleExecuteTool(args map[string]any) (string, error) {
 	toolName, _ := args["mcp_tool_name"].(string)
 	if toolName == "" {
@@ -246,6 +268,25 @@ func handleExecuteTool(args map[string]any) (string, error) {
 	if inputs == nil {
 		inputs = make(map[string]any)
 	}
+
+	mode := ToolTransportMode()
+
+	// ── 1. 进程内直连（默认路径）──
+	if mode != "mcp" && HasLocalTool(toolName) {
+		result, found, err := InvokeLocalTool(toolName, inputs)
+		if found {
+			if err == nil {
+				return result, nil
+			}
+			if mode == "local" {
+				return fmt.Sprintf("工具 %s 执行失败 (local): %v", toolName, err), nil
+			}
+			// mode == "auto"：直连失败，记录后回落 MCP
+			fmt.Printf("[Tools] 本地直连 %s 失败，回落 MCP: %v\n", toolName, err)
+		}
+	}
+
+	// ── 2. MCP Pool 兜底（远程 MCP Server 工具 / auto 模式回落 / mcp 模式）──
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	result, serverName, err := service.McpGetPool().CallTool(ctx, toolName, inputs)

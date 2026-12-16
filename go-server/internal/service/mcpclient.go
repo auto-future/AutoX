@@ -33,6 +33,10 @@ type McpPool struct {
 	mu       sync.RWMutex
 	sessions map[string]*mcpSessionEntry // serverID → entry
 
+	// 本地内置工具清单（由 tools 包在启动时注入）。
+	// 用于工具发现降级：本地 MCP Server 不可用时，工具列表依然完整。
+	localTools []McpToolInfo
+
 	// 工具语义向量缓存（懒加载，工具列表变更时失效）
 	embeddingMu    sync.Mutex
 	toolEmbeddings []ToolEmbedding // 主模型缓存（name+description）
@@ -77,6 +81,17 @@ func (p *McpPool) RegisterLocalSession(session *mcp.ClientSession, groupID strin
 }
 
 // Reload 从数据库加载所有已启用的 MCP Server，建立/刷新连接。
+// RegisterLocalTools 注入本地内置工具清单（启动时由 tools 包提供）。
+//
+// 该清单不依赖任何 MCP 连接，用于「工具发现降级」：当本地 MCP Server
+// 启动失败或通信异常时，ListAllTools 仍能返回完整的内置工具列表。
+func (p *McpPool) RegisterLocalTools(tools []McpToolInfo) {
+	p.mu.Lock()
+	p.localTools = tools
+	p.mu.Unlock()
+	p.invalidateToolEmbeddings()
+	log.Printf("[MCP] 已注入本地工具清单: %d 个（不依赖 MCP 连接）", len(tools))
+}
 // 已在连接池中的 server 如配置无变化则复用，否则重连。
 func (p *McpPool) Reload() error {
 	servers, err := dao.ListEnabledMcpServers()
@@ -258,9 +273,14 @@ func (p *McpPool) getOrBuildEmbeddings() []ToolEmbedding {
 	return result
 }
 
-// listAllToolsLocked 内部方法（调用者需持有 mu.RLock 或 mu.Lock）
+// listAllToolsLocked 内部方法（调用者需持有 mu.RLock 或 mu.Lock）。
+//
+// 结果 = MCP 连接池中的工具 + 本地注入的内置工具清单（按 name 去重，MCP 优先）。
+// 这样即使本地 MCP Server 不可用，内置工具依然能被工具发现检索到。
 func (p *McpPool) listAllToolsLocked() []McpToolInfo {
-	out := make([]McpToolInfo, 0)
+	out := make([]McpToolInfo, 0, len(p.localTools)+8)
+	seen := make(map[string]bool, len(p.localTools)+8)
+
 	for _, entry := range p.sessions {
 		for _, t := range entry.tools {
 			desc := ""
@@ -274,7 +294,17 @@ func (p *McpPool) listAllToolsLocked() []McpToolInfo {
 				ServerID:    entry.server.ID,
 				InputSchema: schemaToMap(t.InputSchema),
 			})
+			seen[t.Name] = true
 		}
+	}
+
+	// 补充 MCP 侧未提供的内置工具（降级路径）
+	for _, t := range p.localTools {
+		if seen[t.Name] {
+			continue
+		}
+		out = append(out, t)
+		seen[t.Name] = true
 	}
 	return out
 }

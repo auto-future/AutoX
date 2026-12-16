@@ -160,8 +160,6 @@
       :input-text="inputText"
       :pending-files="pendingFiles"
       :streaming="streaming"
-      :current-session-id="currentSessionId"
-      :session-list="sessionList"
       :active-provider-id="aiConfig.activeProviderId"
       :providers="aiConfig.providers"
       :message-queue="messageQueue"
@@ -171,9 +169,6 @@
       @update:inputText="(v) => (inputText = v)"
       @send="handleSend"
       @keydown="handleKeyDown"
-      @new-chat="handleNewChat"
-      @session-change="handleSessionChange"
-      @delete-session="handleDeleteSession"
       @provider-change="setActiveProvider"
       @clear="handleClear"
       @file-select="handleFileSelect"
@@ -251,16 +246,11 @@ const {
   agentEvents,
   streamParts,
   messagesRef,
-  currentSessionId,
   historyLoading,
-  sessionList,
   messageQueue,
   currentMessageId,
   formatTime,
   handleDeleteUserMessage,
-  handleNewChat,
-  handleSessionChange,
-  handleDeleteSession,
   userMessages,
   allUserMessages,
   hasMoreUserMessages,

@@ -37,8 +37,8 @@ func TestBootRecovery_ReuseAcrossRestart(t *testing.T) {
 		t.Fatalf("create assistant: %v", err)
 	}
 	for _, l := range []ExecutionLogParams{
-		{SessionID: sess, MessageID: assistantID, EventType: "think", Round: 1, Content: "pre-crash thought"},
-		{SessionID: sess, MessageID: assistantID, EventType: "action", Round: 1, ToolName: "executeTool", ToolArgs: "{}"},
+		{MessageID: assistantID, EventType: "think", Round: 1, Content: "pre-crash thought"},
+		{MessageID: assistantID, EventType: "action", Round: 1, ToolName: "executeTool", ToolArgs: "{}"},
 	} {
 		if _, err := CreateExecutionLog(l); err != nil {
 			t.Fatalf("write log: %v", err)
@@ -51,14 +51,14 @@ func TestBootRecovery_ReuseAcrossRestart(t *testing.T) {
 
 	var stoppedCnt int
 	d, _ := db.Get()
-	if err := d.QueryRow("SELECT COUNT(*) FROM execution_logs WHERE session_id = ? AND message_id = ? AND event_type = 'stopped'", sess, assistantID).Scan(&stoppedCnt); err != nil {
+	if err := d.QueryRow("SELECT COUNT(*) FROM execution_logs WHERE user_id = 'default' AND message_id = ? AND event_type = 'stopped'", assistantID).Scan(&stoppedCnt); err != nil {
 		t.Fatalf("query stopped: %v", err)
 	}
 	if stoppedCnt != 0 {
 		t.Fatalf("recovering assistant must not be marked stopped; got %d", stoppedCnt)
 	}
 
-	if got := GetIncompleteAssistantMessage(sess, userID); got != assistantID {
+	if got := GetIncompleteAssistantMessage(userID); got != assistantID {
 		t.Fatalf("expected reuse assistant %d, got %d", assistantID, got)
 	}
 }
@@ -86,7 +86,7 @@ func TestBootRecovery_StoppedWhenAbandoned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create assistant: %v", err)
 	}
-	if _, err := CreateExecutionLog(ExecutionLogParams{SessionID: sess, MessageID: assistantID, EventType: "think", Round: 1, Content: "leftover"}); err != nil {
+	if _, err := CreateExecutionLog(ExecutionLogParams{MessageID: assistantID, EventType: "think", Round: 1, Content: "leftover"}); err != nil {
 		t.Fatalf("write log: %v", err)
 	}
 
@@ -96,14 +96,14 @@ func TestBootRecovery_StoppedWhenAbandoned(t *testing.T) {
 
 	var stoppedCnt int
 	d, _ := db.Get()
-	if err := d.QueryRow("SELECT COUNT(*) FROM execution_logs WHERE session_id = ? AND message_id = ? AND event_type = 'stopped'", sess, assistantID).Scan(&stoppedCnt); err != nil {
+	if err := d.QueryRow("SELECT COUNT(*) FROM execution_logs WHERE user_id = 'default' AND message_id = ? AND event_type = 'stopped'", assistantID).Scan(&stoppedCnt); err != nil {
 		t.Fatalf("query stopped: %v", err)
 	}
 	if stoppedCnt != 1 {
 		t.Fatalf("abandoned task should get 1 stopped, got %d", stoppedCnt)
 	}
 
-	if got := GetIncompleteAssistantMessage(sess, userID); got != 0 {
+	if got := GetIncompleteAssistantMessage(userID); got != 0 {
 		t.Fatalf("stopped message must not be reused, got %d", got)
 	}
 }

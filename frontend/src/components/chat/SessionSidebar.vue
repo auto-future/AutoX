@@ -1,11 +1,11 @@
 <template>
   <div class="chat-sidebar">
     <div class="sidebar-header">
-      <span class="sidebar-title">对话记录</span>
+      <span class="sidebar-title">任务</span>
       <span class="sidebar-count">{{ userMessages.length }} / {{ allUserMessages.length }}</span>
     </div>
     <div class="sidebar-content" ref="sidebarRef" @scroll="(e: Event) => emit('scroll', e)">
-      <div v-if="allUserMessages.length === 0" class="sidebar-empty">暂无对话记录</div>
+      <div v-if="allUserMessages.length === 0" class="sidebar-empty">暂无任务</div>
       <a-list :data-source="userMessages" :loading="loading" size="small" :split="false">
         <template #renderItem="{ item, index }">
           <a-list-item

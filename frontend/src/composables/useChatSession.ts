@@ -1259,119 +1259,7 @@ export function useChatSession() {
     }
   }
 
-  async function handleSessionChange(newSessionId: string) {
-    console.log('[Session] 切换会话触发:', newSessionId, '当前:', currentSessionId.value)
-    if (currentSessionId.value === newSessionId) return
 
-    // 中止当前流（如果有），后端智能体不受影响，继续在后台运行写库
-    clearStreamState()
-
-    currentSessionId.value = newSessionId
-    sessionId = newSessionId
-    localStorage.setItem(SESSION_KEY, newSessionId)
-
-    messages.value = []
-    displayMessages.value = []
-    allUserMessages.value = []
-    selectedUserIndex.value = null
-    resetRowHeights()
-    clearMdCache()
-
-    await loadHistory()
-    await loadUserMessages()
-    await loadMessageQueue()
-    // 切换会话：同样先加载最新一条用户输入的步骤历史，再重建 SSE 连接
-    if (selectedUserIndex.value === null && userMessages.value.length > 0) {
-      selectedUserIndex.value = 0
-    }
-    await loadSelectedSteps()
-
-    // 重新订阅队列事件 SSE
-    subscribeQueueEvents(newSessionId)
-
-    // 为队列中正在运行的任务建立 SSE 订阅
-    const runningQueueItems = messageQueue.value.filter(item => item.state === 'running' && item.messageId)
-    if (runningQueueItems.length > 0) {
-      for (const item of runningQueueItems) {
-        if (item.messageId) {
-          if (!taskToUserMsgId.has(item.messageId)) {
-            const uid = allUserMessages.value.find(m => m.id === item.messageId)?.id ?? allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id ?? Date.now()
-            taskToUserMsgId.set(item.messageId, uid)
-            const ts = createEmptyTaskState(uid)
-            ts.streaming = true
-            taskStreamStates.set(item.messageId, ts)
-          }
-          attachLiveTaskByMessageId(item.messageId)
-        }
-      }
-    } else if (pendingIncompleteTask.value) {
-      pendingIncompleteTask.value = false
-      // 为所有运行中的任务建立 SSE 订阅（多任务并行）
-      const activeRunningTasks = runningTasks.value.filter(t => t.state === 'running')
-      if (activeRunningTasks.length > 0) {
-        for (const rt of activeRunningTasks) {
-          if (!taskToUserMsgId.has(rt.messageId)) {
-            const uid = allUserMessages.value.find(m => m.id === rt.messageId)?.id ?? allUserMessages.value.find(m => !m.hasExecution && !m.hasStopped)?.id
-            if (uid) {
-              taskToUserMsgId.set(rt.messageId, uid)
-              const ts = createEmptyTaskState(uid)
-              ts.streaming = false
-              taskStreamStates.set(rt.messageId, ts)
-            }
-          }
-          attachLiveTaskByMessageId(rt.messageId)
-        }
-      } else {
-        attachLiveTaskBySessionId(currentSessionId.value)
-      }
-    }
-  }
-
-  async function handleDeleteSession() {
-    if (!currentSessionId.value) return
-
-    Modal.confirm({
-      title: '确认删除',
-      content: '确定要删除当前会话吗？此操作不可恢复。',
-      okText: '删除',
-      okType: 'danger',
-      cancelText: '取消',
-      async onOk() {
-        try {
-          const deletedSessionId = currentSessionId.value
-          await api.deleteHistory(deletedSessionId)
-          message.success('会话已删除')
-
-          // 中止流（后端智能体不受影响）
-          clearStreamState()
-          clearMessageQueueLocalAndDb()
-          messages.value = []
-          displayMessages.value = []
-          allUserMessages.value = []
-          selectedUserIndex.value = null
-          inputText.value = ''
-          clearMdCache()
-
-          if (sessionList.value.length > 1) {
-            const firstSession = sessionList.value.find((s) => s.id !== deletedSessionId)
-            if (firstSession) {
-              currentSessionId.value = firstSession.id
-              sessionId = firstSession.id
-              localStorage.setItem(SESSION_KEY, firstSession.id)
-              await loadHistory()
-              await loadUserMessages()
-            }
-          } else {
-            handleNewChat()
-          }
-
-          await loadSessionList()
-        } catch (e: any) {
-          message.error('删除失败: ' + (e.message || '未知错误'))
-        }
-      },
-    })
-  }
 
   /** 删除单条用户输入及其助手回复、步骤日志 */
   async function handleDeleteUserMessage(item: UserMessageItem) {
@@ -2607,16 +2495,12 @@ export function useChatSession() {
     // 会话
     currentSessionId,
     historyLoading,
-    sessionList,
     messageQueue,
     // 任务跟踪
     currentMessageId,
     runningTasks,
     taskStreamStates,
     activeMessageId,
-    loadSessionList,
-    handleSessionChange,
-    handleDeleteSession,
     handleDeleteUserMessage,
     handleNewChat,
     formatTime,

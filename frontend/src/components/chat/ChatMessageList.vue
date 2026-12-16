@@ -26,7 +26,7 @@
             </a-tag>
           </div>
           <!-- 历史智能体执行步骤：明细按需加载，独立 Map 存储，不受消息对象重建影响 -->
-          <div v-if="msg.agentEvents && msg.agentEvents.length > 0" class="agent-reasoning">
+          <div v-if="msg.agentEvents && msg.agentEvents.length > 0 && !isActiveStreaming(msg)" class="agent-reasoning">
             <div class="agent-event-list">
               <div v-for="(ev, ei) in mergeEvents(msg.agentEvents)" :key="ei" class="agent-event-row">
                 <AgentEventItem
@@ -40,7 +40,7 @@
               </div>
             </div>
           </div>
-          <div v-else-if="getMessageLogs(msg.id)?.events?.length" class="agent-reasoning">
+          <div v-else-if="getMessageLogs(msg.id)?.events?.length && !isActiveStreaming(msg)" class="agent-reasoning">
             <div class="agent-event-list">
               <div
                 v-for="(ev, ei) in mergeEvents(getMessageLogs(msg.id)!.events)"
@@ -61,7 +61,7 @@
           <!-- 步骤历史由侧边栏点击用户输入时动态加载；
                加载期间不显示转圈（步骤很快返回，避免闪烁干扰阅读），
                仅在没有执行记录时给出轻量提示。 -->
-          <div v-else-if="getMessageLogs(msg.id)?.loaded" class="agent-reasoning-collapsed">
+          <div v-else-if="getMessageLogs(msg.id)?.loaded && !isActiveStreaming(msg)" class="agent-reasoning-collapsed">
             <span class="no-logs-hint">（无执行记录）</span>
           </div>
           <!-- Markdown 渲染 -->
@@ -251,6 +251,18 @@ function mergeEvents(events: AgentStepEvent[]): AgentStepEvent[] {
 
 /** 实时事件合并结果（缓存，避免每帧重算） */
 const mergedLiveEvents = computed(() => mergeEvents(props.agentEvents))
+
+const activeStreamMessageId = computed(() => {
+  for (const ev of props.agentEvents) {
+    if (ev.messageId != null && ev.messageId > 0) return ev.messageId
+  }
+  return undefined
+})
+
+/** 该消息是否正处于「正在运行的步骤区」接管展示（避免上下两份同样的步骤列表） */
+function isActiveStreaming(msg: { id?: number | null }): boolean {
+  return props.streaming && msg.id != null && msg.id > 0 && msg.id === activeStreamMessageId.value
+}
 </script>
 
 <style scoped>

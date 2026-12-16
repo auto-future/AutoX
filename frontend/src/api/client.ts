@@ -621,7 +621,21 @@ export const api = {
 
   async getHistoryList(): Promise<Array<{ id: string; title: string; createdAt: string; updatedAt: string; messageCount: number }>> {
     const { data } = await http.get('/history')
-    return data
+    // 后端返回任务维度（UserTaskItem[]）：每个用户输入即一个任务。
+    const list = Array.isArray(data) ? data : []
+    return list.map((t: any) => ({
+      // 用真实 sessionId 作为 id，保证会话校验/回退逻辑仍可用；无 sessionId 时回退到 messageId
+      id: String(t.sessionId || t.messageId || ''),
+      title: t.content || '新对话',
+      createdAt: t.createdAt,
+      updatedAt: t.assistantAt || t.createdAt,
+      messageCount: t.roundCount || 0,
+      // 额外携带任务字段，供后续按任务维度展示
+      messageId: t.messageId,
+      project: t.project,
+      remark: t.remark,
+      assistantContent: t.assistantContent,
+    }))
   },
 
   async getHistory(id: string): Promise<any> {

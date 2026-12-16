@@ -61,8 +61,8 @@ func buildExecutionLogWhere(q ExecutionLogQuery) (string, []any) {
 	args := []any{}
 
 	if s := strings.TrimSpace(q.SessionID); s != "" {
-		conds = append(conds, "session_id = ?")
-		args = append(args, s)
+		conds = append(conds, "user_id = ?")
+		args = append(args, "default")
 	}
 	if q.MessageID > 0 {
 		conds = append(conds, "message_id = ?")
@@ -132,7 +132,7 @@ func ListExecutionLogs(q ExecutionLogQuery) ([]ExecutionLogRow, int, error) {
 		order = "ASC"
 	}
 
-	sqlStr := `SELECT id, session_id, message_id, event_type, round, content, tool_name, tool_args,
+	sqlStr := `SELECT id, message_id, event_type, round, content, tool_name, tool_args,
 		description, status, result, error, total_rounds, started_at, completed_at, created_at
 		FROM execution_logs WHERE ` + where + ` ORDER BY id ` + order + ` LIMIT ? OFFSET ?`
 	queryArgs := append(append([]any{}, args...), pageSize, offset)
@@ -148,7 +148,7 @@ func ListExecutionLogs(q ExecutionLogQuery) ([]ExecutionLogRow, int, error) {
 		var r ExecutionLogRow
 		var content, toolName, toolArgs, description, status, result, errText, startedAt, completedAt sql.NullString
 		var totalRounds sql.NullInt64
-		if err := rows.Scan(&r.ID, &r.SessionID, &r.MessageID, &r.EventType, &r.Round,
+		if err := rows.Scan(&r.ID, &r.MessageID, &r.EventType, &r.Round,
 			&content, &toolName, &toolArgs, &description, &status, &result, &errText,
 			&totalRounds, &startedAt, &completedAt, &r.CreatedAt); err != nil {
 			return nil, 0, err
@@ -249,8 +249,8 @@ func ListExecutionLogSessions(limit int) ([]ExecutionLogSession, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := d.Query(`SELECT session_id, COUNT(*) AS c, MAX(created_at) AS last_at
-		FROM execution_logs GROUP BY session_id ORDER BY last_at DESC LIMIT ?`, limit)
+	rows, err := d.Query(`SELECT 'default', COUNT(*) AS c, MAX(created_at) AS last_at
+		FROM execution_logs WHERE user_id = 'default' ORDER BY last_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +352,7 @@ func GetExecutionLogByID(id int64) (*ExecutionLogRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	row := d.QueryRow(`SELECT id, session_id, message_id, event_type, round, content, tool_name, tool_args,
+	row := d.QueryRow(`SELECT id, message_id, event_type, round, content, tool_name, tool_args,
 		description, status, result, error, total_rounds, started_at, completed_at, created_at,
 		result_stored, result_summary, result_keywords, result_files, result_meta
 		FROM execution_logs WHERE id = ?`, id)
@@ -361,7 +361,7 @@ func GetExecutionLogByID(id int64) (*ExecutionLogRow, error) {
 	var content, toolName, toolArgs, description, status, result, errText, startedAt, completedAt sql.NullString
 	var totalRounds, resultStored sql.NullInt64
 	var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
-	err = row.Scan(&r.ID, &r.SessionID, &r.MessageID, &r.EventType, &r.Round,
+	err = row.Scan(&r.ID, &r.MessageID, &r.EventType, &r.Round,
 		&content, &toolName, &toolArgs, &description, &status, &result, &errText,
 		&totalRounds, &startedAt, &completedAt, &r.CreatedAt,
 		&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta)

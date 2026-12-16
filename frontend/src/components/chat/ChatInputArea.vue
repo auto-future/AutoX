@@ -75,37 +75,6 @@
     <div class="input-container">
       <!-- 内嵌工具栏 -->
       <div class="inline-toolbar">
-        <div class="toolbar-left">
-          <a-tooltip title="新建对话">
-            <a-button type="text" size="small" @click="emit('new-chat')" class="toolbar-icon-btn">
-              <template #icon><PlusOutlined /></template>
-            </a-button>
-          </a-tooltip>
-          <a-select
-            :value="currentSessionId"
-            size="small"
-            style="width: 140px"
-            placeholder="选择会话"
-            @change="(v: any) => emit('session-change', String(v))"
-            class="session-select"
-          >
-            <a-select-option v-for="session in sessionList" :key="session.id" :value="session.id">
-              {{ session.title || session.id }}
-            </a-select-option>
-          </a-select>
-          <a-tooltip title="删除当前会话">
-            <a-button
-              type="text"
-              size="small"
-              danger
-              @click="emit('delete-session')"
-              :disabled="sessionList.length === 0"
-              class="toolbar-icon-btn"
-            >
-              <template #icon><DeleteOutlined /></template>
-            </a-button>
-          </a-tooltip>
-        </div>
         <div class="toolbar-right">
           <a-select
             :value="activeProviderId"
@@ -174,15 +143,12 @@ import {
   ClearOutlined,
   CloseOutlined,
   ClockCircleOutlined,
-  DeleteOutlined,
   LoadingOutlined,
   PaperClipOutlined,
   PictureOutlined,
-  PlusOutlined,
   SendOutlined,
   SyncOutlined,
 } from '@ant-design/icons-vue'
-import type { SessionListItem } from '@/types/chat'
 
 const textareaRef = ref<any>(null)
 
@@ -203,8 +169,6 @@ const props = defineProps<{
   inputText: string
   pendingFiles: File[]
   streaming: boolean
-  currentSessionId: string
-  sessionList: SessionListItem[]
   activeProviderId: string
   providers: Array<{ id: string; name: string; model: string }>
   messageQueue: QueueItem[]
@@ -222,9 +186,6 @@ const emit = defineEmits<{
   (e: 'update:inputText', v: string): void
   (e: 'send'): void
   (e: 'keydown', ev: KeyboardEvent): void
-  (e: 'new-chat'): void
-  (e: 'session-change', id: string): void
-  (e: 'delete-session'): void
   (e: 'provider-change', id: string): void
   (e: 'clear'): void
   (e: 'file-select', f: File): boolean | void
@@ -471,7 +432,6 @@ function handlePaste(e: ClipboardEvent) {
   color: #1890ff;
 }
 
-.session-select :deep(.ant-select-selector),
 .model-select :deep(.ant-select-selector) {
   height: 28px !important;
   min-height: 28px !important;
@@ -479,7 +439,6 @@ function handlePaste(e: ClipboardEvent) {
   font-size: 12px !important;
 }
 
-.session-select :deep(.ant-select-selection-item),
 .model-select :deep(.ant-select-selection-item) {
   line-height: 26px !important;
   font-size: 12px !important;

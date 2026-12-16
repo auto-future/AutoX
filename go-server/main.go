@@ -85,14 +85,37 @@ func main() {
 	service.SetToolSpecsProvider(tools.ToolSpecs)
 	service.SetToolCaller(tools.CallTool)
 
-	// 初始化本地内置 MCP Server（每个域一个独立 Server，外部 MCP Server 也各自独立注册）
+	// 工具调用传输模式：local（默认，内置工具走进程内直连）/ auto / mcp
+	toolMode := tools.ToolTransportMode()
+	log.Printf("[Tools] 传输模式: %s（内置工具 %d 个支持进程内直连）",
+		toolMode, len(tools.LocalToolNames()))
+
+
+	// 注入本地内置工具清单到连接池：工具发现（searchMemory scope=tools）
+	// 不再依赖 MCP 连接是否正常，MCP 挂掉时内置工具依然可见可调。
+	localMetas := tools.LocalToolMetas()
+	localInfos := make([]service.McpToolInfo, 0, len(localMetas))
+	for _, m := range localMetas {
+		localInfos = append(localInfos, service.McpToolInfo{
+			Name:        m.Name,
+			Description: m.Description,
+			ServerName:  m.Group,
+			ServerID:    "builtin-" + m.Group,
+			InputSchema: m.InputSchema,
+		})
+	}
+	service.McpGetPool().RegisterLocalTools(localInfos)
+	// 初始化本地内置 MCP Server（每个域一个独立 Server，外部 MCP Server 也各自独立注册）。
+	// 注意：这里失败不再 Fatal —— 关键工具（execute_command 等）默认走进程内直连，
+	// 不依赖 MCP 传输层；MCP Server 仅用于工具发现/展示与远程客户端接入。
 	sessions, err := tools.InitBuiltinMcpServers()
 	if err != nil {
-		log.Fatalf("[Fatal] 本地 MCP Server 初始化失败: %v", err)
+		log.Printf("[MCP] 本地 MCP Server 初始化失败: %v（不影响内置工具调用，已降级为进程内直连）", err)
+		sessions = nil
 	}
 	for _, s := range sessions {
 		if err := service.McpGetPool().RegisterLocalSession(s.Session, s.Group); err != nil {
-			log.Fatalf("[Fatal] 注册本地 MCP session [%s] 失败: %v", s.Group, err)
+			log.Printf("[MCP] 注册本地 MCP session [%s] 失败: %v（该组工具仍可通过进程内直连调用）", s.Group, err)
 		}
 	}
 

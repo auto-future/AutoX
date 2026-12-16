@@ -468,9 +468,9 @@ type SessionMessage struct {
 }
 
 // GetSessionMessages 获取会话的所有消息
-func GetSessionMessages(sessionID string) ([]SessionMessage, error) {
+func GetSessionMessages() ([]SessionMessage, error) {
 	d := db.MustGet()
-	rows, err := d.Query(`SELECT id, role, content, created_at FROM chat_messages WHERE session_id = ? ORDER BY id ASC`, sessionID)
+	rows, err := d.Query(`SELECT id, role, content, created_at FROM chat_messages WHERE user_id = 'default' ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -496,16 +496,16 @@ type RecentHistoryEntry struct {
 }
 
 // GetRecentHistory 获取最近 N 次用户输入及其结果（从 chat_messages + execution_logs 查询）
-func GetRecentHistory(sessionID string, limit int) []RecentHistoryEntry {
-	if sessionID == "" || limit <= 0 {
+func GetRecentHistory(limit int) []RecentHistoryEntry {
+	if limit <= 0 {
 		return nil
 	}
 	d := db.MustGet()
 
 	// 最近 N 条用户消息（按时间倒序）
 	rows, err := d.Query(`SELECT id, content FROM chat_messages
-		WHERE session_id = ? AND role = 'user' AND content != ''
-		ORDER BY id DESC LIMIT ?`, sessionID, limit)
+		WHERE user_id = 'default' AND role = 'user' AND content != ''
+		ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil
 	}
@@ -544,8 +544,8 @@ func GetRecentHistory(sessionID string, limit int) []RecentHistoryEntry {
 		if err != nil {
 			// 回退到旧逻辑：查找紧随其后的助手消息（旧数据没有 parent_id）
 			err = d.QueryRow(`SELECT id FROM chat_messages
-				WHERE session_id = ? AND id > ? AND role = 'assistant'
-				ORDER BY id ASC LIMIT 1`, sessionID, u.ID).Scan(&assistantID)
+				WHERE user_id = 'default' AND id > ? AND role = 'assistant'
+				ORDER BY id ASC LIMIT 1`, u.ID).Scan(&assistantID)
 			if err != nil {
 				continue
 			}
@@ -555,8 +555,8 @@ func GetRecentHistory(sessionID string, limit int) []RecentHistoryEntry {
 		var result string
 		var content sql.NullString
 		if err := d.QueryRow(`SELECT content FROM execution_logs
-			WHERE session_id = ? AND message_id = ? AND event_type = 'final_text'
-			ORDER BY id DESC LIMIT 1`, sessionID, assistantID).Scan(&content); err == nil && content.Valid {
+			WHERE user_id = 'default' AND message_id = ? AND event_type = 'final_text'
+			ORDER BY id DESC LIMIT 1`, assistantID).Scan(&content); err == nil && content.Valid {
 			result = content.String
 		} else {
 			// 回退到 chat_messages.content
@@ -581,8 +581,8 @@ func GetRecentHistory(sessionID string, limit int) []RecentHistoryEntry {
 // 查找通过 parent_id 关联到 userMessageID 的旧助手消息（可能有多个，每次重试都创建新的），
 // 获取最新的助手消息下最新的 limit 条执行步骤，格式化为可注入 LLM 的文本。
 // 返回空字符串表示没有之前的步骤（首次执行）。
-func GetPreviousStepInfo(sessionID string, userMessageID int64, limit int) string {
-	if sessionID == "" || userMessageID <= 0 || limit <= 0 {
+func GetPreviousStepInfo(userMessageID int64, limit int) string {
+	if userMessageID <= 0 || limit <= 0 {
 		return ""
 	}
 	d := db.MustGet()
@@ -600,9 +600,9 @@ func GetPreviousStepInfo(sessionID string, userMessageID int64, limit int) strin
 	// 查询该旧助手消息的最新 N 条执行步骤（按 id 倒序，取最近的）
 	rows, err := d.Query(`SELECT event_type, round, tool_name, tool_args, result, content, error
 		FROM execution_logs
-		WHERE session_id = ? AND message_id = ?
+		WHERE user_id = 'default' AND message_id = ?
 		  AND event_type IN ('action', 'observation', 'think', 'error')
-		ORDER BY id DESC LIMIT ?`, sessionID, oldAssistantID, limit)
+		ORDER BY id DESC LIMIT ?`, oldAssistantID, limit)
 	if err != nil {
 		return ""
 	}
@@ -690,8 +690,8 @@ func GetPreviousStepInfo(sessionID string, userMessageID int64, limit int) strin
 // 若最近一条助手消息已带终止事件（正常结束或用户主动停止），说明这轮已结束，返回 0（调用方应新建）。
 //
 // 返回：可复用的助手消息 ID；无则不返回 0。
-func GetIncompleteAssistantMessage(sessionID string, userMessageID int64) int64 {
-	if sessionID == "" || userMessageID <= 0 {
+func GetIncompleteAssistantMessage(userMessageID int64) int64 {
+	if userMessageID <= 0 {
 		return 0
 	}
 	d := db.MustGet()
@@ -699,8 +699,8 @@ func GetIncompleteAssistantMessage(sessionID string, userMessageID int64) int64 
 	// 取该用户消息下最新一条助手消息
 	var assistantID int64
 	err := d.QueryRow(`SELECT id FROM chat_messages
-		WHERE session_id = ? AND parent_id = ? AND role = 'assistant'
-		ORDER BY id DESC LIMIT 1`, sessionID, userMessageID).Scan(&assistantID)
+		WHERE user_id = 'default' AND parent_id = ? AND role = 'assistant'
+		ORDER BY id DESC LIMIT 1`, userMessageID).Scan(&assistantID)
 	if err != nil {
 		return 0
 	}
@@ -708,9 +708,9 @@ func GetIncompleteAssistantMessage(sessionID string, userMessageID int64) int64 
 	// 该助手消息是否已有终止事件
 	var exists int
 	err = d.QueryRow(`SELECT 1 FROM execution_logs
-		WHERE session_id = ? AND message_id = ?
+		WHERE user_id = 'default' AND message_id = ?
 		  AND event_type IN ('done', 'final_text', 'stopped') LIMIT 1`,
-		sessionID, assistantID).Scan(&exists)
+		assistantID).Scan(&exists)
 	if err == nil {
 		// 已有终止事件，说明这轮已结束，不能复用
 		return 0
@@ -769,7 +769,7 @@ func GetMessageAttachments(messageID int64) ([]Attachment, error) {
 
 // ExecutionLogParams 创建执行日志的参数
 type ExecutionLogParams struct {
-	SessionID   string
+
 	MessageID   int64
 	EventType   string
 	Round       int
@@ -819,11 +819,11 @@ func CreateExecutionLog(p ExecutionLogParams) (int64, error) {
 		}
 	}
 	res, err := d.Exec(`INSERT INTO execution_logs
-		(session_id, message_id, event_type, round, content, tool_name, tool_args, description,
+		(user_id, message_id, event_type, round, content, tool_name, tool_args, description,
 		 status, result, error, total_rounds, started_at, completed_at,
 		 result_stored, result_summary, result_keywords, result_files, result_meta)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.SessionID, p.MessageID, p.EventType, p.Round,
+        "default", p.MessageID, p.EventType, p.Round,
 		nullIfEmpty(p.Content), nullIfEmpty(p.ToolName), nullIfEmpty(p.ToolArgs), nullIfEmpty(p.Description),
 		nil, nullIfEmpty(p.Result), nullIfEmpty(p.Error), totalRounds,
 		nullIfEmpty(p.StartedAt), nullIfEmpty(p.CompletedAt),
@@ -839,12 +839,12 @@ func CreateExecutionLog(p ExecutionLogParams) (int64, error) {
 // 用户点击停止按钮时调用，把该轮对话持久化标记为「已停止」，
 // 前端据此在用户输入列表展示「已停止」状态（而非一直停留在「运行中」）。
 // 同一条消息重复停止只写一次，避免重复标记。
-func AppendStoppedLog(sessionID string, messageID int64, round int) error {
+func AppendStoppedLog(messageID int64, round int) error {
 	d := db.MustGet()
 	var exists int
 	err := d.QueryRow(`SELECT 1 FROM execution_logs
-		WHERE session_id = ? AND message_id = ? AND event_type = 'stopped' LIMIT 1`,
-		sessionID, messageID).Scan(&exists)
+		WHERE user_id = 'default' AND message_id = ? AND event_type = 'stopped' LIMIT 1`,
+		messageID).Scan(&exists)
 	if err == nil {
 		return nil // 已存在停止标记
 	}
@@ -853,7 +853,7 @@ func AppendStoppedLog(sessionID string, messageID int64, round int) error {
 	}
 
 	_, err = CreateExecutionLog(ExecutionLogParams{
-		SessionID:   sessionID,
+
 		MessageID:   messageID,
 		EventType:   "stopped",
 		Round:       round,
@@ -879,14 +879,15 @@ func ResetIncompleteTasksOnBoot() error {
 	// 找出有执行日志但缺少终止事件的助手消息。
 	// 通过 parent_id 反查用户消息，排除仍待恢复执行的队列项。
 	rows, err := d.Query(`
-		SELECT el.session_id, el.message_id, COALESCE(MAX(el.round), 0)
+		SELECT el.message_id, COALESCE(MAX(el.round), 0)
 		FROM execution_logs el
 		WHERE el.event_type NOT IN ('done', 'final_text', 'stopped')
-		GROUP BY el.session_id, el.message_id
+		  AND el.user_id = 'default'
+		GROUP BY el.message_id
 		HAVING COUNT(*) > 0
 		   AND NOT EXISTS (
 		       SELECT 1 FROM execution_logs e2
-		       WHERE e2.session_id = el.session_id
+		       WHERE e2.user_id = 'default'
 		         AND e2.message_id = el.message_id
 		         AND e2.event_type IN ('done', 'final_text', 'stopped')
 		   )
@@ -905,14 +906,13 @@ func ResetIncompleteTasksOnBoot() error {
 	defer rows.Close()
 
 	type incompleteTask struct {
-		sessionID string
 		messageID int64
 		round     int
 	}
 	var tasks []incompleteTask
 	for rows.Next() {
 		var t incompleteTask
-		if err := rows.Scan(&t.sessionID, &t.messageID, &t.round); err != nil {
+		if err := rows.Scan(&t.messageID, &t.round); err != nil {
 			return err
 		}
 		tasks = append(tasks, t)
@@ -923,7 +923,7 @@ func ResetIncompleteTasksOnBoot() error {
 
 	for _, t := range tasks {
 		_, err := CreateExecutionLog(ExecutionLogParams{
-			SessionID:   t.sessionID,
+
 			MessageID:   t.messageID,
 			EventType:   "stopped",
 			Round:       t.round,
@@ -931,7 +931,7 @@ func ResetIncompleteTasksOnBoot() error {
 			CompletedAt: now,
 		})
 		if err != nil {
-			fmt.Printf("[TaskReset] 写入 stopped 日志失败 (session=%s, msg=%d): %v\n", t.sessionID, t.messageID, err)
+			fmt.Printf("[TaskReset] 写入 stopped 日志失败 (msg=%d): %v\n", t.messageID, err)
 		}
 	}
 
@@ -942,12 +942,12 @@ func ResetIncompleteTasksOnBoot() error {
 }
 
 // GetSessionExecutionLogs 获取会话的所有执行日志
-func GetSessionExecutionLogs(sessionID string) ([]ExecutionLog, error) {
+func GetSessionExecutionLogs() ([]ExecutionLog, error) {
 	d := db.MustGet()
 	rows, err := d.Query(`SELECT id, message_id, event_type, round, content, tool_name, tool_args, description,
 		status, result, error, total_rounds, started_at, completed_at, created_at,
 		result_stored, result_summary, result_keywords, result_files, result_meta
-		FROM execution_logs WHERE session_id = ? ORDER BY id ASC`, sessionID)
+		FROM execution_logs WHERE user_id = 'default' ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -984,7 +984,7 @@ func GetSessionExecutionLogs(sessionID string) ([]ExecutionLog, error) {
 }
 
 // GetExecutionLogsByMessage 获取指定消息的执行日志明细（历史回看"查看推理过程"按需加载）
-func GetExecutionLogsByMessage(sessionID string, messageID int64) ([]ExecutionLog, error) {
+func GetExecutionLogsByMessage(messageID int64) ([]ExecutionLog, error) {
 	d := db.MustGet()
 
 	// 恢复执行兼容：同一条用户输入可能因历史原因散落多条未完成的助手消息（M1/M2/M3…）。
@@ -992,8 +992,8 @@ func GetExecutionLogsByMessage(sessionID string, messageID int64) ([]ExecutionLo
 	// 这里在同一父用户消息下、且有多条助手消息时，合并返回全部助手消息的执行日志（按 id 升序），
 	// 保证步骤连续展示。parent_id 缺失（旧数据）时退化为只查单条，避免误合并。
 	var parentID int64
-	_ = d.QueryRow(`SELECT COALESCE(parent_id, 0) FROM chat_messages WHERE id = ? AND session_id = ? AND role = 'assistant'`,
-		messageID, sessionID).Scan(&parentID)
+	_ = d.QueryRow(`SELECT COALESCE(parent_id, 0) FROM chat_messages WHERE id = ? AND user_id = 'default' AND role = 'assistant'`,
+		messageID).Scan(&parentID)
 
 	var rows *sql.Rows
 	var err error
@@ -1002,14 +1002,14 @@ func GetExecutionLogsByMessage(sessionID string, messageID int64) ([]ExecutionLo
 			status, result, error, total_rounds, started_at, completed_at, created_at,
 			result_stored, result_summary, result_keywords, result_files, result_meta
 			FROM execution_logs
-			WHERE session_id = ? AND message_id IN (
-				SELECT id FROM chat_messages WHERE session_id = ? AND role = 'assistant' AND parent_id = ?
-			) ORDER BY id ASC`, sessionID, sessionID, parentID)
+			WHERE user_id = 'default' AND message_id IN (
+				SELECT id FROM chat_messages WHERE user_id = 'default' AND role = 'assistant' AND parent_id = ?
+			) ORDER BY id ASC`, parentID)
 	} else {
 		rows, err = d.Query(`SELECT id, message_id, event_type, round, content, tool_name, tool_args, description,
 			status, result, error, total_rounds, started_at, completed_at, created_at,
 			result_stored, result_summary, result_keywords, result_files, result_meta
-			FROM execution_logs WHERE session_id = ? AND message_id = ? ORDER BY id ASC`, sessionID, messageID)
+			FROM execution_logs WHERE user_id = 'default' AND message_id = ? ORDER BY id ASC`, messageID)
 	}
 	if err != nil {
 		return nil, err
@@ -1061,11 +1061,11 @@ func fillToolResultFields(l *ExecutionLog, stored sql.NullInt64, summary, keywor
 
 // GetFinalTexts 获取会话内所有消息的最终回答文本（messageId -> finalText），
 // 用于补全内容为空的历史助手消息。
-func GetFinalTexts(sessionID string) (map[string]string, error) {
+func GetFinalTexts() (map[string]string, error) {
 	d := db.MustGet()
 	rows, err := d.Query(`SELECT message_id, content FROM execution_logs
-		WHERE session_id = ? AND event_type = 'final_text' AND content IS NOT NULL
-		ORDER BY id ASC`, sessionID)
+		WHERE user_id = 'default' AND event_type = 'final_text' AND content IS NOT NULL
+		ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1291,10 +1291,7 @@ func cjkSegments(s string) []string {
 // SearchExecutionLogsBySession 按当前会话检索执行日志（供 searchMemory scope=chat 使用）。
 // 默认按时间排序（最近的在前），有关键词命中时按相关度排序（同分按时间）。
 // 支持按轮次上限过滤（roundTo）。excludeMsgID > 0 时排除指定消息的步骤。
-func SearchExecutionLogsBySession(query, sessionID string, limit int, roundTo int, excludeMsgID int64) ([]StepHit, error) {
-	if sessionID == "" {
-		return []StepHit{}, nil
-	}
+func SearchExecutionLogsBySession(query string, limit int, roundTo int, excludeMsgID int64) ([]StepHit, error) {
 	if limit <= 0 {
 		limit = 8
 	}
@@ -1303,8 +1300,8 @@ func SearchExecutionLogsBySession(query, sessionID string, limit int, roundTo in
 	sqlStr := `SELECT id, session_id, message_id, event_type, round, content, tool_name, tool_args,
 		result, error, created_at,
 		result_stored, result_summary, result_keywords, result_files, result_meta
-		FROM execution_logs WHERE session_id = ?`
-	args := []any{sessionID}
+		FROM execution_logs WHERE user_id = 'default'`
+	args := []any{}
 	if roundTo > 0 {
 		sqlStr += " AND round <= ?"
 		args = append(args, roundTo)
@@ -1456,14 +1453,11 @@ type ChatMessageHit struct {
 }
 
 // searchMsgs 按会话过滤查询 chat_messages，excludeMsgID > 0 时排除指定消息
-func searchMsgs(keywords []string, sessionID string, limit int, excludeMsgID int64) []ChatMessageHit {
-	if sessionID == "" {
-		return nil
-	}
+func searchMsgs(keywords []string, limit int, excludeMsgID int64) []ChatMessageHit {
 
 	d := db.MustGet()
-	sqlStr := "SELECT id, session_id, role, content, created_at FROM chat_messages WHERE session_id = ?"
-	args := []any{sessionID}
+	sqlStr := "SELECT id, session_id, role, content, created_at FROM chat_messages WHERE user_id = 'default'"
+	args := []any{}
 	if excludeMsgID > 0 {
 		sqlStr += " AND id != ?"
 		args = append(args, excludeMsgID)
@@ -1541,13 +1535,10 @@ func searchMsgs(keywords []string, sessionID string, limit int, excludeMsgID int
 }
 
 // GetCurrentMessageID 返回当前会话中最新的 assistant 消息 ID（即当前用户输入对应的消息）
-func GetCurrentMessageID(sessionID string) int64 {
-	if sessionID == "" {
-		return 0
-	}
+func GetCurrentMessageID() int64 {
 	d := db.MustGet()
 	var id int64
-	err := d.QueryRow("SELECT id FROM chat_messages WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1", sessionID).Scan(&id)
+	err := d.QueryRow("SELECT id FROM chat_messages WHERE user_id = 'default' AND role = 'assistant' ORDER BY id DESC LIMIT 1").Scan(&id)
 	if err != nil {
 		return 0
 	}
@@ -1556,17 +1547,17 @@ func GetCurrentMessageID(sessionID string) int64 {
 
 // SearchChatUnified 统一搜索 chat_messages + execution_logs（供 searchMemory scope=chat 使用）。
 // includeCurrent=false 时排除当前用户输入对应的消息和步骤，只返回历史内容。
-func SearchChatUnified(query, sessionID string, limit int, includeCurrent bool) ([]ChatMessageHit, []StepHit, error) {
+func SearchChatUnified(query string, limit int, includeCurrent bool) ([]ChatMessageHit, []StepHit, error) {
 	keywords := SplitKeywords(query)
 	if len(keywords) == 0 {
 		return nil, nil, nil
 	}
 	var excludeMsgID int64
 	if !includeCurrent {
-		excludeMsgID = GetCurrentMessageID(sessionID)
+		excludeMsgID = GetCurrentMessageID()
 	}
-	msgs := searchMsgs(keywords, sessionID, limit, excludeMsgID)
-	steps, _ := SearchExecutionLogsBySession(query, sessionID, limit, 0, excludeMsgID)
+	msgs := searchMsgs(keywords, limit, excludeMsgID)
+	steps, _ := SearchExecutionLogsBySession(query, limit, 0, excludeMsgID)
 	return msgs, steps, nil
 }
 
@@ -1597,216 +1588,62 @@ func GetMessageProjectRemark(messageID int64) (project, remark string, err error
 	return p.String, r.String, nil
 }
 
-// SearchAcrossSessions 跨会话检索「其他用户输入」的历史（供 searchMemory cross_session=true / scope=history 使用）。
-// 与 SearchChatUnified 的区别：
-//   - 检索的是除 excludeSessionID 之外的所有会话，用于复用历史经验；
-//   - 消息侧只取 role='user'（用户输入），不返回其他会话的助手回复，减少噪声；
-//   - 步骤侧取 execution_logs 中其他会话的记录（think/action/observation/tool_result 等）。
-// excludeSessionID 为空时，不排除任何会话。
-func SearchAcrossSessions(query, excludeSessionID string, limit int) ([]ChatMessageHit, []StepHit, error) {
-	keywords := SplitKeywords(query)
-	if len(keywords) == 0 {
-		return nil, nil, nil
-	}
-	msgs := searchUserMsgsAcrossSessions(keywords, excludeSessionID, limit)
-	steps := searchStepsAcrossSessions(keywords, excludeSessionID, limit)
-	return msgs, steps, nil
+// UserTaskItem 用户消息任务条目（每个用户输入 = 一个任务）
+type UserTaskItem struct {
+	SessionID        string `json:"sessionId"`
+	MessageID        int64  `json:"messageId"`
+	UserContent      string `json:"userContent"`
+	AssistantContent string `json:"assistantContent"`
+	RoundCount       int    `json:"roundCount"`
+	Project          string `json:"project"`
+	Remark           string `json:"remark"`
+	CreatedAt        string `json:"createdAt"`
+	UpdatedAt        string `json:"updatedAt"`
 }
 
-// searchUserMsgsAcrossSessions 跨会话检索 role='user' 的消息，按关键词打分排序。
-func searchUserMsgsAcrossSessions(keywords []string, excludeSessionID string, limit int) []ChatMessageHit {
-	if len(keywords) == 0 {
-		return nil
-	}
+// ListUserTasks 返回某用户下全部「用户消息任务」。
+// 每个用户输入 = 一个任务，附带其第一条 assistant 回复、执行步骤数（roundCount）、归属（project）、备注（remark）、时间。
+func ListUserTasks(userID string) ([]UserTaskItem, error) {
 	d := db.MustGet()
-
-	sqlStr := "SELECT id, session_id, role, content, created_at FROM chat_messages WHERE role = 'user' AND content != ''"
-	args := []any{}
-	if excludeSessionID != "" {
-		sqlStr += " AND session_id != ?"
-		args = append(args, excludeSessionID)
+	uid := userID
+	if uid == "" {
+		uid = "default"
 	}
-	sqlStr += " AND ("
-	for i, kw := range keywords {
-		if i > 0 {
-			sqlStr += " OR "
-		}
-		sqlStr += "content LIKE ?"
-		args = append(args, "%"+kw+"%")
-	}
-	sqlStr += ") ORDER BY id DESC LIMIT ?"
-	args = append(args, limitFactor(limit))
-
-	rows, err := d.Query(sqlStr, args...)
+	rows, err := d.Query(`SELECT
+			m.session_id,
+			m.id AS message_id,
+			m.content AS user_content,
+			m.created_at AS created_at,
+			(SELECT a.content FROM chat_messages a
+				WHERE a.parent_id = m.id AND a.role = 'assistant'
+				ORDER BY a.id ASC LIMIT 1) AS assistant_content,
+			(SELECT COUNT(*) FROM execution_logs l WHERE l.message_id = m.id) AS round_count,
+			COALESCE(m.project, '') AS project,
+			COALESCE(m.remark, '') AS remark
+		FROM chat_messages m
+		WHERE m.user_id = ? AND m.role = 'user' AND m.content != ''
+		ORDER BY m.id DESC`, uid)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 
-	all := []ChatMessageHit{}
+	out := []UserTaskItem{}
 	for rows.Next() {
-		var h ChatMessageHit
-		var content sql.NullString
-		if err := rows.Scan(&h.MessageID, &h.SessionID, &h.Role, &content, &h.CreatedAt); err != nil {
-			continue
+		var it UserTaskItem
+		var assistantContent sql.NullString
+		var roundCount sql.NullInt64
+		if err := rows.Scan(&it.SessionID, &it.MessageID, &it.UserContent, &it.CreatedAt,
+			&assistantContent, &roundCount, &it.Project, &it.Remark); err != nil {
+			return nil, err
 		}
-		if content.Valid {
-			h.Content = content.String
+		if assistantContent.Valid {
+			it.AssistantContent = assistantContent.String
 		}
-		all = append(all, h)
+		if roundCount.Valid {
+			it.RoundCount = int(roundCount.Int64)
+		}
+		out = append(out, it)
 	}
-
-	for i := range all {
-		all[i].Score = scoreText(all[i].Content, keywords)
-	}
-	matched := []ChatMessageHit{}
-	for _, h := range all {
-		if h.Score > 0 {
-			matched = append(matched, h)
-		}
-	}
-	sort.SliceStable(matched, func(i, j int) bool {
-		if matched[i].Score != matched[j].Score {
-			return matched[i].Score > matched[j].Score
-		}
-		return matched[i].MessageID > matched[j].MessageID
-	})
-	if limit > 0 && len(matched) > limit {
-		matched = matched[:limit]
-	}
-	return matched
-}
-
-// searchStepsAcrossSessions 跨会话检索 execution_logs（其他会话的执行步骤历史）。
-func searchStepsAcrossSessions(keywords []string, excludeSessionID string, limit int) []StepHit {
-	if len(keywords) == 0 {
-		return nil
-	}
-	d := db.MustGet()
-
-	sqlStr := `SELECT id, session_id, message_id, event_type, round, content, tool_name, tool_args,
-		result, error, created_at,
-		result_stored, result_summary, result_keywords, result_files, result_meta
-		FROM execution_logs WHERE 1 = 1`
-	args := []any{}
-	if excludeSessionID != "" {
-		sqlStr += " AND (session_id IS NULL OR session_id != ?)"
-		args = append(args, excludeSessionID)
-	}
-	sqlStr += " AND ("
-	for i, kw := range keywords {
-		if i > 0 {
-			sqlStr += " OR "
-		}
-		sqlStr += "(content LIKE ? OR tool_name LIKE ? OR result LIKE ? OR tool_args LIKE ?)"
-		like := "%" + kw + "%"
-		args = append(args, like, like, like, like)
-	}
-	sqlStr += ") ORDER BY id DESC LIMIT ?"
-	args = append(args, limitFactor(limit))
-
-	rows, err := d.Query(sqlStr, args...)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-
-	all := []StepHit{}
-	for rows.Next() {
-		var h StepHit
-		var messageID sql.NullInt64
-		var sessionIDCol, content, toolName, toolArgs, result, errText sql.NullString
-		var resultStored sql.NullInt64
-		var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
-		if err := rows.Scan(&h.ID, &sessionIDCol, &messageID, &h.EventType, &h.Round, &content, &toolName,
-			&toolArgs, &result, &errText, &h.CreatedAt,
-			&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta); err != nil {
-			continue
-		}
-		if sessionIDCol.Valid {
-			h.SessionID = sessionIDCol.String
-		}
-		if messageID.Valid {
-			h.MessageID = messageID.Int64
-		}
-		if content.Valid {
-			h.Content = content.String
-		}
-		if toolName.Valid {
-			h.ToolName = toolName.String
-		}
-		if toolArgs.Valid {
-			h.ToolArgs = toolArgs.String
-		}
-		if result.Valid {
-			h.Result = result.String
-		}
-		if errText.Valid {
-			h.Error = errText.String
-		}
-		if resultStored.Valid {
-			v := resultStored.Int64 != 0
-			h.ResultStored = &v
-		}
-		if resultSummary.Valid {
-			h.ResultSummary = resultSummary.String
-		}
-		if resultKeywords.Valid {
-			h.ResultKeywords = resultKeywords.String
-		}
-		if resultFiles.Valid {
-			h.ResultFiles = resultFiles.String
-		}
-		if resultMeta.Valid {
-			h.ResultMeta = resultMeta.String
-		}
-		all = append(all, h)
-	}
-
-	for i := range all {
-		text := all[i].Content + " " + all[i].ToolName + " " + all[i].ToolArgs + " " + all[i].Result + " " + all[i].ResultSummary
-		all[i].Score = scoreText(text, keywords)
-	}
-	matched := []StepHit{}
-	for _, h := range all {
-		if h.Score > 0 {
-			matched = append(matched, h)
-		}
-	}
-	sort.SliceStable(matched, func(i, j int) bool {
-		if matched[i].Score != matched[j].Score {
-			return matched[i].Score > matched[j].Score
-		}
-		return matched[i].ID > matched[j].ID
-	})
-	if limit > 0 && len(matched) > limit {
-		matched = matched[:limit]
-	}
-	return matched
-}
-
-// limitFactor SQL 预取条数（多取一些供关键词打分后截断）。
-func limitFactor(limit int) int {
-	if limit <= 0 {
-		return 50
-	}
-	return limit * 4
-}
-
-// scoreText 按关键词命中情况给文本打分（与 searchMsgs 的规则保持一致）。
-func scoreText(text string, keywords []string) int {
-	lower := strings.ToLower(text)
-	score := 0
-	for _, kw := range keywords {
-		if !strings.Contains(lower, kw) {
-			continue
-		}
-		score += utf8.RuneCountInString(kw) * 2
-		count := strings.Count(lower, kw)
-		if count > 5 {
-			count = 5
-		}
-		score += count
-	}
-	return score
+	return out, rows.Err()
 }
