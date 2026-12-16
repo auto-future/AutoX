@@ -535,7 +535,18 @@ function stepTypeLabel(type: string): string {
 function stepContent(ev: any): string {
   if (ev.type === 'action') return ev.tool || ev.description || '工具调用'
   if (ev.type === 'error') return ev.error || ev.tool || '执行失败'
-  if (ev.type === 'done') return `共 ${ev.totalRounds || 0} 轮`
+  if (ev.type === 'done') {
+    const base = `共 ${ev.totalRounds || 0} 轮`
+    const u = ev.usage
+    if (u && (typeof u.total_tokens === 'number' || typeof u.prompt_tokens === 'number')) {
+      const t = Number(u.total_tokens) || 0
+      const tokenText = t >= 1000 ? `${(t / 1000).toFixed(1)}K` : `${t}`
+      const cost = Number(u.cost)
+      const costText = Number.isFinite(cost) && cost > 0 ? ` · ¥${cost >= 1 ? cost.toFixed(2) : cost.toFixed(4)}` : ''
+      return `${base} · ${tokenText} tokens${costText}`
+    }
+    return base
+  }
   return ev.content || ev.result || ev.description || ''
 }
 

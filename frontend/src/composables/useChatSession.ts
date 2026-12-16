@@ -30,6 +30,7 @@ import type {
   UserMessageItem,
   SessionListItem,
   ToolStatsData,
+  UsageInfo,
 } from '@/types/chat'
 import { formatRelativeTime } from '@/utils/timeFormat'
 
@@ -968,6 +969,8 @@ export function useChatSession() {
           result: event.result,
           error: event.error,
           description: (event as any).description,
+          // done 事件携带本次任务的 token 用量与折算费用（后端已算好 cost）
+          usage: (event as any).usage,
         }
 
         // ── 统一数据源：无论是否流式，这一步都同步写入 messageLogs（步骤历史）──
@@ -1688,6 +1691,29 @@ export function useChatSession() {
   }
 
   /**
+   * 解析 done 事件持久化在 result 列里的 usage JSON。
+   * 后端 persist 把 AgentEvent.Usage 序列化写入 execution_logs.result，
+   * 只有 done 事件且 usage 非空时才是合法 JSON；其它情况返回 undefined。
+   */
+  function parseDoneUsage(l: any): UsageInfo | undefined {
+    if (l?.eventType !== 'done' || !l?.result) return undefined
+    try {
+      const parsed = JSON.parse(l.result)
+      if (!parsed || typeof parsed !== 'object') return undefined
+      if (typeof parsed.total_tokens !== 'number' && typeof parsed.prompt_tokens !== 'number') return undefined
+      const out: UsageInfo = {
+        prompt_tokens: Number(parsed.prompt_tokens) || 0,
+        completion_tokens: Number(parsed.completion_tokens) || 0,
+        total_tokens: Number(parsed.total_tokens) || 0,
+      }
+      if (typeof parsed.cost === 'number') out.cost = parsed.cost
+      return out
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
    * 按需加载某条历史消息的执行日志明细。
    * 大会话可能累积上万条日志，历史加载时只取摘要，展开推理链时才拉明细。
    */
@@ -1723,7 +1749,10 @@ export function useChatSession() {
    *   比较成本急剧上升，而前 32 字已足够区分同一轮内的不同步骤。
    */
   function stepSignature(s: AgentStepEvent): string {
-    return `${s.type}|${s.round ?? ''}|${s.tool ?? ''}|${(s.content ?? '').slice(0, 32)}|${(s.result ?? '').slice(0, 32)}`
+    // done 事件的 result 在数据库中存的是 usage JSON，实时事件里为空，
+    // 若参与签名会导致同一 done 事件被判为两条（历史 + 实时各一条）。
+    const resultPart = s.type === 'done' ? '' : (s.result ?? '').slice(0, 32)
+    return `${s.type}|${s.round ?? ''}|${s.tool ?? ''}|${(s.content ?? '').slice(0, 32)}|${resultPart}`
   }
 
   /**
@@ -1748,7 +1777,11 @@ export function useChatSession() {
       }
       // 已存在：优先补充实时版本里更完整的字段
       const cur = merged[at]
-      if (!cur.result && e.result) merged[at] = { ...cur, result: e.result }
+      const next = { ...cur }
+      if (!next.result && e.result) next.result = e.result
+      // done 事件：usage 只在一侧有值时互补（实时缺失时用数据库回放值）
+      if (cur.type === 'done' && !next.usage && e.usage) next.usage = e.usage
+      if (next !== cur) merged[at] = next
     }
     return merged
   }
@@ -1798,6 +1831,8 @@ export function useChatSession() {
           result: l.result,
           error: l.error,
           totalRounds: l.totalRounds,
+          // done 事件的 usage 由后端写入 result 列（JSON），此处还原用于历史展示
+          usage: parseDoneUsage(l),
         }))
 
       // 合并策略：以数据库事件为骨架（顺序权威），再追加内存中数据库还没有的

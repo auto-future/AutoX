@@ -1,4 +1,4 @@
-package tools
+﻿package tools
 
 import (
 	"bytes"
@@ -101,9 +101,10 @@ func ExecuteCommand(command, cwd string, timeoutMs int) (string, error) {
 		}
 	}
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := newLimitedBuffer(256 * 1024)
+	stderr := newLimitedBuffer(64 * 1024)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	if startErr := cmd.Start(); startErr != nil {
 		// 进程还没起来 context 就到期的情形（timeout 设置过小，如把秒当毫秒传），
@@ -382,4 +383,41 @@ func handleExecuteCommand(in ExecuteCommandInput) (string, error) {
 		return ExecuteCommandBackground(in.Command, in.Cwd)
 	}
 	return ExecuteCommand(in.Command, in.Cwd, in.Timeout)
+}
+// limitedBuffer 限制写入字节数：模型若误触发超大量输出的命令（例如递归列举整盘），
+// 无上限的 bytes.Buffer 会瞬间吃掉数百 MB 内存，GC 压力过大表现为后端假死。
+// 这里只保留前 limit 字节，超出部分计数丢弃。
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func newLimitedBuffer(limit int) *limitedBuffer {
+	return &limitedBuffer{limit: limit}
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len() < b.limit {
+		remain := b.limit - b.buf.Len()
+		if len(p) <= remain {
+			b.buf.Write(p)
+		} else {
+			b.buf.Write(p[:remain])
+			b.truncated = true
+		}
+	} else {
+		b.truncated = true
+	}
+	// 始终返回 len(p)，视为写入成功，避免命令因管道写失败被中断
+	return len(p), nil
+}
+
+// String 返回累计输出；被截断时附带提示
+func (b *limitedBuffer) String() string {
+	s := b.buf.String()
+	if b.truncated {
+		s += fmt.Sprintf("\n…（输出过大，已截断至前 %d 字节）", b.limit)
+	}
+	return s
 }

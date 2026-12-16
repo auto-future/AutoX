@@ -53,6 +53,9 @@ type Task struct {
 	AgentPromptTokens     int `json:"agentPromptTokens"`
 	AgentCompletionTokens int `json:"agentCompletionTokens"`
 
+	// 费用统计（按模型单价累计，未配置价时恒为 0）
+	TotalCost float64 `json:"totalCost"`
+
 	// 内部字段（不序列化）
 	cancel context.CancelFunc `json:"-"`
 	// 执行日志实际挂在助手消息上；评估同项目时必须用它查日志，不能再用用户消息 ID 查。
@@ -80,6 +83,7 @@ type TaskInfo struct {
 	AgentPromptTokens     int       `json:"agentPromptTokens"`
 	AgentCompletionTokens int       `json:"agentCompletionTokens"`
 	TotalTokens           int       `json:"totalTokens"`
+	TotalCost             float64   `json:"totalCost"`
 }
 
 // TaskTokenStats 任务 token 统计
@@ -91,7 +95,8 @@ type TaskTokenStats struct {
 	AgentTokens     int   `json:"agentTokens"`
 	AgentPrompt     int   `json:"agentPrompt"`
 	AgentCompletion int   `json:"agentCompletion"`
-	TotalTokens     int   `json:"totalTokens"`
+	TotalTokens     int     `json:"totalTokens"`
+	TotalCost       float64 `json:"totalCost"`
 }
 
 // TaskManager 管理所有智能体任务
@@ -187,14 +192,16 @@ func (tm *TaskManager) CallLLMWithMessages(ctx context.Context, task *Task, cate
 	return resp, nil
 }
 
-// addTokenUsage 累加 token 用量
-func (tm *TaskManager) addTokenUsage(messageID int64, category string, usage *Usage) {
+// addTokenUsage 累加 token 用量，并返回本次调用折算的费用。
+//
+// 返回值供调用方填进下发前端的 usage.cost；模型未配置单价时恒为 0。
+func (tm *TaskManager) addTokenUsage(messageID int64, category string, usage *Usage) float64 {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
 	task, ok := tm.tasks[messageID]
 	if !ok {
-		return
+		return 0
 	}
 
 	switch category {
@@ -205,6 +212,16 @@ func (tm *TaskManager) addTokenUsage(messageID int64, category string, usage *Us
 		task.AgentPromptTokens += usage.PromptTokens
 		task.AgentCompletionTokens += usage.CompletionTokens
 	}
+
+	// 费用累计：按当前激活模型的单价（每百万 token）计价。
+	// 未配置单价（两者皆 <= 0）时不累加，TotalCost 保持 0。
+	if price := GetModelPrice(); !price.IsZero() {
+		cost := float64(usage.PromptTokens)/1e6*price.InputPerM +
+			float64(usage.CompletionTokens)/1e6*price.OutputPerM
+		task.TotalCost += cost
+		return cost
+	}
+	return 0
 }
 
 // StartTask 将任务标记为运行中
@@ -363,6 +380,7 @@ func (tm *TaskManager) GetTokenStats(messageID int64) *TaskTokenStats {
 		AgentPrompt:     task.AgentPromptTokens,
 		AgentCompletion: task.AgentCompletionTokens,
 		TotalTokens:     task.EvalPromptTokens + task.EvalCompletionTokens + task.AgentPromptTokens + task.AgentCompletionTokens,
+		TotalCost:       task.TotalCost,
 	}
 }
 
@@ -406,6 +424,7 @@ func (tm *TaskManager) toTaskInfo(t *Task) TaskInfo {
 		AgentPromptTokens:     t.AgentPromptTokens,
 		AgentCompletionTokens: t.AgentCompletionTokens,
 		TotalTokens:           t.EvalPromptTokens + t.EvalCompletionTokens + t.AgentPromptTokens + t.AgentCompletionTokens,
+		TotalCost:             t.TotalCost,
 		CreatedAt:             t.CreatedAt.Format(time.RFC3339),
 	}
 	if !t.StartedAt.IsZero() {

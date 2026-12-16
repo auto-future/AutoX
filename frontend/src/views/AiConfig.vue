@@ -69,6 +69,13 @@
                 <a-tag v-else color="default">未配 Key</a-tag>
               </template>
 
+              <template v-else-if="column.key === 'price'">
+                <span v-if="record.inputPrice || record.outputPrice" class="mono-text">
+                  {{ record.inputPrice || 0 }} / {{ record.outputPrice || 0 }}
+                </span>
+                <span v-else class="price-unset">未配置</span>
+              </template>
+
               <template v-else-if="column.key === 'actions'">
                 <a-space :size="4">
                   <a-button
@@ -438,6 +445,30 @@
         <a-form-item label="API Key">
           <a-input-password v-model:value="editing.apiKey" placeholder="sk-..." />
         </a-form-item>
+        <a-form-item
+          label="输入单价（可选）"
+          extra="每百万 input token 的价格，用于费用估算；留空或 0 表示不计费"
+        >
+          <a-input-number
+            v-model:value="editing.inputPrice"
+            :min="0"
+            :step="0.1"
+            placeholder="例如 2"
+            style="width: 100%"
+          />
+        </a-form-item>
+        <a-form-item
+          label="输出单价（可选）"
+          extra="每百万 output token 的价格，用于费用估算；留空或 0 表示不计费"
+        >
+          <a-input-number
+            v-model:value="editing.outputPrice"
+            :min="0"
+            :step="0.1"
+            placeholder="例如 8"
+            style="width: 100%"
+          />
+        </a-form-item>
       </a-form>
       <template #footer>
         <a-space>
@@ -492,6 +523,7 @@ const columns = [
   { title: 'API 地址', key: 'apiUrl' },
   { title: '模型', key: 'model', width: 180 },
   { title: 'Key 状态', key: 'apiKey', width: 100 },
+  { title: '单价(输入/输出)', key: 'price', width: 150 },
   { title: '操作', key: 'actions', width: 240 },
 ]
 
@@ -501,21 +533,44 @@ interface ProviderDraft {
   apiUrl: string
   model: string
   apiKey: string
+  inputPrice: number | null
+  outputPrice: number | null
 }
 
 const drawerVisible = ref(false)
 const editingId = ref<string | null>(null)
-const editing = ref<ProviderDraft>({ name: '', apiUrl: '', model: '', apiKey: '' })
+const editing = ref<ProviderDraft>({
+  name: '',
+  apiUrl: '',
+  model: '',
+  apiKey: '',
+  inputPrice: null,
+  outputPrice: null,
+})
 
 function openAdd() {
   editingId.value = null
-  editing.value = { name: '新提供商', apiUrl: 'https://api.openai.com/v1', model: 'gpt-4o', apiKey: '' }
+  editing.value = {
+    name: '新提供商',
+    apiUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o',
+    apiKey: '',
+    inputPrice: null,
+    outputPrice: null,
+  }
   drawerVisible.value = true
 }
 
 function openEdit(p: AiProvider) {
   editingId.value = p.id
-  editing.value = { name: p.name, apiUrl: p.apiUrl, model: p.model, apiKey: p.apiKey }
+  editing.value = {
+    name: p.name,
+    apiUrl: p.apiUrl,
+    model: p.model,
+    apiKey: p.apiKey,
+    inputPrice: p.inputPrice ?? null,
+    outputPrice: p.outputPrice ?? null,
+  }
   drawerVisible.value = true
 }
 
@@ -525,6 +580,8 @@ function saveEdit() {
     apiUrl: editing.value.apiUrl.trim(),
     model: editing.value.model.trim(),
     apiKey: editing.value.apiKey,
+    inputPrice: editing.value.inputPrice ?? 0,
+    outputPrice: editing.value.outputPrice ?? 0,
   }
   if (editingId.value) {
     updateProvider(editingId.value, data)

@@ -30,6 +30,15 @@ export interface ToolResultMeta {
   analyzer: string
 }
 
+/** token 用量与费用（done 事件携带，供前端展示本次消耗） */
+export interface UsageInfo {
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  /** 按模型单价折算的费用；模型未配置单价时为 0 或缺失 */
+  cost?: number
+}
+
 /** 智能体执行步骤事件 */
 export interface AgentStepEvent {
   type: 'think' | 'action' | 'observation' | 'error' | 'done' | 'final_text' | 'plain' | 'tool_result'
@@ -46,6 +55,8 @@ export interface AgentStepEvent {
   expanded?: boolean
   /** tool_result 专用：工具结果的结构化识别结果 */
   toolResult?: ToolResultMeta
+  /** done 事件专用：本次任务的 token 用量与折算费用 */
+  usage?: UsageInfo
 }
 
 /** 工具调用展示项 */

@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,37 +25,42 @@ type AIConfig struct {
 	APIKey string
 	APIURL string
 	Model  string
+	// InputPrice / OutputPrice 模型单价（每百万 token，可选；0 表示未配置、不计费）
+	InputPrice  float64
+	OutputPrice float64
+}
+
+// ModelPrice 模型计价（每百万 token 单价）
+type ModelPrice struct {
+	InputPerM  float64 `json:"inputPerM"`
+	OutputPerM float64 `json:"outputPerM"`
+}
+
+// IsZero 未配置价格（或两者皆为 0）时返回 true，表示不做费用计算。
+func (p ModelPrice) IsZero() bool {
+	return p.InputPerM <= 0 && p.OutputPerM <= 0
 }
 
 // GetAIConfig 从数据库读取激活的 AI 提供商配置，失败时回退到环境变量。
 func GetAIConfig() AIConfig {
 	if d, err := db.Get(); err == nil {
 		activeID := GetConfigValueString("ai_active_provider_id", "")
-		var apiKey, apiURL, model string
-		var row *struct{ k, u, m string }
+		var row *providerRow
 		if activeID != "" {
-			var k, u, m string
-			err := d.QueryRow(`SELECT api_key, api_url, model FROM ai_providers WHERE id = ?`, activeID).Scan(&k, &u, &m)
-			if err == nil {
-				row = &struct{ k, u, m string }{k, u, m}
-			}
+			row = scanProviderRow(d, `SELECT api_key, api_url, model, COALESCE(input_price,0), COALESCE(output_price,0) FROM ai_providers WHERE id = ?`, activeID)
 		}
 		if row == nil {
-			var k, u, m string
-			err := d.QueryRow(`SELECT api_key, api_url, model FROM ai_providers ORDER BY sort_order LIMIT 1`).Scan(&k, &u, &m)
-			if err == nil {
-				row = &struct{ k, u, m string }{k, u, m}
-			}
+			row = scanProviderRow(d, `SELECT api_key, api_url, model, COALESCE(input_price,0), COALESCE(output_price,0) FROM ai_providers ORDER BY sort_order LIMIT 1`)
 		}
 		if row != nil && row.k != "" {
-			apiKey, apiURL, model = row.k, row.u, row.m
+			apiURL, model := row.u, row.m
 			if apiURL == "" {
 				apiURL = "https://api.openai.com/v1"
 			}
 			if model == "" {
 				model = "gpt-4o"
 			}
-			return AIConfig{APIKey: apiKey, APIURL: apiURL, Model: model}
+			return AIConfig{APIKey: row.k, APIURL: apiURL, Model: model, InputPrice: row.inP, OutputPrice: row.outP}
 		}
 	}
 	apiURL := os.Getenv("OPENAI_API_BASE")
@@ -66,6 +72,28 @@ func GetAIConfig() AIConfig {
 		model = "gpt-4o"
 	}
 	return AIConfig{APIKey: os.Getenv("OPENAI_API_KEY"), APIURL: apiURL, Model: model}
+}
+
+// providerRow 单条 ai_providers 记录的运行时读取结果（含计价）。
+type providerRow struct {
+	k, u, m   string
+	inP, outP float64
+}
+
+// scanProviderRow 执行查询并读取一行 provider 配置，失败返回 nil。
+func scanProviderRow(d *sql.DB, q string, args ...any) *providerRow {
+	var r providerRow
+	if err := d.QueryRow(q, args...).Scan(&r.k, &r.u, &r.m, &r.inP, &r.outP); err != nil {
+		return nil
+	}
+	return &r
+}
+
+// GetModelPrice 返回当前激活模型的计价（每百万 token 单价）。
+// 未配置价格时返回零值（IsZero() == true），调用方据此跳过费用计算。
+func GetModelPrice() ModelPrice {
+	cfg := GetAIConfig()
+	return ModelPrice{InputPerM: cfg.InputPrice, OutputPerM: cfg.OutputPrice}
 }
 
 // GetConfigValueString 读取 config 表中的字符串值
@@ -174,6 +202,10 @@ type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	// Cost 本次用量折算的费用（按模型单价计算）。
+	// 仅在后端算过费用的地方（任务账本累加 / done 事件下发）有值；
+	// 模型未配置单价时恒为 0，前端据此决定是否展示金额。
+	Cost float64 `json:"cost,omitempty"`
 }
 
 // ChatResponse 非流式响应

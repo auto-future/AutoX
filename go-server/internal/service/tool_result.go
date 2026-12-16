@@ -492,12 +492,20 @@ func shouldUseLLMAnalyzer(toolName string, base *ToolResultMeta, result string) 
 //   - 单次识别有超时上限（toolResultLLMTimeout），超时/失败一律降级到规则层，
 //     绝不让识别拖垮智能体主循环。
 func AnalyzeToolResultWithLLM(ctx context.Context, client *LLMClient, toolName string, args map[string]any, result string, callErr error) *ToolResultMeta {
+	meta, _ := AnalyzeToolResultWithUsage(ctx, client, toolName, args, result, callErr)
+	return meta
+}
+
+// AnalyzeToolResultWithUsage 与 AnalyzeToolResultWithLLM 相同，但同时返回本次识别调用的
+// token 用量（未能调用模型 / 调用失败时 usage 为 nil）。供调用方把这次调用的 token
+// 计入任务账单，避免「每轮工具结果识别」成为计费漏账点。
+func AnalyzeToolResultWithUsage(ctx context.Context, client *LLMClient, toolName string, args map[string]any, result string, callErr error) (*ToolResultMeta, *Usage) {
 	fallback := AnalyzeToolResult(toolName, args, result, callErr)
 	if client == nil || fallback.Status == "empty" && result == "" {
-		return fallback
+		return fallback, nil
 	}
 	if !shouldUseLLMAnalyzer(toolName, fallback, result) {
-		return fallback
+		return fallback, nil
 	}
 
 	// 识别超时保护：超时直接返回规则层结果
@@ -515,7 +523,11 @@ func AnalyzeToolResultWithLLM(ctx context.Context, client *LLMClient, toolName s
 		{Role: "user", Content: userMsg},
 	})
 	if err != nil || resp == nil {
-		return fallback
+		return fallback, nil
+	}
+	var usage *Usage
+	if resp.Usage != nil {
+		usage = resp.Usage
 	}
 
 	raw := strings.TrimSpace(resp.Content)
@@ -534,7 +546,7 @@ func AnalyzeToolResultWithLLM(ctx context.Context, client *LLMClient, toolName s
 		FileTypes []string  `json:"fileTypes"`
 	}
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		return fallback
+		return fallback, usage
 	}
 
 	// 合并：LLM 给的结构优先，缺失字段回退规则结果
@@ -579,7 +591,7 @@ func AnalyzeToolResultWithLLM(ctx context.Context, client *LLMClient, toolName s
 		meta.Summary = fmt.Sprintf("%s\n\n[长结果] 原始结果共 %d 字符，已完整存储，可通过 searchMemory 检索全文。",
 			meta.Summary, meta.RawSize)
 	}
-	return &meta
+	return &meta, usage
 }
 
 // ======================== 上下文回填 ========================

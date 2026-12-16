@@ -29,6 +29,9 @@ type AIProvider struct {
 	APIURL string `json:"apiUrl"`
 	APIKey string `json:"apiKey"`
 	Model  string `json:"model"`
+	// InputPrice / OutputPrice 模型单价（每百万 token，可选；0 或未填表示不计费）
+	InputPrice  float64 `json:"inputPrice"`
+	OutputPrice float64 `json:"outputPrice"`
 }
 
 // AIConfigState 完整 AI 配置
@@ -46,7 +49,7 @@ func getAllProviders() []AIProvider {
 	if err != nil {
 		return []AIProvider{}
 	}
-	rows, err := d.Query(`SELECT id, name, api_url, api_key, model FROM ai_providers ORDER BY sort_order, created_at`)
+	rows, err := d.Query(`SELECT id, name, api_url, api_key, model, COALESCE(input_price, 0), COALESCE(output_price, 0) FROM ai_providers ORDER BY sort_order, created_at`)
 	if err != nil {
 		return []AIProvider{}
 	}
@@ -55,7 +58,7 @@ func getAllProviders() []AIProvider {
 	out := []AIProvider{}
 	for rows.Next() {
 		var p AIProvider
-		if err := rows.Scan(&p.ID, &p.Name, &p.APIURL, &p.APIKey, &p.Model); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.APIURL, &p.APIKey, &p.Model, &p.InputPrice, &p.OutputPrice); err != nil {
 			continue
 		}
 		out = append(out, p)
@@ -110,13 +113,13 @@ func saveFullAIConfig(cfg AIConfigState) error {
 		tx.Rollback()
 		return err
 	}
-	stmt, err := tx.Prepare(`INSERT INTO ai_providers (id, name, api_url, api_key, model, sort_order) VALUES (?, ?, ?, ?, ?, ?)`)
+	stmt, err := tx.Prepare(`INSERT INTO ai_providers (id, name, api_url, api_key, model, input_price, output_price, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		tx.Rollback()
 		return err
 	}
 	for i, p := range cfg.Providers {
-		if _, err := stmt.Exec(p.ID, p.Name, p.APIURL, p.APIKey, p.Model, i); err != nil {
+		if _, err := stmt.Exec(p.ID, p.Name, p.APIURL, p.APIKey, p.Model, p.InputPrice, p.OutputPrice, i); err != nil {
 			stmt.Close()
 			tx.Rollback()
 			return err
@@ -164,10 +167,12 @@ func handleProvidersList(w http.ResponseWriter, r *http.Request) {
 
 func handleProvidersCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name   string `json:"name"`
-		APIURL string `json:"apiUrl"`
-		APIKey string `json:"apiKey"`
-		Model  string `json:"model"`
+		Name        string  `json:"name"`
+		APIURL      string  `json:"apiUrl"`
+		APIKey      string  `json:"apiKey"`
+		Model       string  `json:"model"`
+		InputPrice  float64 `json:"inputPrice"`
+		OutputPrice float64 `json:"outputPrice"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -194,8 +199,8 @@ func handleProvidersCreate(w http.ResponseWriter, r *http.Request) {
 	if model == "" {
 		model = "gpt-4o"
 	}
-	if _, err := d.Exec(`INSERT INTO ai_providers (id, name, api_url, api_key, model, sort_order) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, name, apiURL, body.APIKey, model, count); err != nil {
+	if _, err := d.Exec(`INSERT INTO ai_providers (id, name, api_url, api_key, model, input_price, output_price, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, name, apiURL, body.APIKey, model, body.InputPrice, body.OutputPrice, count); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -214,10 +219,12 @@ func handleProviderUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name   *string `json:"name"`
-		APIURL *string `json:"apiUrl"`
-		APIKey *string `json:"apiKey"`
-		Model  *string `json:"model"`
+		Name        *string  `json:"name"`
+		APIURL      *string  `json:"apiUrl"`
+		APIKey      *string  `json:"apiKey"`
+		Model       *string  `json:"model"`
+		InputPrice  *float64 `json:"inputPrice"`
+		OutputPrice *float64 `json:"outputPrice"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -228,9 +235,11 @@ func handleProviderUpdate(w http.ResponseWriter, r *http.Request) {
 		api_url = COALESCE(?, api_url),
 		api_key = COALESCE(?, api_key),
 		model = COALESCE(?, model),
+		input_price = COALESCE(?, input_price),
+		output_price = COALESCE(?, output_price),
 		updated_at = ?
 		WHERE id = ?`,
-		body.Name, body.APIURL, body.APIKey, body.Model,
+		body.Name, body.APIURL, body.APIKey, body.Model, body.InputPrice, body.OutputPrice,
 		time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

@@ -87,6 +87,8 @@ CREATE TABLE IF NOT EXISTS ai_providers (
   api_url    TEXT NOT NULL DEFAULT '',
   api_key    TEXT NOT NULL DEFAULT '',
   model      TEXT NOT NULL DEFAULT 'gpt-4o',
+  input_price  REAL DEFAULT 0,
+  output_price REAL DEFAULT 0,
   sort_order INTEGER DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
@@ -373,6 +375,9 @@ func initTables(d *sql.DB) error {
 	// 迁移：chat_messages 添加 project/remark 列（用户输入的评估归属与备注，持久化）
 	ensureColumn(d, "chat_messages", "project", "TEXT")
 	ensureColumn(d, "chat_messages", "remark", "TEXT")
+	// 迁移：ai_providers 添加模型计价列（每百万 token 单价，0 表示未配置、不计费）
+	ensureColumn(d, "ai_providers", "input_price", "REAL DEFAULT 0")
+	ensureColumn(d, "ai_providers", "output_price", "REAL DEFAULT 0")
 	// 迁移：删除已废弃的 task_records 和 token_stats 表
 	d.Exec("DROP TABLE IF EXISTS token_stats")
 	d.Exec("DROP TABLE IF EXISTS task_records")

@@ -1,4 +1,4 @@
-package service
+﻿package service
 
 import (
 	"context"
@@ -73,7 +73,7 @@ func PushLiveEvent(sessionID string, ev StreamEvent) {
 		t.mu.Unlock()
 		return
 	}
-	t.events = append(t.events, ev)
+	t.events = appendLiveEventCapped(t.events, ev)
 	subs := make([]chan StreamEvent, 0, len(t.subscribers))
 	for ch := range t.subscribers {
 		subs = append(subs, ch)
@@ -250,7 +250,7 @@ func PushLiveEventByID(taskID string, ev StreamEvent) {
 		t.mu.Unlock()
 		return
 	}
-	t.events = append(t.events, ev)
+	t.events = appendLiveEventCapped(t.events, ev)
 	subs := make([]chan StreamEvent, 0, len(t.subscribers))
 	for ch := range t.subscribers {
 		subs = append(subs, ch)
@@ -357,4 +357,26 @@ func RemoveLiveTaskByID(taskID string) {
 	liveTasksByIDMu.Lock()
 	delete(liveTasksByID, taskID)
 	liveTasksByIDMu.Unlock()
+}
+// maxLiveEventsPerTask 单个任务缓冲的事件上限。
+// 长回答（尤其模型输出快、事件密集）会把事件数组无限拉大，刷新重连回放时
+// JSON 序列化整段数组会短暂卡住 HTTP handler，也拖高内存。超限时丢弃最旧的 text 事件，
+// 关键事件（done/final_text/action/observation/tool_result）不受影响。
+const maxLiveEventsPerTask = 4000
+
+// appendLiveEventCapped 追加事件并对数组长度做上限保护。
+func appendLiveEventCapped(events []StreamEvent, ev StreamEvent) []StreamEvent {
+	events = append(events, ev)
+	if len(events) <= maxLiveEventsPerTask {
+		return events
+	}
+	// 超出上限：丢弃最旧的一条「text」事件（内容重复度最高，回放缺失影响最小）
+	for i := 0; i < len(events); i++ {
+		if events[i].Type == "text" {
+			events = append(events[:i], events[i+1:]...)
+			return events
+		}
+	}
+	// 没有可丢的 text 事件时，直接丢掉最旧的一条
+	return events[1:]
 }

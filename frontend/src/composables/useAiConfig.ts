@@ -9,6 +9,10 @@ export interface AiProvider {
   apiUrl: string
   apiKey: string
   model: string
+  /** 输入 token 单价（每百万 token，可选；0/未填表示不计费） */
+  inputPrice?: number
+  /** 输出 token 单价（每百万 token，可选；0/未填表示不计费） */
+  outputPrice?: number
 }
 
 export interface AiConfigState {
@@ -184,6 +188,8 @@ export function useAiConfig() {
       apiUrl: data?.apiUrl || 'https://api.openai.com/v1',
       apiKey: data?.apiKey || '',
       model: data?.model || 'gpt-4o',
+      inputPrice: data?.inputPrice ?? 0,
+      outputPrice: data?.outputPrice ?? 0,
     }
     config.providers.push(provider)
     config.activeProviderId = provider.id

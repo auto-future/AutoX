@@ -1,4 +1,4 @@
-package service
+﻿package service
 
 import (
 	"context"
@@ -56,6 +56,9 @@ type AgentEvent struct {
 	// ToolResult 工具结果的结构化识别结果（仅 type="tool_result" 时非空）。
 	// 由 AnalyzeToolResult 生成，包含关键词/状态/文件/操作类型/是否存储等。
 	ToolResult *ToolResultMeta `json:"toolResult,omitempty"`
+
+	// Usage 本轮 token 用量（仅 type="done" 时非空），供前端实时展示本轮/本次消耗。
+	Usage *Usage `json:"usage,omitempty"`
 }
 
 // StreamEvent 统一流式事件
@@ -67,6 +70,17 @@ type StreamEvent struct {
 	Message string      `json:"message,omitempty"`
 	Usage   *Usage      `json:"usage,omitempty"`
 }
+
+// accumulateUsage 把 src 的 token 用量累加到 dst（nil 安全）。
+func accumulateUsage(dst, src *Usage) {
+	if dst == nil || src == nil {
+		return
+	}
+	dst.PromptTokens += src.PromptTokens
+	dst.CompletionTokens += src.CompletionTokens
+	dst.TotalTokens += src.TotalTokens
+}
+
 
 // ======================== 系统提示词 ========================
 
@@ -254,6 +268,13 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 				resultField = ""
 			}
 		}
+		// done 事件：把本次任务的 token 用量与折算费用以 JSON 存入 result 列，
+		// 供历史回放（loadMessageLogs）还原「本次消耗」，刷新页面后仍可见。
+		if ev.Type == "done" && ev.Usage != nil {
+			if data, err := json.Marshal(ev.Usage); err == nil {
+				resultField = string(data)
+			}
+		}
 		params := dao.ExecutionLogParams{
 			MessageID: *assistantMessageID,
 			EventType: ev.Type, Round: ev.Round,
@@ -314,6 +335,12 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		emit(StreamEvent{Type: "agent", Data: &ev})
 		persist(ev)
 	}
+	// 累计整个 agentLoop 的 token 用量，供 done 事件携带（前端实时展示总消耗）。
+	// 声明在 executeStep 闭包之前，闭包里才能访问到。
+	var loopUsage Usage
+	// 工具结果识别（AnalyzeToolResult）调用 LLM 的用量，同样计入本轮/本次消耗。
+	var analyzeUsage Usage
+
 
 	// executeStep 执行单个 step 并返回观测结果。
 	// 这是一个纯函数，提取出来方便在流式回调中调用。
@@ -443,7 +470,8 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// 优先走 LLM 识别：由模型判断「这次工具调用到底做了什么、涉及哪些文件、结论是什么」，
 		// 比正则规则更准确（尤其是 summary 与 keywords）。
 		// LLM 不可用 / 超时 / 结果过短时自动降级到规则层（见 shouldUseLLMAnalyzer）。
-		meta := AnalyzeToolResultWithLLM(ctx, client, funcName, funcArgs, result, err)
+		meta, anaUsage := AnalyzeToolResultWithUsage(ctx, client, funcName, funcArgs, result, err)
+		accumulateUsage(&analyzeUsage, anaUsage)
 
 		if err != nil {
 			fmt.Printf("[Agent] ✗ 失败: %s: %v\n", funcName, err)
@@ -453,7 +481,9 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		}
 		if strings.TrimSpace(result) == "" {
 			result = "工具无输出"
-			meta = AnalyzeToolResultWithLLM(ctx, client, funcName, funcArgs, result, nil)
+			var anaUsage2 *Usage
+			meta, anaUsage2 = AnalyzeToolResultWithUsage(ctx, client, funcName, funcArgs, result, nil)
+			accumulateUsage(&analyzeUsage, anaUsage2)
 		}
 
 		// 原始结果已完整落库且 stored 恒为 true，因此 observation 直接携带原文；
@@ -468,13 +498,16 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		return fmt.Sprintf("[%s] %s", funcName, observationText), false, ""
 	}
 
+
+
+
 	for {
 		// 显式停止：停止按钮触发 taskCancel 后，在下一轮开始前退出循环。
 		select {
 		case <-ctx.Done():
 			fmt.Printf("[Agent] 收到停止指令，退出循环（第 %d 轮）\n", round)
 			emitAgent(AgentEvent{Type: "observation", Round: round, Tool: "stop", Result: "用户已停止执行。"})
-			emitAgent(AgentEvent{Type: "done", Round: round, TotalRounds: round})
+			emitAgent(AgentEvent{Type: "done", Round: round, TotalRounds: round, Usage: &loopUsage})
 			return working
 		default:
 		}
@@ -590,7 +623,13 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 				}
 
 				if chunk.Usage != nil {
-					streamUsage = chunk.Usage
+					// 上游可能分多块返回 usage，累加而非覆盖，避免丢失。
+					if streamUsage == nil {
+						streamUsage = &Usage{}
+					}
+					streamUsage.PromptTokens += chunk.Usage.PromptTokens
+					streamUsage.CompletionTokens += chunk.Usage.CompletionTokens
+					streamUsage.TotalTokens += chunk.Usage.TotalTokens
 				}
 				if chunk.Done {
 					accum.Flush()
@@ -626,9 +665,29 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// 之前这里单独等待 streamDone；当停止请求取消 HTTP 流时，不会再收到 [DONE]，
 		// 导致主 goroutine 永久卡在 <-streamDone，这是流式改造后停止任务失效的根因。
 
-		// 记录 token 用量
-		if streamUsage != nil && messageID > 0 {
-			GetTaskManager().addTokenUsage(messageID, "agent", streamUsage)
+		// 记录 token 用量：本轮对话流过结束后，把本轮 usage 与工具结果识别 usage 一并记入账本。
+		// 识别调用（AnalyzeToolResultWithUsage）每轮可能触发多次，此前完全漏账。
+		roundUsage := Usage{}
+		if streamUsage != nil {
+			roundUsage.PromptTokens += streamUsage.PromptTokens
+			roundUsage.CompletionTokens += streamUsage.CompletionTokens
+			roundUsage.TotalTokens += streamUsage.TotalTokens
+		}
+		// 快照并清空本轮识别用量，避免重复计入下一轮
+		if analyzeUsage.TotalTokens > 0 || analyzeUsage.PromptTokens > 0 || analyzeUsage.CompletionTokens > 0 {
+			roundUsage.PromptTokens += analyzeUsage.PromptTokens
+			roundUsage.CompletionTokens += analyzeUsage.CompletionTokens
+			roundUsage.TotalTokens += analyzeUsage.TotalTokens
+			analyzeUsage = Usage{}
+		}
+		if roundUsage.TotalTokens > 0 {
+			loopUsage.PromptTokens += roundUsage.PromptTokens
+			loopUsage.CompletionTokens += roundUsage.CompletionTokens
+			loopUsage.TotalTokens += roundUsage.TotalTokens
+			if messageID > 0 {
+				// 记账同时拿到本轮费用，累加进下发给前端的 loopUsage.Cost
+				loopUsage.Cost += GetTaskManager().addTokenUsage(messageID, "agent", &roundUsage)
+			}
 		}
 
 		// 用户点击停止时，http.Request 的 context 会被取消，ChatStreamWithOptions 返回 context.Canceled。
@@ -636,7 +695,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		if errors.Is(streamErr, context.Canceled) || ctx.Err() != nil {
 			fmt.Printf("[Agent] 收到停止指令，退出流式循环（第 %d 轮）\n", round)
 			emitAgent(AgentEvent{Type: "observation", Round: round, Tool: "stop", Result: "用户已停止执行。"})
-			emitAgent(AgentEvent{Type: "done", Round: round, TotalRounds: round})
+			emitAgent(AgentEvent{Type: "done", Round: round, TotalRounds: round, Usage: &loopUsage})
 			return working
 		}
 
@@ -682,7 +741,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		}
 	}
 
-	emitAgent(AgentEvent{Type: "done", Round: round, TotalRounds: round})
+	emitAgent(AgentEvent{Type: "done", Round: round, TotalRounds: round, Usage: &loopUsage})
 	return working
 }
 
@@ -848,11 +907,37 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	}
 
 	streamedText := ""
+	// updateContent 节流：流式回答按 token chunk 到达时（模型很快时一秒上百次），
+	// 若每个 chunk 都同步 UPDATE 整段 content，SQLite 写锁会被打满（busy_timeout 10s），
+	// 全站写请求排队，表现为「后端卡死」。这里改为「最少间隔 200ms 落盘一次」，
+	// 并在流结束时强制 FlushContent 落最终结果，断线重连/刷新仍能看到最新内容。
+	var contentMu sync.Mutex
+	var contentLastWrite time.Time
 	updateContent := func(content string) {
-		if assistantMessageID != nil {
-			if err := dao.UpdateMessageContent(*assistantMessageID, content); err != nil {
-				fmt.Printf("[Chat Stream] ✗ updateContent failed: msgID=%d, err=%v\n", *assistantMessageID, err)
-			}
+		if assistantMessageID == nil {
+			return
+		}
+		contentMu.Lock()
+		if !contentLastWrite.IsZero() && time.Since(contentLastWrite) < 200*time.Millisecond {
+			contentMu.Unlock()
+			return
+		}
+		contentLastWrite = time.Now()
+		contentMu.Unlock()
+		if err := dao.UpdateMessageContent(*assistantMessageID, content); err != nil {
+			fmt.Printf("[Chat Stream] ✗ updateContent failed: msgID=%d, err=%v\n", *assistantMessageID, err)
+		}
+	}
+	// flushContent 强制立即落盘（流结束/停止时调用，保证最终内容完整写入）
+	flushContent := func(content string) {
+		if assistantMessageID == nil {
+			return
+		}
+		contentMu.Lock()
+		contentLastWrite = time.Now()
+		contentMu.Unlock()
+		if err := dao.UpdateMessageContent(*assistantMessageID, content); err != nil {
+			fmt.Printf("[Chat Stream] ✗ flushContent failed: msgID=%d, err=%v\n", *assistantMessageID, err)
 		}
 	}
 
@@ -927,7 +1012,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		}
 
 		if hasTextOutput {
-			updateContent(streamedText)
+			flushContent(streamedText)
 			emit(StreamEvent{Type: "done", Reason: "stop"})
 			return
 		}
@@ -944,6 +1029,19 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		}
 
 		var usage *Usage
+		// text 事件合并：模型跑得快时 chunk 一秒上百个，逐个 emit 会让 SSE 写 + 
+		// PushLiveEvent 广播 + 前端渲染都跟着洪峰跑。这里累积到 100 字符或
+		// 距上次发射超过 60ms 才推送一次，用户观感几乎无差别，量级降 10~50 倍。
+		pendingText := ""
+		lastTextEmit := time.Time{}
+		flushText := func() {
+			if pendingText == "" {
+				return
+			}
+			emit(StreamEvent{Type: "text", Content: pendingText})
+			pendingText = ""
+			lastTextEmit = time.Now()
+		}
 		err := WithRetry("Stream", func() error {
 			return client.ChatStream(taskCtx, finalMessages, func(chunk StreamChunk) error {
 				if chunk.Usage != nil {
@@ -951,21 +1049,27 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 				}
 				if chunk.Content != "" {
 					streamedText += chunk.Content
-					updateContent(streamedText)
-					emit(StreamEvent{Type: "text", Content: chunk.Content})
+					updateContent(streamedText) // 内部已节流到 200ms
+					pendingText += chunk.Content
+					if len(pendingText) >= 100 || time.Since(lastTextEmit) >= 60*time.Millisecond {
+						flushText()
+					}
 				}
 				return nil
 			})
 		})
+		// 无论成功还是失败，把剩余合并中的文本先推送出去，避免结尾丢字。
+		flushText()
 		if err != nil {
 			fmt.Printf("[Chat Stream] ✗ 流式失败: %v\n", err)
 			emit(StreamEvent{Type: "error", Message: err.Error()})
 			return
 		}
 		if usage != nil && messageID > 0 {
-			tm.addTokenUsage(messageID, "agent", usage)
+			// 记账同时拿到本次费用，填进下发前端的 usage.cost
+			usage.Cost = tm.addTokenUsage(messageID, "agent", usage)
 		}
-		updateContent(streamedText)
+		flushContent(streamedText) // 强制落盘最终回答，即使距上次写 < 200ms
 		emit(StreamEvent{Type: "done", Reason: "stop", Usage: usage})
 	}()
 

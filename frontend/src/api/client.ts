@@ -371,7 +371,7 @@ export const api = {
     onText: (text: string) => void
     onRetrieval?: (info: { matchedChunks: number; services: string[]; chains: number }) => void
     onTool?: (event: { type: string; tool: string; args?: Record<string, unknown>; result?: string; error?: string }) => void
-    onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
+    onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost?: number } }) => void
     onTaskInfo?: (info: { messageId: number; state: string; dependsOnMessage?: number; evaluation?: string; evalNote?: string; project?: string; remark?: string }) => void
     onTaskQueued?: (info: { message: string; reason: string }) => void
     onDone: () => void
@@ -453,7 +453,7 @@ export const api = {
    * 导致后续 EventSource 排队、永远连不上（表现为「SSE 没重新连上」）。
    */
   subscribeLive(sessionId: string, handlers: {
-    onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
+    onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost?: number } }) => void
     onDone?: () => void
     onUnavailable?: () => void
     onError?: (err: string) => void
@@ -540,7 +540,7 @@ export const api = {
    * 多任务并行时各任务的事件互不干扰。
    */
   subscribeTaskLive(messageId: number, handlers: {
-    onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string }) => void
+    onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost?: number } }) => void
     onDone?: () => void
     onUnavailable?: () => void
     onError?: (err: string) => void
