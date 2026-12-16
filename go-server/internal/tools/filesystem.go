@@ -141,7 +141,88 @@ func ReadFile(path string, startLine, endLine *int) (string, error) {
 	return b.String(), nil
 }
 
-// WriteFile 写入文件（自动创建目录，强制 UTF-8）
+// normalizeContentForWrite 把 LLM 传入的 content 归一化成可直接落盘的正确文本。
+//
+// 处理两类换行符问题（都来自 LLM 生成的 step JSON 里换行符转义层数不对）：
+//  1. 整篇被多转义：content 里没有真实换行符，却充满字面量 \\n（反斜杠+n）。
+//     判定：不含 0x0A 且含 "\\n" → 整体做一次反转义（\\n→换行、\\t→Tab、\\r→回车、\\"→"、\\\\→\\）。
+//  2. 换行风格与目标文件不一致：已有真实换行但与目标文件原有 EOL（CRLF/LF）不同 → 统一为原 EOL。
+//
+// 返回归一化后的 content 与人类可读的修复说明（无需修复时说明为空串）。
+func normalizeContentForWrite(path, content string) (string, string) {
+	var notes []string
+
+	// ① 整篇被多转义：没有真实换行，却有字面量 "\\n"
+	if content != "" && !strings.ContainsRune(content, '\n') && strings.Contains(content, "\\n") {
+		content = unescapeLiteralOnce(content)
+		notes = append(notes, "content 中的字面量 \\n 已还原为真实换行符（JSON 转义层数过多）")
+	}
+
+	// 所有 content 先统一成 LF 内部表示，再按目标 EOL 输出，避免 CRLF/LF 混合
+	lf := toLF(content)
+
+	// ② 对齐目标文件原有换行风格；文件不存在则用 LF
+	eol := "\n"
+	if _, err := os.Stat(path); err == nil {
+		eol = detectEol(path)
+	}
+	if eol == "\r\n" {
+		result := strings.ReplaceAll(lf, "\n", "\r\n")
+		if result != content {
+			notes = append(notes, "已按目标文件换行风格输出 CRLF")
+		}
+		return result, strings.Join(notes, "；")
+	}
+	if toLF(content) != content {
+		notes = append(notes, "已把 CRLF 统一为 LF")
+	}
+	return lf, strings.Join(notes, "；")
+}
+
+// unescapeLiteralOnce 对整段被多转义的文本做一次反转义（只解一层）。
+// 按顺序扫描，保证 "\\\\n"（转义的反斜杠 + n）不会被误当成分隔符。
+func unescapeLiteralOnce(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		switch s[i+1] {
+		case 'n':
+			b.WriteByte('\n')
+			i++
+		case 'r':
+			b.WriteByte('\r')
+			i++
+		case 't':
+			b.WriteByte('\t')
+			i++
+		case '"':
+			b.WriteByte('"')
+			i++
+		case '\\':
+			b.WriteByte('\\')
+			i++
+		default:
+			// 其它转义序列保持原样（如正则、Windows 路径中的 \_ 等）
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+// toLF 把 CRLF / CR 统一为 LF（内容本来就用 LF 时原样返回）。
+func toLF(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// WriteFile 写入文件（自动创建目录，强制 UTF-8，自动修复换行符）
 func WriteFile(path, content string) (string, error) {
 	if path == "" {
 		return "缺少必填参数: path（文件路径）", nil
@@ -151,6 +232,8 @@ func WriteFile(path, content string) (string, error) {
 			return fmt.Sprintf("写入文件失败: %v", err), nil
 		}
 	}
+	normalized, fixNote := normalizeContentForWrite(path, content)
+	content = normalized
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return fmt.Sprintf("写入文件失败: %v", err), nil
 	}
@@ -158,7 +241,11 @@ func WriteFile(path, content string) (string, error) {
 	if len(content) > 0 {
 		lineCount++
 	}
-	return fmt.Sprintf("文件已写入: %s (%d 字符, %d 行)", path, len([]rune(content)), lineCount), nil
+	msg := fmt.Sprintf("文件已写入: %s (%d 字符, %d 行)", path, len([]rune(content)), lineCount)
+	if fixNote != "" {
+		msg += "\n[换行符自动修复] " + fixNote
+	}
+	return msg, nil
 }
 
 // createWriteBackup 在写入前保存历史版本。即使目标文件不存在，也会创建空内容备份，保证每次 write_file 都有可确认的备份。
@@ -374,6 +461,10 @@ func EditFileLines(path string, startLine, endLine int, oldText, newText string)
 		return fmt.Sprintf("行号参数错误: startLine=%d, endLine=%d", startLine, endLine), nil
 	}
 
+	// 兼容 LLM 多转义的字面量 \n（不含真实换行却含 \\n 的内容）
+	oldText = normalizeMultilineArg(oldText)
+	newText = normalizeMultilineArg(newText)
+
 	// readLines 使用 ReadFileByLine 逐行流式读取（换行符已统一为 \n）
 	lines, err := readLines(path)
 	total := len(lines)
@@ -390,7 +481,7 @@ func EditFileLines(path string, startLine, endLine int, oldText, newText string)
 		return fmt.Sprintf("校验失败：目标行内容与预期不符。\n预期:\n%s\n实际:\n%s", oldText, actual), nil
 	}
 
-	newLines := strings.Split(newText, "\n")
+	newLines := strings.Split(toLF(newText), "\n")
 	result := make([]string, 0, len(lines)-(endLine-startLine+1)+len(newLines))
 	result = append(result, lines[:startLine-1]...)
 	result = append(result, newLines...)
@@ -404,11 +495,22 @@ func EditFileLines(path string, startLine, endLine int, oldText, newText string)
 		startLine, endLine, total, len(result), path), nil
 }
 
+// normalizeMultilineArg 处理多行参数（oldText/newText/content）被多转义的情况：
+// 不含真实换行却含字面量 \\n 时整体反转义一次。
+func normalizeMultilineArg(s string) string {
+	if s != "" && !strings.ContainsRune(s, '\n') && strings.Contains(s, "\\n") {
+		return unescapeLiteralOnce(s)
+	}
+	return s
+}
+
 // InsertFileLines 在指定行后插入内容（line=0 表示文件开头）
 func InsertFileLines(path string, line int, content string) (string, error) {
 	if path == "" {
 		return "缺少必填参数: path（文件路径）", nil
 	}
+	content = normalizeMultilineArg(content)
+
 	// readLines 使用 ReadFileByLine 逐行流式读取（换行符已统一为 \n）
 	lines, err := readLines(path)
 	if err != nil {
@@ -419,13 +521,14 @@ func InsertFileLines(path string, line int, content string) (string, error) {
 		return fmt.Sprintf("行号错误: line=%d, 文件共 %d 行（有效范围: 0-%d）", line, len(lines), len(lines)), nil
 	}
 
-	newLines := strings.Split(content, "\n")
+	newLines := strings.Split(toLF(content), "\n")
 	result := make([]string, 0, len(lines)+len(newLines))
 	result = append(result, lines[:line]...)
 	result = append(result, newLines...)
 	result = append(result, lines[line:]...)
 
-	if err := os.WriteFile(path, []byte(strings.Join(result, "\n")), 0o644); err != nil {
+	sep := detectEol(path)
+	if err := os.WriteFile(path, []byte(strings.Join(result, sep)), 0o644); err != nil {
 		return fmt.Sprintf("插入内容失败: %v", err), nil
 	}
 	return fmt.Sprintf("已在 L%d 后插入 %d 行: %s", line, len(newLines), path), nil
@@ -454,7 +557,8 @@ func DeleteFileLines(path string, startLine, endLine int) (string, error) {
 	result = append(result, lines[:startLine-1]...)
 	result = append(result, lines[endLine:]...)
 
-	if err := os.WriteFile(path, []byte(strings.Join(result, "\n")), 0o644); err != nil {
+	sep := detectEol(path)
+	if err := os.WriteFile(path, []byte(strings.Join(result, sep)), 0o644); err != nil {
 		return fmt.Sprintf("删除行失败: %v", err), nil
 	}
 	return fmt.Sprintf("已删除 L%d-L%d (%d 行): %s\n删除内容:\n%s",
@@ -752,6 +856,10 @@ func handleWriteFile(in WriteFileInput) (string, error) {
 	if in.Content == "" {
 		return "缺少必填参数: content（文件内容不能为空）", nil
 	}
+	// 先归一化换行符，保证后续 diff / 变更日志与真正落盘的内容一致
+	normalized, _ := normalizeContentForWrite(in.Path, in.Content)
+	in.Content = normalized
+
 	oldCode := ""
 	isNewFile := true
 	if _, err := os.Stat(in.Path); err == nil {
