@@ -5,7 +5,7 @@ import (
 )
 
 // TestMailboxIDFor_TaskScoped 锁定 v2 的核心不变量：
-// 信箱键必须按任务（messageID）隔离，绝不能用 sessionID 兜底。
+// 信箱键必须按任务（messageID）隔离，绝不能用 userID 兜底。
 //
 // 这条不变量一旦被破坏，就会出现「发送多个任务后 messageId 匹配错误」：
 // 同一会话内多个任务共享信箱，A 的 wait_for 抢走 B 的补充输入。
@@ -22,17 +22,17 @@ func TestMailboxIDFor_TaskScoped(t *testing.T) {
 		t.Fatalf("有 messageID 时必须使用 MessageTaskKey，实际 %q", k1)
 	}
 	if k1 == sid || k2 == sid {
-		t.Fatalf("信箱键绝不能用 sessionID，实际 k1=%q", k1)
+		t.Fatalf("信箱键绝不能用 userID，实际 k1=%q", k1)
 	}
 
-	// 没有 messageID 的临时任务：也必须彼此隔离、且不等于 sessionID
+	// 没有 messageID 的临时任务：也必须彼此隔离、且不等于 userID
 	e1 := mailboxIDFor(0, sid)
 	e2 := mailboxIDFor(0, sid)
 	if e1 == e2 {
 		t.Fatalf("临时任务信箱键必须唯一，实际相同: %q", e1)
 	}
 	if e1 == sid {
-		t.Fatalf("临时任务信箱键不能是 sessionID")
+		t.Fatalf("临时任务信箱键不能是 userID")
 	}
 }
 

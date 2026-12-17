@@ -96,8 +96,8 @@ export interface UserMessageItem {
   state?: 'waiting' | 'evaluating' | 'running' | 'done' | 'failed'  // 消息状态
 }
 
-/** 会话列表项 */
-export interface SessionListItem {
+/** 任务列表项 */
+export interface TaskListItem {
   id: string
   title?: string
   createdAt: string
@@ -107,7 +107,7 @@ export interface SessionListItem {
 
 /** 工具调用统计 */
 export interface ToolStatsData {
-  sessionId: string
+  userId: string
   messageId?: number
   totalCalls: number
   successCount: number

@@ -121,7 +121,7 @@ The core of AutoX is a **general-purpose autonomous agent** that adopts the ReAc
 | Error Handling | Parse error feedback + LLM self-correction | No need for perfect model output |
 | Context Management | Pre-request 4-level compression + semantic retrieval | Supports 100+ round conversations |
 | Memory Retrieval | Vector semantic search + multi-scope isolation | Precise historical recall |
-| Async Waiting | `wait_for` + mailbox mechanism | Avoids polling overhead |
+| Timed Waiting | `wait_for` | Wait for a specified duration |
 
 ### 🚀 Quick Start
 

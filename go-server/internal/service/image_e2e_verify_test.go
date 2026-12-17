@@ -23,7 +23,7 @@ func TestImageE2EChain(t *testing.T) {
 	config.DataDir = tmp
 	defer func() { config.DataDir = oldDataDir }()
 
-	sessionID := "session-e2e-test"
+	userID := "session-e2e-test"
 	raw, err := base64.StdEncoding.DecodeString(tinyPNGBase64)
 	if err != nil {
 		t.Fatalf("decode png: %v", err)
@@ -38,7 +38,7 @@ func TestImageE2EChain(t *testing.T) {
 	}}
 
 	// Stage 1: persist to disk
-	if err := PersistQueueAttachments(sessionID, atts); err != nil {
+	if err := PersistQueueAttachments(userID, atts); err != nil {
 		t.Fatalf("PersistQueueAttachments: %v", err)
 	}
 	t.Logf("after persist: URL=%q ContentLen=%d", atts[0].URL, len(atts[0].Content))
@@ -63,7 +63,7 @@ func TestImageE2EChain(t *testing.T) {
 	}
 
 	// Stage 3: scheduler restores
-	loaded := LoadQueueAttachments(sessionID, string(payload))
+	loaded := LoadQueueAttachments(userID, string(payload))
 	if len(loaded) != 1 {
 		t.Fatalf("LoadQueueAttachments returned %d, want 1", len(loaded))
 	}

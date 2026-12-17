@@ -8,12 +8,12 @@ package service
 //   - 没有消息 ID 的临时对话（如纯问答），退化为一枚一次性随机键，
 //     同样不会与其它任务共用。
 //
-// 关键约束：**绝不返回 sessionID 本身**。一旦用 sessionID 作为信箱键，
+// 关键约束：**绝不返回 userID 本身**。一旦用 userID 作为信箱键，
 // 同一会话内的所有任务就会共享一个信箱，某个任务的 wait_for 可能抢走
 // 本该交给另一个任务的补充输入——这正是 v1 的故障根源。
-func mailboxIDFor(messageID int64, sessionID string) string {
+func mailboxIDFor(messageID int64, userID string) string {
 	if key := MessageTaskKey(messageID); key != "" {
 		return key
 	}
-	return NewEphemeralTaskKey(sessionID)
+	return NewEphemeralTaskKey(userID)
 }

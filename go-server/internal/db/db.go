@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	_ "modernc.org/sqlite"
@@ -94,24 +95,26 @@ CREATE TABLE IF NOT EXISTS ai_providers (
   updated_at TEXT DEFAULT (datetime('now'))
 );
 
--- 对话历史会话表
-CREATE TABLE IF NOT EXISTS chat_sessions (
-  id         TEXT PRIMARY KEY,
-  created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now'))
-);
-
 -- 对话消息主表
 CREATE TABLE IF NOT EXISTS chat_messages (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
   role       TEXT NOT NULL,
   content    TEXT,
   state      TEXT NOT NULL DEFAULT 'done',
+  user_id    TEXT NOT NULL DEFAULT 'default',
   parent_id  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,  -- 助手消息关联的用户消息 ID
   project    TEXT,  -- 该用户输入实际所属项目/归属
   remark     TEXT,  -- 用户输入备注
   created_at TEXT DEFAULT (datetime('now'))
+);
+
+-- 助手消息表（与用户消息分离，通过外键 user_message_id 关联 chat_messages.id）
+CREATE TABLE IF NOT EXISTS assistant_messages (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  content         TEXT,
+  state           TEXT NOT NULL DEFAULT 'done',
+  created_at      TEXT DEFAULT (datetime('now'))
 );
 
 -- 消息附件表
@@ -128,8 +131,8 @@ CREATE TABLE IF NOT EXISTS message_attachments (
 -- 执行日志表（合并工具调用和 Agent 事件）
 CREATE TABLE IF NOT EXISTS execution_logs (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id   TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE,
-  message_id   INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+  message_id   INTEGER NOT NULL,  -- 执行日志挂助手消息(assistant_messages.id), 不做跨表外键约束
+  user_id      TEXT NOT NULL DEFAULT 'default',
   event_type   TEXT NOT NULL,
   round        INTEGER NOT NULL,
   content      TEXT,
@@ -154,13 +157,12 @@ CREATE TABLE IF NOT EXISTS change_logs (
   relative_path    TEXT NOT NULL,
   change_type      TEXT NOT NULL,
   description      TEXT NOT NULL,
-  session_id       TEXT,
+  user_id          TEXT NOT NULL DEFAULT 'default',
   message_id       INTEGER,
   execution_log_id INTEGER,
   operator         TEXT DEFAULT 'ai',
   operator_name    TEXT,
   created_at       TEXT DEFAULT (datetime('now')),
-  FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE SET NULL,
   FOREIGN KEY (message_id) REFERENCES chat_messages(id) ON DELETE SET NULL
 );
 
@@ -192,7 +194,7 @@ CREATE TABLE IF NOT EXISTS servers (
 CREATE TABLE IF NOT EXISTS ssh_executions (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   server_id   INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
-  session_id  TEXT,
+  user_id     TEXT NOT NULL DEFAULT 'default',
   command     TEXT NOT NULL,
   output      TEXT,
   error       TEXT,
@@ -207,7 +209,7 @@ CREATE TABLE IF NOT EXISTS tool_call_stats (
   success       INTEGER NOT NULL DEFAULT 1,
   duration_ms   INTEGER,
   error_message TEXT,
-  session_id    TEXT,
+  user_id       TEXT NOT NULL DEFAULT 'default',
   message_id    INTEGER,
   created_at    TEXT DEFAULT (datetime('now'))
 );
@@ -271,7 +273,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
 -- depends_on 关联另一个 message_id，实现任务依赖
 CREATE TABLE IF NOT EXISTS message_queue (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  session_id  TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  user_id     TEXT NOT NULL DEFAULT 'default',
   message_id  INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
   attachments TEXT NOT NULL DEFAULT '[]',
   depends_on  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
@@ -282,35 +284,33 @@ CREATE TABLE IF NOT EXISTS message_queue (
 );
 
 
-CREATE INDEX IF NOT EXISTS idx_messages_session ON chat_messages(session_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_message ON message_attachments(message_id);
-CREATE INDEX IF NOT EXISTS idx_exec_logs_session ON execution_logs(session_id);
 CREATE INDEX IF NOT EXISTS idx_exec_logs_message ON execution_logs(message_id);
+CREATE INDEX IF NOT EXISTS idx_exec_logs_user ON execution_logs(user_id);
 CREATE INDEX IF NOT EXISTS idx_project_processes_status ON project_processes(status);
 CREATE INDEX IF NOT EXISTS idx_project_processes_name ON project_processes(name);
 CREATE INDEX IF NOT EXISTS idx_db_connections_type ON db_connections(type);
 CREATE INDEX IF NOT EXISTS idx_db_connections_name ON db_connections(name);
 
+CREATE INDEX IF NOT EXISTS idx_change_logs_user ON change_logs(user_id);
 CREATE INDEX IF NOT EXISTS idx_change_logs_file ON change_logs(file_path);
 CREATE INDEX IF NOT EXISTS idx_change_logs_type ON change_logs(file_type);
-CREATE INDEX IF NOT EXISTS idx_change_logs_session ON change_logs(session_id);
 CREATE INDEX IF NOT EXISTS idx_change_logs_created ON change_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ssh_executions_server ON ssh_executions(server_id);
-CREATE INDEX IF NOT EXISTS idx_ssh_executions_session ON ssh_executions(session_id);
 CREATE INDEX IF NOT EXISTS idx_tool_call_stats_tool ON tool_call_stats(tool_name);
 CREATE INDEX IF NOT EXISTS idx_tool_call_stats_created ON tool_call_stats(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_mcp_servers_enabled ON mcp_servers(enabled);
-CREATE INDEX IF NOT EXISTS idx_message_queue_session ON message_queue(session_id, sort_order);
+
 `
 
 func initTables(d *sql.DB) error {
 	if _, e := d.Exec(schema); e != nil {
 		return e
 	}
-	// 迁移（session 去除）：为所有原 session 维度的表补充 user_id 列，回填默认用户 'default'。
-	// 后续业务代码全部改为 user_id 维度，session_id 仅作为历史兼容列保留（不再被引用）。
+	// 迁移（去 session）：为所有原 session 维度的表补充 user_id 列，回填默认用户 'default'。
 	for _, t := range []struct{ table, col string }{
 		{"chat_messages", "user_id"},
+		{"assistant_messages", "user_id"},
 		{"execution_logs", "user_id"},
 		{"change_logs", "user_id"},
 		{"ssh_executions", "user_id"},
@@ -322,21 +322,25 @@ func initTables(d *sql.DB) error {
 		}
 	}
 	// 为兼容旧数据，把已有行的 user_id 回填为 'default'（旧库只有单一用户）。
-	for _, t := range []string{"chat_messages", "execution_logs", "change_logs", "ssh_executions", "message_queue", "tool_call_stats"} {
+	for _, t := range []string{"chat_messages", "assistant_messages", "execution_logs", "change_logs", "ssh_executions", "message_queue", "tool_call_stats"} {
 		if _, e := d.Exec("UPDATE " + t + " SET user_id = 'default' WHERE user_id IS NULL OR user_id = ''"); e != nil {
 			return e
 		}
+	}
+	// 迁移（彻底移除 session 概念）：删除旧库残留的 session_id 列、chat_sessions 表及相关索引。
+	if e := dropSessionColumns(d); e != nil {
+		return e
+	}
+	// 迁移：execution_logs.message_id 原外键指向 chat_messages，但助手消息已拆到 assistant_messages 表，
+	// 外键会导致写入 assistant id 失败，需重建去除该外键约束。
+	if e := rebuildExecutionLogsRemoveFK(d); e != nil {
+		return e
 	}
 	// 迁移：旧库的 execution_logs 可能缺少 description 列，补上。
 	if e := ensureColumn(d, "execution_logs", "description", "TEXT"); e != nil {
 		return e
 	}
 	// 迁移：tool_result 元信息列（LLM 识别后的结构化结果 + 原始结果存储标记）
-	// result_stored:  原始工具结果是否已落库（1=已存储可检索 / 0=仅保留摘要，需重新读取）
-	// result_summary: LLM 识别后的结果摘要（stored=0 时唯一可检索内容）
-	// result_keywords: 关键词 JSON 数组
-	// result_files:   涉及文件 JSON 数组 [{path,fileType,operation}]
-	// result_meta:    其它元信息 JSON {status,hasFiles,fileTypes,operation,rawSize,truncated}
 	for _, c := range []struct{ name, typ string }{
 		{"result_stored", "INTEGER DEFAULT 1"},
 		{"result_summary", "TEXT"},
@@ -368,8 +372,15 @@ func initTables(d *sql.DB) error {
 	// 迁移后创建依赖新列的索引（不能在 schema 中创建，因为旧库可能缺少这些列）
 	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_message ON message_queue(message_id)")
 	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_depends ON message_queue(depends_on)")
+	d.Exec("CREATE INDEX IF NOT EXISTS idx_message_queue_user ON message_queue(user_id, sort_order)")
 	d.Exec("CREATE INDEX IF NOT EXISTS idx_chat_messages_state ON chat_messages(state)")
 	d.Exec("CREATE INDEX IF NOT EXISTS idx_chat_messages_parent ON chat_messages(parent_id)")
+	d.Exec("CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages(user_id)")
+	d.Exec("CREATE INDEX IF NOT EXISTS idx_assistant_messages_user ON assistant_messages(user_message_id)")
+	// 迁移：将旧版 chat_messages 中的 assistant 消息迁移到独立表 assistant_messages
+	if e := migrateAssistantMessages(d); e != nil {
+		return e
+	}
 	// 迁移：chat_messages 添加 parent_id 列（助手消息关联的用户消息 ID）
 	ensureColumn(d, "chat_messages", "parent_id", "INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL")
 	// 迁移：chat_messages 添加 project/remark 列（用户输入的评估归属与备注，持久化）
@@ -382,6 +393,160 @@ func initTables(d *sql.DB) error {
 	d.Exec("DROP TABLE IF EXISTS token_stats")
 	d.Exec("DROP TABLE IF EXISTS task_records")
 
+	return nil
+}
+
+// dropSessionColumns 彻底移除旧库中残留的 session 概念：
+// 删除 chat_sessions 表及各业务表的 session_id 列、相关索引。
+// 需先删除依赖 session_id 的索引/外键，再 DROP COLUMN（SQLite 3.35+ 支持）。
+func dropSessionColumns(d *sql.DB) error {
+	// 1. 删除所有 session_id 相关索引
+	for _, idx := range []string{
+		"idx_messages_session",
+		"idx_exec_logs_session",
+		"idx_change_logs_session",
+		"idx_ssh_executions_session",
+		"idx_message_queue_session",
+		"idx_assistant_messages_session",
+	} {
+		d.Exec("DROP INDEX IF EXISTS " + idx)
+	}
+	// 2. 删除各业务表的 session_id 列（需逐表处理，DROP COLUMN 有外键/索引约束时先清理）
+	for _, t := range []string{
+		"chat_messages",
+		"assistant_messages",
+		"execution_logs",
+		"change_logs",
+		"ssh_executions",
+		"tool_call_stats",
+		"message_queue",
+	} {
+		if e := dropColumnIfExists(d, t, "session_id"); e != nil {
+			return e
+		}
+	}
+	// 3. 删除不再使用的 chat_sessions 表
+	if _, e := d.Exec("DROP TABLE IF EXISTS chat_sessions"); e != nil {
+		return e
+	}
+	return nil
+}
+
+// dropColumnIfExists 若表中存在指定列则 ALTER TABLE DROP COLUMN。
+func dropColumnIfExists(d *sql.DB, table, column string) error {
+	rows, e := d.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if e != nil {
+		return nil // 表不存在，忽略
+	}
+	defer rows.Close()
+	exists := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if e := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); e != nil {
+			return e
+		}
+		if name == column {
+			exists = true
+		}
+	}
+	if !exists {
+		return nil
+	}
+	// 注意：change_logs/chat_messages 的 session_id 有外键约束，DROP COLUMN 前 SQLite 要求外键引用不存在。
+	// 由于 chat_sessions 表随后会被 DROP，先 DROP 外键约束不现实（SQLite 不支持 DROP CONSTRAINT），
+	// 但对已有外键的列 DROP COLUMN 会报错，因此这里用重建表的方式兼容。
+	// 此处逐表处理：先尝试 DROP COLUMN，失败则走重建路径。
+	_, e = d.Exec(fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", table, column))
+	if e == nil {
+		fmt.Printf("[DB] ✓ 已删除 %s.%s 列\n", table, column)
+		return nil
+	}
+	// DROP COLUMN 受外键/索引限制失败，改用重建表（复制无 session_id 的数据）。
+	fmt.Printf("[DB] %s.%s 受约束，改用重建表迁移: %v\n", table, column, e)
+	return rebuildTableWithoutColumn(d, table, column)
+}
+
+// rebuildTableWithoutColumn 重建表以移除指定列（保留其余列的数据）。
+func rebuildTableWithoutColumn(d *sql.DB, table, dropCol string) error {
+	rows, e := d.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if e := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); e != nil {
+			return e
+		}
+		if name != dropCol {
+			cols = append(cols, name)
+		}
+	}
+	if len(cols) == 0 {
+		return nil
+	}
+	colList := strings.Join(cols, ", ")
+	tx, e := d.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		fmt.Sprintf("CREATE TABLE %s_new AS SELECT %s FROM %s", table, colList, table),
+		fmt.Sprintf("DROP TABLE %s", table),
+		fmt.Sprintf("ALTER TABLE %s_new RENAME TO %s", table, table),
+	}
+	for _, s := range stmts {
+		if _, e := tx.Exec(s); e != nil {
+			return fmt.Errorf("rebuild %s: %w", table, e)
+		}
+	}
+	if e := tx.Commit(); e != nil {
+		return e
+	}
+	fmt.Printf("[DB] ✓ 已重建 %s 表并移除 %s 列\n", table, dropCol)
+	return nil
+}
+
+// migrateAssistantMessages 将旧版 chat_messages 中 role='assistant' 的消息迁移到独立表 assistant_messages。
+// 迁移完成后保留 chat_messages 中的原记录（兼容旧数据），新代码全部读写 assistant_messages。
+func migrateAssistantMessages(d *sql.DB) error {
+	// 检查 assistant_messages 是否已有数据（避免重复迁移）
+	var cnt int
+	if e := d.QueryRow("SELECT COUNT(*) FROM assistant_messages").Scan(&cnt); e != nil {
+		return e
+	}
+	if cnt > 0 {
+		return nil // 已迁移过
+	}
+
+	// 检查 chat_messages 中是否存在 assistant 消息需要迁移
+	var assistantCnt int
+	if e := d.QueryRow("SELECT COUNT(*) FROM chat_messages WHERE role = 'assistant'").Scan(&assistantCnt); e != nil {
+		return e
+	}
+	if assistantCnt == 0 {
+		return nil // 没有需要迁移的数据
+	}
+
+	// 将 chat_messages 中 role='assistant' 的消息迁移到 assistant_messages
+	// parent_id 即为对应的用户消息 ID（只迁移有 parent_id 的，无 parent_id 的无法确定归属则跳过）
+	_, e := d.Exec(`INSERT INTO assistant_messages (id, user_message_id, content, state, created_at, user_id)
+		SELECT id, parent_id, content, state, created_at, COALESCE(user_id, 'default')
+		FROM chat_messages
+		WHERE role = 'assistant' AND parent_id IS NOT NULL AND parent_id > 0`)
+	if e != nil {
+		return e
+	}
+
+	fmt.Printf("[DB] ✓ 已迁移 %d 条 assistant 消息到 assistant_messages 表\n", assistantCnt)
 	return nil
 }
 
@@ -588,7 +753,7 @@ func migrateMessageQueue(d *sql.DB) error {
 	}
 	// 将 message_queue.state 迁移到 chat_messages.state
 	migrateStateToChatMessages(d)
-	// 重建 message_queue 表以移除废弃列（task_id, text, state）
+	// 重建 message_queue 表以移除废弃列（task_id, text, state, session_id）
 	return rebuildMessageQueueTable(d)
 }
 
@@ -648,7 +813,7 @@ func rebuildMessageQueueTable(d *sql.DB) error {
 	stmts := []string{
 		`CREATE TABLE message_queue_new (
 			id          INTEGER PRIMARY KEY AUTOINCREMENT,
-			session_id  TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+			user_id     TEXT NOT NULL DEFAULT 'default',
 			message_id  INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
 			attachments TEXT NOT NULL DEFAULT '[]',
 			depends_on  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
@@ -657,14 +822,14 @@ func rebuildMessageQueueTable(d *sql.DB) error {
 			created_at  TEXT DEFAULT (datetime('now')),
 			updated_at  TEXT DEFAULT (datetime('now'))
 		)`,
-		`INSERT INTO message_queue_new (id, session_id, message_id, attachments, depends_on, evaluation, sort_order, created_at, updated_at)
-		 SELECT id, session_id, message_id, COALESCE(attachments, '[]'), depends_on, COALESCE(evaluation, ''), sort_order, created_at, COALESCE(updated_at, datetime('now'))
+		`INSERT INTO message_queue_new (id, user_id, message_id, attachments, depends_on, evaluation, sort_order, created_at, updated_at)
+		 SELECT id, COALESCE(user_id, 'default'), message_id, COALESCE(attachments, '[]'), depends_on, COALESCE(evaluation, ''), sort_order, created_at, COALESCE(updated_at, datetime('now'))
 		 FROM message_queue`,
 		`DROP TABLE message_queue`,
 		`ALTER TABLE message_queue_new RENAME TO message_queue`,
-		`CREATE INDEX IF NOT EXISTS idx_message_queue_session ON message_queue(session_id, sort_order)`,
 		`CREATE INDEX IF NOT EXISTS idx_message_queue_message ON message_queue(message_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_message_queue_depends ON message_queue(depends_on)`,
+		`CREATE INDEX IF NOT EXISTS idx_message_queue_user ON message_queue(user_id, sort_order)`,
 	}
 	for _, s := range stmts {
 		if _, e := tx.Exec(s); e != nil {
@@ -672,4 +837,63 @@ func rebuildMessageQueueTable(d *sql.DB) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// rebuildExecutionLogsRemoveFK 检测 execution_logs.message_id 是否残留指向 chat_messages 的外键，
+// 若存在则重建表去除该外键（助手消息已迁移到 assistant_messages，跨表外键会导致写入失败）。
+func rebuildExecutionLogsRemoveFK(d *sql.DB) error {
+	var sqlText string
+	if e := d.QueryRow("SELECT sql FROM sqlite_master WHERE type='table' AND name='execution_logs'").Scan(&sqlText); e != nil {
+		return nil // 表不存在（全新库由 schema 建），忽略
+	}
+	if !strings.Contains(sqlText, "REFERENCES chat_messages(id) ON DELETE CASCADE") {
+		return nil // 无该外键，无需重建
+	}
+	fmt.Println("[DB] execution_logs.message_id 外键指向 chat_messages，重建表去除外键约束")
+	tx, e := d.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`CREATE TABLE execution_logs_new (
+		  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		  message_id   INTEGER NOT NULL,
+		  user_id      TEXT NOT NULL DEFAULT 'default',
+		  event_type   TEXT NOT NULL,
+		  round        INTEGER NOT NULL,
+		  content      TEXT,
+		  tool_name    TEXT,
+		  tool_args    TEXT,
+		  description  TEXT,
+		  status       TEXT,
+		  result       TEXT,
+		  error        TEXT,
+		  total_rounds INTEGER,
+		  started_at   TEXT,
+		  completed_at TEXT,
+		  created_at   TEXT DEFAULT (datetime('now')),
+		  result_stored    INTEGER DEFAULT 1,
+		  result_summary   TEXT,
+		  result_keywords  TEXT,
+		  result_files     TEXT,
+		  result_meta      TEXT
+		)`,
+		`INSERT INTO execution_logs_new (id, message_id, user_id, event_type, round, content, tool_name, tool_args, description, status, result, error, total_rounds, started_at, completed_at, created_at, result_stored, result_summary, result_keywords, result_files, result_meta)
+		 SELECT id, message_id, user_id, event_type, round, content, tool_name, tool_args, description, status, result, error, total_rounds, started_at, completed_at, created_at, result_stored, result_summary, result_keywords, result_files, result_meta FROM execution_logs`,
+		`DROP TABLE execution_logs`,
+		`ALTER TABLE execution_logs_new RENAME TO execution_logs`,
+		`CREATE INDEX IF NOT EXISTS idx_exec_logs_message ON execution_logs(message_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_exec_logs_user ON execution_logs(user_id)`,
+	}
+	for _, s := range stmts {
+		if _, e := tx.Exec(s); e != nil {
+			return fmt.Errorf("rebuild execution_logs: %w", e)
+		}
+	}
+	if e := tx.Commit(); e != nil {
+		return e
+	}
+	fmt.Println("[DB] ✓ 已重建 execution_logs 表并移除 message_id 外键约束")
+	return nil
 }

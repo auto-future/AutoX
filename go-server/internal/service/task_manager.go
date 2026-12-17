@@ -34,7 +34,7 @@ const (
 // Task 智能体任务
 type Task struct {
 	MessageID    int64     `json:"messageId"` // 用户消息 ID（作为任务唯一标识和依赖 ID）
-	SessionID    string    `json:"sessionId"`
+	UserID    string    `json:"userId"`
 	UserInput    string    `json:"userInput"`
 	State        TaskState `json:"state"`
 	DependsOn    int64     `json:"dependsOn,omitempty"`    // 依赖的用户 message_id
@@ -66,7 +66,7 @@ type Task struct {
 type TaskInfo struct {
 	MessageID             int64     `json:"messageId"`
 	AssistantMessageID    int64     `json:"assistantMessageId,omitempty"`
-	SessionID             string    `json:"sessionId"`
+	UserID             string    `json:"userId"`
 	UserInput             string    `json:"userInput"`
 	State                 TaskState `json:"state"`
 	DependsOn             int64     `json:"dependsOn,omitempty"`
@@ -113,10 +113,10 @@ var taskManager = &TaskManager{
 func GetTaskManager() *TaskManager { return taskManager }
 
 // SubmitWithoutEval 提交任务时跳过 LLM 评估（无运行中任务时直接就绪）
-func (tm *TaskManager) SubmitWithoutEval(messageID int64, sessionID, userInput, project, remark string) {
+func (tm *TaskManager) SubmitWithoutEval(messageID int64, userID, userInput, project, remark string) {
 	task := &Task{
 		MessageID:    messageID,
-		SessionID:    sessionID,
+		UserID:    userID,
 		UserInput:    userInput,
 		ProjectGroup: project,
 		Remark:       remark,
@@ -127,7 +127,7 @@ func (tm *TaskManager) SubmitWithoutEval(messageID int64, sessionID, userInput, 
 	tm.tasks[messageID] = task
 	tm.mu.Unlock()
 	persistProjectRemark(messageID, project, remark)
-	fmt.Printf("[TaskManager] 创建任务(跳过评估): messageID=%d (session=%s)\n", messageID, sessionID)
+	fmt.Printf("[TaskManager] 创建任务(跳过评估): messageID=%d (session=%s)\n", messageID, userID)
 }
 
 // CallLLMForTask 统一 LLM 调用方法（所有 LLM 调用都走此方法）
@@ -410,7 +410,7 @@ func (tm *TaskManager) toTaskInfo(t *Task) TaskInfo {
 	info := TaskInfo{
 		MessageID:             t.MessageID,
 		AssistantMessageID:    t.AssistantMessageID,
-		SessionID:             t.SessionID,
+		UserID:             t.UserID,
 		UserInput:             t.UserInput,
 		State:                 t.State,
 		DependsOn:             t.DependsOn,
@@ -566,12 +566,12 @@ func TaskProjectRemark(messageID int64) (project, remark string) {
 }
 
 // RegisterTestTask 仅供测试：注册一个带归属/备注的任务（模拟运行态）。
-func (tm *TaskManager) RegisterTestTask(messageID int64, sessionID, project, remark string) {
+func (tm *TaskManager) RegisterTestTask(messageID int64, userID, project, remark string) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	tm.tasks[messageID] = &Task{
 		MessageID:    messageID,
-		SessionID:    sessionID,
+		UserID:    userID,
 		State:        TaskStateRunning,
 		ProjectGroup: project,
 		Remark:       remark,

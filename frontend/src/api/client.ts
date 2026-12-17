@@ -367,7 +367,7 @@ export const api = {
     projectId?: string
     useMCP?: boolean
     generalMode?: boolean
-    sessionId?: string
+    userId?: string
     onText: (text: string) => void
     onRetrieval?: (info: { matchedChunks: number; services: string[]; chains: number }) => void
     onTool?: (event: { type: string; tool: string; args?: Record<string, unknown>; result?: string; error?: string }) => void
@@ -388,7 +388,7 @@ export const api = {
       projectId: params.projectId,
       useMCP: params.useMCP,
       generalMode: params.generalMode,
-      sessionId: params.sessionId,
+      userId: params.userId,
     }))
     if (params.files) {
       for (const file of params.files) {
@@ -452,7 +452,7 @@ export const api = {
    * 每次订阅都会泄漏一个 SSE 连接；反复离开/回到页面会耗尽浏览器同域 6 连接上限，
    * 导致后续 EventSource 排队、永远连不上（表现为「SSE 没重新连上」）。
    */
-  subscribeLive(sessionId: string, handlers: {
+  subscribeLive(userId: string, handlers: {
     onAgent?: (event: { type: string; round: number; messageId?: number; content?: string; tool?: string; args?: Record<string, unknown>; result?: string; error?: string; description?: string; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost?: number } }) => void
     onDone?: () => void
     onUnavailable?: () => void
@@ -473,7 +473,7 @@ export const api = {
 
     // 先用 fetch 探测任务是否存在（EventSource 无法读取 404 状态码）。
     // 探测只为拿到状态码，拿到响应头后立即 abort，释放连接，避免泄漏。
-    fetch(`/api/ai/chat/live/${encodeURIComponent(sessionId)}`, {
+    fetch(`/api/ai/chat/live/${encodeURIComponent(userId)}`, {
       method: 'GET',
       headers: { Accept: 'text/event-stream' },
       signal: probeController.signal,
@@ -486,7 +486,7 @@ export const api = {
         return
       }
       // 任务存在：用 EventSource 建立长连接（自带断线重连）
-      es = new EventSource(`/api/ai/chat/live/${encodeURIComponent(sessionId)}`)
+      es = new EventSource(`/api/ai/chat/live/${encodeURIComponent(userId)}`)
       es.onopen = () => {
         if (!closed) handlers.onOpen?.()
       }
@@ -536,7 +536,7 @@ export const api = {
 
   /**
    * 按 messageId 订阅任务的实时事件（GET SSE，支持页面刷新后重连回放）。
-   * 与 subscribeLive（按 sessionID）不同，本方法按独立消息 ID 订阅，
+   * 与 subscribeLive（按 userId）不同，本方法按独立消息 ID 订阅，
    * 多任务并行时各任务的事件互不干扰。
    */
   subscribeTaskLive(messageId: number, handlers: {
@@ -612,29 +612,36 @@ export const api = {
   },
 
   /** 显式停止正在运行的后台任务 */
-  async stopChat(sessionId: string): Promise<{ ok: boolean; message: string }> {
-    const { data } = await http.post(`/ai/chat/stop/${encodeURIComponent(sessionId)}`)
+  async stopChat(userId: string): Promise<{ ok: boolean; message: string }> {
+    const { data } = await http.post(`/ai/chat/stop/${encodeURIComponent(userId)}`)
     return data
   },
 
   // ==================== 聊天历史 API ====================
 
-  async getHistoryList(): Promise<Array<{ id: string; title: string; createdAt: string; updatedAt: string; messageCount: number }>> {
+  async getHistoryList(): Promise<Array<{ id: string; title?: string; createdAt: string; updatedAt: string; messageCount?: number; [key: string]: any }>> {
     const { data } = await http.get('/history')
     // 后端返回任务维度（UserTaskItem[]）：每个用户输入即一个任务。
     const list = Array.isArray(data) ? data : []
     return list.map((t: any) => ({
-      // 用真实 sessionId 作为 id，保证会话校验/回退逻辑仍可用；无 sessionId 时回退到 messageId
-      id: String(t.sessionId || t.messageId || ''),
-      title: t.content || '新对话',
+      // 去 session 概念：任务 id 直接用 messageId（用户消息 ID），后端按 message_id 返回详情。
+      id: String(t.messageId || ''),
+      title: t.title || t.content || t.userContent || '新对话',
+      content: t.content || t.userContent || '',
+      userContent: t.userContent || t.content || '',
       createdAt: t.createdAt,
-      updatedAt: t.assistantAt || t.createdAt,
+      updatedAt: t.updatedAt || t.assistantAt || t.createdAt,
       messageCount: t.roundCount || 0,
+      roundCount: t.roundCount || 0,
+      assistantContent: t.assistantContent || '',
+      // 后端按 parent_id 绑定的真实助手消息 ID（列表/详情/步骤加载统一使用）
+      assistantMessageId: t.assistantMessageId || undefined,
+      // 状态字段（后端 ListUserTasks 返回的 chat_messages.state）
+      state: t.state || 'done',
       // 额外携带任务字段，供后续按任务维度展示
       messageId: t.messageId,
       project: t.project,
       remark: t.remark,
-      assistantContent: t.assistantContent,
     }))
   },
 
@@ -664,8 +671,8 @@ export const api = {
   },
 
   /** 删除单条用户输入及其助手回复、步骤日志 */
-  async deleteUserMessage(sessionId: string, messageId: number): Promise<{ ok: boolean; deleted: number[] }> {
-    const { data } = await http.delete(`/history/${sessionId}/messages/${messageId}`)
+  async deleteUserMessage(userId: string, messageId: number): Promise<{ ok: boolean; deleted: number[] }> {
+    const { data } = await http.delete(`/history/${userId}/messages/${messageId}`)
     return data
   },
 
@@ -778,8 +785,8 @@ export const api = {
   },
 
   /** 获取指定会话的工具调用统计 */
-  async getToolStatsBySession(sessionId: string, messageId?: number): Promise<{
-    sessionId: string
+  async getToolStatsByUser(userId: string, messageId?: number): Promise<{
+    userId: string
     messageId?: number
     totalCalls: number
     successCount: number
@@ -805,7 +812,7 @@ export const api = {
   }> {
     const params: Record<string, string | number> = {}
     if (messageId !== undefined) params.messageId = messageId
-    const { data } = await http.get(`/tool-stats/session/${encodeURIComponent(sessionId)}`, { params })
+    const { data } = await http.get(`/tool-stats/user/${encodeURIComponent(userId)}`, { params })
     return data
   },
 
@@ -1176,17 +1183,17 @@ export const api = {
   // ==================== 消息队列 ====================
 
   /** 获取会话的消息队列 */
-  async getMessageQueue(sessionId: string): Promise<{
-    id: number; sessionId: string; messageId: number; attachments: string;
+  async getMessageQueue(userId: string): Promise<{
+    id: number; userId: string; messageId: number; attachments: string;
     state: string; dependsOn?: number; sortOrder: number; createdAt: string; updatedAt: string
   }[]> {
-    const { data } = await http.get('/message-queue', { params: { sessionId } })
+    const { data } = await http.get('/message-queue', { params: { userId } })
     return data
   },
 
   /** 添加消息到队列 */
-  async addMessageQueueItem(sessionId: string, text: string, attachments?: { name: string; type: string; size: number; mimeType?: string; content?: string }[]): Promise<{ ok: boolean; id: number }> {
-    const { data } = await http.post('/message-queue', { sessionId, text, attachments: attachments || [] })
+  async addMessageQueueItem(userId: string, text: string, attachments?: { name: string; type: string; size: number; mimeType?: string; content?: string }[]): Promise<{ ok: boolean; id: number }> {
+    const { data } = await http.post('/message-queue', { userId, text, attachments: attachments || [] })
     return data
   },
 
@@ -1197,8 +1204,8 @@ export const api = {
   },
 
   /** 清空会话的消息队列 */
-  async clearMessageQueue(sessionId: string): Promise<{ ok: boolean }> {
-    const { data } = await http.delete('/message-queue', { params: { sessionId } })
+  async clearMessageQueue(userId: string): Promise<{ ok: boolean }> {
+    const { data } = await http.delete('/message-queue', { params: { userId } })
     return data
   },
 
@@ -1229,7 +1236,7 @@ export const api = {
 
   /** 获取所有任务列表（含 token 统计） */
   async getTasks(limit?: number): Promise<{
-    messageId: number; assistantMessageId?: number; sessionId: string; userInput: string; state: string;
+    messageId: number; assistantMessageId?: number; userId: string; userInput: string; state: string;
     dependsOn?: number; projectGroup?: string; evalNote?: string; project?: string; remark?: string;
     createdAt: string; startedAt?: string; finishedAt?: string;
     totalRounds: number;

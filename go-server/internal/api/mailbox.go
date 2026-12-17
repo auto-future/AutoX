@@ -9,22 +9,22 @@ import (
 
 // ======================== 信箱 API（v2：任务粒度） ========================
 //
-// v1 的信箱 API 全部以 sessionID 为键，导致同一会话内多个任务共享信箱，
+// v1 的信箱 API 全部以 userID 为键，导致同一会话内多个任务共享信箱，
 // 出现「发给任务 B 的补充被任务 A 抢走」。v2 的信箱以任务（用户消息 ID）为键，
 // 因此投递接口支持 messageId 精准投递，未指定时才退化为会话内广播。
 
-// handleMailboxList 处理 GET /api/mailbox/list[?sessionId=xxx]
-// 列出所有活跃任务信箱；带 sessionId 时只列该会话下的。
+// handleMailboxList 处理 GET /api/mailbox/list[?userId=xxx]
+// 列出所有活跃任务信箱；带 userId 时只列该会话下的。
 func handleMailboxList(w http.ResponseWriter, r *http.Request) {
 	all := service.ListTaskMailboxes()
-	sessionID := r.URL.Query().Get("sessionId")
-	if sessionID == "" {
+	userID := r.URL.Query().Get("userId")
+	if userID == "" {
 		writeOK(w, map[string]any{"count": len(all), "mailboxes": all})
 		return
 	}
 	filtered := make([]service.TaskMailboxInfo, 0, len(all))
 	for _, mb := range all {
-		if mb.SessionID == sessionID {
+		if mb.UserID == userID {
 			filtered = append(filtered, mb)
 		}
 	}
@@ -54,21 +54,21 @@ func handleMailboxBroadcast(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"message": "已广播", "count": count})
 }
 
-// handleMailboxGet 处理 GET /api/mailbox/{sessionID}
+// handleMailboxGet 处理 GET /api/mailbox/{userID}
 // 返回该会话下所有活跃任务信箱的概要列表。
 func handleMailboxGet(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("sessionID")
-	if sessionID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+	userID := r.PathValue("userID")
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 userId")
 		return
 	}
-	keys := service.ActiveTaskKeysBySession(sessionID)
+	keys := service.ActiveTaskKeysBySession(userID)
 	boxes := make([]service.TaskMailboxInfo, 0, len(keys))
 	for _, k := range keys {
 		if mb := service.GetTaskMailbox(k); mb != nil {
 			boxes = append(boxes, service.TaskMailboxInfo{
 				TaskKey:      mb.TaskKey,
-				SessionID:    mb.SessionID,
+				UserID:    mb.UserID,
 				CreatedAt:    mb.CreatedAt,
 				PendingCount: service.TaskMailboxPendingCount(k),
 			})
@@ -77,14 +77,14 @@ func handleMailboxGet(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"count": len(boxes), "mailboxes": boxes})
 }
 
-// handleMailboxSend 处理 POST /api/mailbox/{sessionID}/send
+// handleMailboxSend 处理 POST /api/mailbox/{userID}/send
 // body: {"source":"manual", "content":"...", "messageId":123}
 // 指定 messageId 时精准投递给该任务（推荐，前端就是这么用的）；
 // 未指定 messageId 时退化为向该会话下所有活跃任务各投一份。
 func handleMailboxSend(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("sessionID")
-	if sessionID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+	userID := r.PathValue("userID")
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 userId")
 		return
 	}
 	var body struct {
@@ -141,7 +141,7 @@ func handleMailboxSend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 4) 兜底：会话内广播
-	count := service.DeliverToSession(sessionID, source, body.Content)
+	count := service.DeliverToSession(userID, source, body.Content)
 	if count == 0 {
 		writeError(w, http.StatusNotFound, "该会话当前没有活跃任务信箱")
 		return

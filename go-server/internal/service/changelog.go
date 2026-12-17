@@ -18,7 +18,7 @@ type LogChangeParams struct {
 	Description    string
 	OldCode        string
 	NewCode        string
-	SessionID      string
+	UserID      string
 	MessageID      *int64
 	ExecutionLogID *int64
 }
@@ -33,7 +33,7 @@ func LogChange(p LogChangeParams) (int64, error) {
 		RelativePath:   fileName,
 		ChangeType:     p.ChangeType,
 		Description:    p.Description,
-		SessionID:      p.SessionID,
+		UserID:      p.UserID,
 		MessageID:      p.MessageID,
 		ExecutionLogID: p.ExecutionLogID,
 		Operator:       "ai",

@@ -28,18 +28,18 @@ import type {
   DisplayMessage,
   ToolCallDisplay,
   UserMessageItem,
-  SessionListItem,
+  TaskListItem,
   ToolStatsData,
   UsageInfo,
 } from '@/types/chat'
 import { formatRelativeTime } from '@/utils/timeFormat'
 
-const SESSION_KEY = 'ai-chat-session-id'
+const USER_KEY = 'ai-chat-user-id'
 const USER_PAGE_SIZE = 20
 const STREAM_FLUSH_INTERVAL = 150 // ms，流式文本/事件刷新间隔（约 6-7fps，降低步骤区跳动频率，避免刷新过快）
 // 流式渲染不再限制字符数
 
-export function useChatSession() {
+export function useChatTask() {
   // ====== 共享 AI 配置 ======
   const { config: aiConfig, getApiParams, setActiveProvider } = useAiConfig()
   const useKnowledge = computed({
@@ -316,7 +316,7 @@ export function useChatSession() {
   /** 从数据库加载消息队列 */
   async function loadMessageQueue() {
     try {
-      const items = await api.getMessageQueue(currentSessionId.value)
+      const items = await api.getMessageQueue(currentUserId.value)
       messageQueue.value = items.map((item: any) => ({
         id: item.id,
         text: item.text || '',  // 从后端 API 获取用户输入内容
@@ -343,7 +343,7 @@ export function useChatSession() {
   /** 清空本地 + 数据库的消息队列 */
   function clearMessageQueueLocalAndDb() {
     messageQueue.value = []
-    const sid = currentSessionId.value
+    const sid = currentUserId.value
     if (sid) {
       api.clearMessageQueue(sid).catch((e: any) => {
         console.warn('[Queue] 清空数据库队列失败:', e)
@@ -352,11 +352,11 @@ export function useChatSession() {
   }
 
   /** 订阅队列事件 SSE */
-  function subscribeQueueEvents(sessionId: string) {
+  function subscribeQueueEvents(userId: string) {
     if (queueEventSource) {
       queueEventSource.close()
     }
-    queueEventSource = new EventSource(`/api/message-queue/events/${encodeURIComponent(sessionId)}`)
+    queueEventSource = new EventSource(`/api/message-queue/events/${encodeURIComponent(userId)}`)
     queueEventSource.onmessage = (ev) => {
       try {
         const event = JSON.parse(ev.data)
@@ -385,7 +385,7 @@ export function useChatSession() {
   function startQueuePolling() {
     if (queuePollTimer) return // 已在运行
     queuePollTimer = setInterval(async () => {
-      if (!currentSessionId.value) return
+      if (!currentUserId.value) return
       // 如果队列里有未完成的项，就同步一次状态
       const hasActive = messageQueue.value.some(q => q.state === 'waiting' || q.state === 'evaluating' || q.state === 'running')
       if (!hasActive && messageQueue.value.length === 0) {
@@ -495,6 +495,8 @@ export function useChatSession() {
         if (event.messageId) {
           initTaskStreamForQueueItem(item, event.messageId)
         }
+        // 刷新侧边栏用户消息列表，让状态从 waiting → running 及时反映
+        loadUserMessages(true)
         break
       case 'queue_item_done':
         // 执行完成，从队列移除
@@ -617,7 +619,7 @@ export function useChatSession() {
   const messagesRef = ref<HTMLElement>()
   const inputRef = ref<any>()
   let streamController: AbortController | null = null
-  let streamingSessionId: string | null = null // 当前流关联的会话 ID，用于过滤过期回调
+  let streamingUserId: string | null = null // 当前流关联的会话 ID，用于过滤过期回调
   let pollTimer: ReturnType<typeof setInterval> | null = null
   const liveSubs = new Map<string, () => void>() // 多任务 SSE 订阅（messageId.toString() → closeFn，session 回退用 '__session__'）
   const taskRunning = ref(false) // 后端智能体是否仍在后台执行
@@ -714,7 +716,7 @@ export function useChatSession() {
       streamController.abort()
       streamController = null
     }
-    streamingSessionId = null
+    streamingUserId = null
     streaming.value = false
     streamingText.value = ''
     activeToolCalls.value = []
@@ -760,11 +762,11 @@ export function useChatSession() {
     visibilityHandlerFn = () => {
       if (document.visibilityState !== 'visible') return
       if (!taskRunning.value) return
-      if (currentSessionId.value !== sessionId) return
+      if (currentUserId.value !== userId) return
       console.log('[Live] 页面重新可见，重建所有活跃订阅')
       for (const [key] of liveSubs) {
         if (key === '__session__') {
-          attachLiveTaskBySessionId(currentSessionId.value)
+          attachLiveTaskByUserId(currentUserId.value)
         } else {
           attachLiveTaskByMessageId(Number(key))
         }
@@ -939,7 +941,7 @@ export function useChatSession() {
 
     liveSubs.set(midStr, api.subscribeTaskLive(messageId, {
       onOpen: () => {
-        if (currentSessionId.value !== sessionId) return
+        if (currentUserId.value !== userId) return
         // 后端每条连接都会从头回放全部事件。
         //
         // 【历史缺陷】这里曾直接 `ts._eventsRaw = []` 清空缓冲，
@@ -963,7 +965,7 @@ export function useChatSession() {
         }
       },
       onAgent: (event) => {
-        if (currentSessionId.value !== sessionId) return
+        if (currentUserId.value !== userId) return
         if (event.type === 'final_text') return
         bindAssistantMessageId(event.messageId)
         const step: AgentStepEvent = {
@@ -1003,7 +1005,7 @@ export function useChatSession() {
         if (autoScrollGuard.shouldScrollForUserMessage(ts.userMessageId)) scrollToBottom()
       },
       onDone: async () => {
-        if (currentSessionId.value !== sessionId) return
+        if (currentUserId.value !== userId) return
         console.log('[Live] 任务完成:', messageId)
         unsubscribeLive(midStr)
         // 清理该任务的流式状态
@@ -1034,7 +1036,7 @@ export function useChatSession() {
       onUnavailable: () => {
         console.log('[Live] 任务不存在，退回轮询:', messageId)
         unsubscribeLive(midStr)
-        if (liveSubs.size === 0) startPolling(sessionId)
+        if (liveSubs.size === 0) startPolling(userId)
       },
       onError: (err) => {
         console.warn('[Live] 订阅出错:', messageId, err)
@@ -1065,15 +1067,15 @@ export function useChatSession() {
   }
 
   /**
-   * 回退方案：按 sessionID 订阅任务实时事件（用于无法确定 messageId 的场景）。
+   * 回退方案：按 userId 订阅任务实时事件（用于无法确定 messageId 的场景）。
    * 注意：多任务并行时应优先使用 attachLiveTaskByMessageId。
    */
-  function attachLiveTaskBySessionId(targetSessionId: string) {
+  function attachLiveTaskByUserId(targetUserId: string) {
     // 仅清理轮询和 session 级旧订阅，不影响按 taskID 的活跃订阅
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
     unsubscribeLive('__session__')
     taskRunning.value = true
-    console.log('[Live] 按 sessionID 回退订阅:', targetSessionId)
+    console.log('[Live] 按 userId 回退订阅:', targetUserId)
 
     let liveTargetAssistantId: number | undefined
     const resolveTargetAssistantId = (): number | undefined => {
@@ -1106,9 +1108,9 @@ export function useChatSession() {
       if (idx >= 0) userMessages.value[idx].assistantMessageId = eventMessageId
     }
 
-    liveSubs.set('__session__', api.subscribeLive(targetSessionId, {
+    liveSubs.set('__session__', api.subscribeLive(targetUserId, {
       onOpen: () => {
-        if (currentSessionId.value !== targetSessionId) return
+        if (currentUserId.value !== targetUserId) return
         agentEventsRaw = []
         scheduleStreamFlush(true)
         if (!streaming.value) {
@@ -1119,7 +1121,7 @@ export function useChatSession() {
         }
       },
       onAgent: (event) => {
-        if (currentSessionId.value !== targetSessionId) return
+        if (currentUserId.value !== targetUserId) return
         if (event.type === 'final_text') return
         bindSessionAssistantMessageId(event.messageId)
         const step: AgentStepEvent = {
@@ -1149,7 +1151,7 @@ export function useChatSession() {
         if (autoScrollGuard.shouldScrollForAgentEvent(event)) scrollToBottom()
       },
       onDone: async () => {
-        if (currentSessionId.value !== targetSessionId) return
+        if (currentUserId.value !== targetUserId) return
         console.log('[Live] 任务完成，刷新历史')
         stopPolling()
         await loadHistory()
@@ -1166,7 +1168,7 @@ export function useChatSession() {
       onUnavailable: () => {
         console.log('[Live] 无活跃任务，退回轮询')
         unsubscribeLive('__session__')
-        startPolling(targetSessionId)
+        startPolling(targetUserId)
       },
       onError: (err) => {
         console.warn('[Live] 订阅出错:', err)
@@ -1177,20 +1179,20 @@ export function useChatSession() {
   }
 
   /** 轮询数据库，检测后端智能体是否已完成 */
-  function startPolling(targetSessionId: string) {
+  function startPolling(targetUserId: string) {
     stopPolling()
     taskRunning.value = true
-    console.log('[Polling] 开始轮询会话:', targetSessionId)
+    console.log('[Polling] 开始轮询会话:', targetUserId)
     let attempts = 0
     pollTimer = setInterval(async () => {
       attempts++
-      if (attempts > 200 || currentSessionId.value !== targetSessionId) {
+      if (attempts > 200 || currentUserId.value !== targetUserId) {
         console.log('[Polling] 停止轮询 (超过上限或已切换会话)')
         stopPolling()
         return
       }
       try {
-        const session = await api.getHistory(targetSessionId)
+        const session = await api.getHistory(targetUserId)
         if (!session?.messages?.length) return
 
         // 完成判定必须基于 done / final_text 事件。
@@ -1234,7 +1236,6 @@ export function useChatSession() {
           } else {
             scrollToBottom()
           }
-          message.success('后台任务已完成')
         }
       } catch (e) {
         console.warn('[Polling] 轮询失败:', e)
@@ -1242,24 +1243,28 @@ export function useChatSession() {
     }, 3000)
   }
 
-  // ====== 会话 ======
-  let sessionId = localStorage.getItem(SESSION_KEY) || ''
-  if (!sessionId) {
-    sessionId = `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    localStorage.setItem(SESSION_KEY, sessionId)
-  }
+  // ====== 用户 ======
+  // 迁移：旧版本使用 'ai-chat-session-id'（含 session 概念），若存在则迁移到新的 user key
+  const LEGACY_USER_KEY = 'ai-chat-session-id'
+  // 默认使用后端默认用户 'default' 作为统一用户标识，从而能正确查询到全部历史任务。
+  // 之前会从 localStorage 读随机 user-xxx / session-xxx / messageId，与后端存储的
+  // user_id='default' 不匹配，导致历史列表和步骤加载不出来。现强制统一为 'default'。
+  const DEFAULT_USER_ID = 'default'
+  let userId = DEFAULT_USER_ID
+  localStorage.setItem(USER_KEY, userId)
+  localStorage.removeItem(LEGACY_USER_KEY)
 
-  const currentSessionId = ref(sessionId)
+  const currentUserId = ref(userId)
   const historyLoading = ref(false)
-  const sessionList = ref<SessionListItem[]>([])
+  const taskList = ref<TaskListItem[]>([])
 
 
 
-  async function loadSessionList() {
+  async function loadTaskList() {
     try {
       const list = await api.getHistoryList()
       // 按 updatedAt 倒序排列，最近更新的会话排在最前面
-      sessionList.value = (list || []).sort((a: any, b: any) => {
+      taskList.value = (list || []).sort((a: any, b: any) => {
         const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime()
         const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime()
         return timeB - timeA
@@ -1273,7 +1278,7 @@ export function useChatSession() {
 
   /** 删除单条用户输入及其助手回复、步骤日志 */
   async function handleDeleteUserMessage(item: UserMessageItem) {
-    if (!currentSessionId.value) return
+    if (!currentUserId.value) return
     if (runningUserMessageIds.value.includes(item.id)) {
       message.warning('该对话正在运行中，请先停止再删除')
       return
@@ -1287,7 +1292,7 @@ export function useChatSession() {
       cancelText: '取消',
       async onOk() {
         try {
-          await api.deleteUserMessage(currentSessionId.value, item.id)
+          await api.deleteUserMessage(currentUserId.value, item.id)
           message.success('已删除')
 
           // 记录删除前的选中项，用于删除后修正选中索引
@@ -1466,39 +1471,34 @@ export function useChatSession() {
     const showLoading = !silent || allUserMessages.value.length === 0
     if (showLoading) historyLoading.value = true
     try {
-      const session = await api.getHistory(currentSessionId.value)
-      if (session && session.messages) {
-        allUserMessages.value = session.messages
-          .filter((m: any) => m.role === 'user')
-          .map((m: any) => {
-            // 后端按 parent_id 绑定的真实助手消息优先。
-            // 排队/等待场景下，助手消息创建顺序可能和用户消息顺序不同，不能按相邻 ID 猜：
-            // 等待任务尚未创建助手消息时，相邻 ID 命中是之后新任务插入的 assistant，
-            // 会把别人的步骤错绑到本任务上（「等待任务执行后步骤跟任务 ID 匹配不上」）。
-            // 缺失就留空，等 SSE 的 bindAssistantMessageId 拿到真实 ID 再补。
-            const nextAssistant = m.assistantMessageId != null
-              ? session.messages.find((am: any) => am.id === m.assistantMessageId)
-              : undefined
-            // 「已执行」= 智能体循环真正结束（done 事件）或产出了最终回答（final_text）。
-            // 不能用「有任意执行日志」判断：首条 think 日志在任务刚开始时就会写入，
-            // 会把正在运行的对话误标为已执行。
-            // 「已停止」= 用户点了停止按钮（stopped 事件），与「已执行」区分展示。
-            const summary = nextAssistant ? session.logSummary?.[nextAssistant.id] : undefined
-            const hasStopped = !!summary?.hasStopped
-            const hasExecution = !!(summary?.hasDone || summary?.hasFinalText)
-            return {
-              id: m.id,
-              content: m.content || '',
-              createdAt: m.createdAt,
-              hasExecution,
-              hasStopped,
-              assistantMessageId: nextAssistant?.id,
-              state: m.state || 'done',  // 从后端获取消息状态
-              project: (m as any).project || '',
-              remark: (m as any).remark || '',
-            }
+      // 侧边栏以「全部用户消息任务」为数据源（后端 ListUserTasks 全量返回，含 assistantMessageId），
+      // 不再依赖被 initChat 覆盖成单个 messageId 的 currentUserId，从而能显示全部历史任务。
+      const tasks = await api.getHistoryList()
+      if (Array.isArray(tasks)) {
+        allUserMessages.value = tasks.map((t: any) => {
+          // 「已执行」= 该任务有执行步骤（roundCount>0，即 execution_logs 有该任务的日志）
+          // 或已产出了助手回复（assistantMessageId 存在）。
+          const hasExecution = !!(t.roundCount > 0) || !!(t.assistantMessageId)
+          // 优先使用后端返回的真实状态；若后端没有状态字段（旧版），再根据 hasExecution 推断。
+          const realState = (t.state as string) || ''
+          const inferredState = realState || (hasExecution ? 'done' : 'waiting')
+          return {
+            id: t.messageId,
+            content: (t.title || t.userContent || t.content || '').toString(),
+            createdAt: t.updatedAt || t.createdAt || '',
+            hasExecution,
+            hasStopped: false,
+            assistantMessageId: t.assistantMessageId || undefined,
+            state: (inferredState as 'waiting' | 'evaluating' | 'running' | 'done' | 'failed'),
+            project: t.project || '',
+            remark: t.remark || '',
+          }
+        })
+          .sort((a: any, b: any) => {
+            const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0
+            const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0
+            return tB - tA // 最新在前
           })
-          .reverse()
         // 重置分页：默认只展示第一页（最新的 20 条）
         userPage.value = 1
         if (allUserMessages.value.length > 0 && selectedUserIndex.value === null) {
@@ -1508,8 +1508,6 @@ export function useChatSession() {
         allUserMessages.value = []
         userPage.value = 1
       }
-    } catch (e) {
-      console.warn('[History] 加载用户消息失败:', e)
     } finally {
       // 只有真正点亮过 loading 才复位，避免静默刷新误清掉其它流程的 loading 状态
       if (showLoading) historyLoading.value = false
@@ -1518,10 +1516,11 @@ export function useChatSession() {
 
   async function handleNewChat() {
     clearStreamState()
-    const newSid = `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    currentSessionId.value = newSid
-    sessionId = newSid
-    localStorage.setItem(SESSION_KEY, newSid)
+    // 新对话同样归属默认用户 'default'（与后端存储一致），确保新任务能正确查询/展示历史与步骤。
+    const newSid = 'default'
+    currentUserId.value = newSid
+    userId = newSid
+    localStorage.setItem(USER_KEY, newSid)
 
     messages.value = []
     displayMessages.value = []
@@ -1538,7 +1537,7 @@ export function useChatSession() {
       console.warn('[History] 创建空会话失败:', e)
     }
 
-    await loadSessionList()
+    await loadTaskList()
     await loadUserMessages()
   }
 
@@ -1558,7 +1557,7 @@ export function useChatSession() {
 
   async function loadHistory() {
     try {
-      const session = await api.getHistory(currentSessionId.value)
+      const session = await api.getHistory(currentUserId.value)
       if (session) {
         messages.value =
           session.messages?.map((m: any) => ({
@@ -1572,7 +1571,7 @@ export function useChatSession() {
           (m: any) => m.role === 'assistant' && !m.content
         )
         const finalTexts = hasEmptyAssistant
-          ? await api.getFinalTexts(currentSessionId.value)
+          ? await api.getFinalTexts(currentUserId.value)
           : {}
 
         displayMessages.value = []
@@ -1830,7 +1829,7 @@ export function useChatSession() {
     const oldEvents = existing?.events || []
     messageLogs.set(messageId, { events: oldEvents, loading: true, loaded: false, live: existing?.live })
     try {
-      const logs = await api.getMessageLogs(currentSessionId.value, messageId)
+      const logs = await api.getMessageLogs(currentUserId.value, messageId)
       const finalTextLog = logs.find((l: any) => l.eventType === 'final_text')
       if (finalTextLog?.content) {
         const target = displayMessages.value.find((m) => m.id === messageId)
@@ -2085,8 +2084,8 @@ export function useChatSession() {
 
   /** 执行实际的发送：POST 到队列 API，由后端监控线程处理 */
   async function doSend(text: string, files: File[]) {
-    const sessionId = currentSessionId.value
-    if (!sessionId) {
+    const userId = currentUserId.value
+    if (!userId) {
       message.error('会话未初始化')
       return
     }
@@ -2109,7 +2108,7 @@ export function useChatSession() {
     // 随队列一起上传；后端会落盘并在执行时还原成多模态 image_url 交给模型。
     const attachments = await buildAttachmentPayloads(files)
     try {
-      const result = await api.addMessageQueueItem(sessionId, text, attachments)
+      const result = await api.addMessageQueueItem(userId, text, attachments)
       // 用后端返回的真实 ID 替换本地 ID
       const item = messageQueue.value.find(q => q.id === localId)
       if (item) {
@@ -2117,7 +2116,7 @@ export function useChatSession() {
       }
       console.log('[Queue] 消息已加入队列:', result.id)
       // 确保 SSE 订阅已建立（实时接收 queue_item_running 等状态变更事件）
-      subscribeQueueEvents(sessionId)
+      subscribeQueueEvents(userId)
       // 确保队列轮询已启动（兜底，每 2 秒从 DB 同步状态）
       startQueuePolling()
       // 立即同步一次队列状态（避免 2 秒轮询间隔内快速完成的任务状态丢失）
@@ -2159,9 +2158,9 @@ export function useChatSession() {
   }
 
   async function handleClear() {
-    if (currentSessionId.value) {
+    if (currentUserId.value) {
       try {
-        await api.deleteHistory(currentSessionId.value)
+        await api.deleteHistory(currentUserId.value)
       } catch (e) {
         console.warn('[Clear] 删除历史会话失败:', e)
       }
@@ -2182,12 +2181,13 @@ export function useChatSession() {
     messageQueue.value = []
     clearMdCache()
 
-    const newSid = `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-    currentSessionId.value = newSid
-    sessionId = newSid
-    localStorage.setItem(SESSION_KEY, newSid)
+    // 清空后同样归属默认用户 'default'，确保后续查询/展示正常。
+    const newSid = 'default'
+    currentUserId.value = newSid
+    userId = newSid
+    localStorage.setItem(USER_KEY, newSid)
 
-    await loadSessionList()
+    await loadTaskList()
     message.success('对话已清空')
   }
 
@@ -2210,7 +2210,7 @@ export function useChatSession() {
       console.warn('[Stop] 没有活跃任务可停止，跳过后端 API 调用')
     }
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-    streamingSessionId = null
+    streamingUserId = null
     scheduleStreamFlush(true)
     const partial = streamingTextRaw
     const partialEvents = agentEventsRaw.slice()
@@ -2301,7 +2301,7 @@ export function useChatSession() {
       // 仅关闭该任务的 SSE 订阅，不影响其他活跃任务
       unsubscribeLive(String(targetMessageId))
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-      streamingSessionId = null
+      streamingUserId = null
       scheduleStreamFlush(true)
       const partial = streamingTextRaw
       const partialEvents = agentEventsRaw.slice()
@@ -2404,8 +2404,8 @@ export function useChatSession() {
     toolStatsLoading.value = true
     toolStatsData.value = null
     try {
-      toolStatsData.value = await api.getToolStatsBySession(
-        currentSessionId.value,
+      toolStatsData.value = await api.getToolStatsByUser(
+        currentUserId.value,
         item.assistantMessageId
       )
     } catch (e: any) {
@@ -2419,20 +2419,14 @@ export function useChatSession() {
   /**
    * 页面挂载时初始化：
    *  1. 加载会话列表
-   *  2. 校验 localStorage 里的 sessionId 是否仍存在于后端，不存在则回退到最近更新的会话
+   *  2. 校验 localStorage 里的 userId 是否仍存在于后端，不存在则回退到最近更新的会话
    *  3. 加载该会话的历史消息与用户输入列表
    */
   async function initChat() {
-    await loadSessionList()
-    if (sessionList.value.length > 0) {
-      const exists = sessionList.value.some((s) => s.id === currentSessionId.value)
-      if (!exists) {
-        const latest = sessionList.value[0]
-        currentSessionId.value = latest.id
-        sessionId = latest.id
-        localStorage.setItem(SESSION_KEY, latest.id)
-      }
-    }
+    // 固定使用默认用户 'default' 作为当前用户标识，不再把 currentUserId 覆盖成
+    // taskList[0].id（那是 messageId 数字字符串，会让后端把用户ID当单个任务ID解析，
+    // 导致历史列表只显示一个任务、步骤也加载不全）。
+    await loadTaskList()
     await loadHistory()
     await loadUserMessages()
     // 进入页面：先加载最上面（最新）一条用户输入的历史步骤，再重建 SSE 连接。
@@ -2453,7 +2447,7 @@ export function useChatSession() {
     }
 
     // 建立队列事件 SSE 订阅，确保能实时收到 queue_item_running 等状态变更事件
-    subscribeQueueEvents(currentSessionId.value)
+    subscribeQueueEvents(currentUserId.value)
 
     // 为队列中正在运行的任务建立 SSE 订阅（用于接收流式输出）
     const runningQueueItems = messageQueue.value.filter(item => item.state === 'running' && item.messageId)
@@ -2472,7 +2466,7 @@ export function useChatSession() {
         }
       }
     } else if (pendingIncompleteTask.value) {
-      // 回退：按 sessionID 订阅
+      // 回退：按 userId 订阅
       const activeRunningTasks = runningTasks.value.filter(t => t.state === 'running')
       if (activeRunningTasks.length > 0) {
         for (const rt of activeRunningTasks) {
@@ -2489,8 +2483,8 @@ export function useChatSession() {
           attachLiveTaskByMessageId(rt.messageId)
         }
       } else {
-        // 回退：按 sessionID 订阅
-        attachLiveTaskBySessionId(currentSessionId.value)
+        // 回退：按 userId 订阅
+        attachLiveTaskByUserId(currentUserId.value)
       }
     }
   }
@@ -2542,7 +2536,7 @@ export function useChatSession() {
     scrollToBottom,
     clearStreamState,
     // 会话
-    currentSessionId,
+    currentUserId,
     historyLoading,
     messageQueue,
     // 任务跟踪

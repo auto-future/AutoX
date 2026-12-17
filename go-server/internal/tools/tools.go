@@ -1,4 +1,4 @@
-package tools
+﻿package tools
 
 import (
 	"context"
@@ -92,17 +92,17 @@ func ToolSpecs() []service.ToolSpec {
 			Type: "function",
 			Function: service.FunctionDef{
 				Name:        "wait_for",
-				Description: "通用等待工具。仅当前一步启动的是异步任务（如后台命令、异步工具调用、其他智能体任务等），需要等待该任务的结果或通知时才可使用。内部把等待切成多个短片段（每个片段结束生成一个「检查点」并实时上报进度），收到异步通知（外部事件、后台任务完成、其他智能体消息等）或到达上限后立即返回。请尽量用短等待：单次默认只等 15 秒、最多 30 秒；需要更久时请分多次调用，并在等待前先设置好检查点（说明你在等什么、下一步做什么），避免长时间空转。",
+				Description: "通用等待工具。用于按指定时长等待（如等待固定秒数、延时操作等）。内部把等待切成多个短片段（每个片段结束生成一个「检查点」并实时上报进度），到达上限后返回。请尽量用短等待：单次默认只等 15 秒、最多 30 秒；需要更久时请分多次调用，并在等待前先设置好检查点（说明你在等什么、下一步做什么），避免长时间空转。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"reason": map[string]any{
 							"type":        "string",
-							"description": "等待原因（用于日志与展示），如 \"等待后台任务完成\"、\"等待外部系统回调\"、\"等待命令执行结果\"",
+							"description": "等待原因（用于日志与展示），如 \"等待指定时长\"、\"延时操作\"",
 						},
 						"timeout": map[string]any{
 							"type":        "number",
-							"description": "等待时间（秒，默认 15，最大 30），内部按 3 秒切片检查并上报检查点",
+							"description": "等待时长（秒，默认 15，最大 30），内部按 3 秒切片分段等待并上报检查点",
 						},
 					},
 					"required": []string{"reason"},
@@ -173,7 +173,7 @@ func isKnownTool(name string) bool {
 }
 
 // CallTool 调用工具（含统计记录）
-func CallTool(name string, args map[string]any, sessionID string, messageID *int64) (string, error) {
+func CallTool(name string, args map[string]any, userID string, messageID *int64) (string, error) {
 	if name == "think" {
 		if s, ok := args["thought"].(string); ok {
 			return s, nil
@@ -196,7 +196,7 @@ func CallTool(name string, args map[string]any, sessionID string, messageID *int
 	}
 
 	start := time.Now()
-	result, err := callToolInner(name, args, sessionID)
+	result, err := callToolInner(name, args, userID)
 	duration := time.Since(start).Milliseconds()
 
 	success := err == nil
@@ -210,7 +210,7 @@ func CallTool(name string, args map[string]any, sessionID string, messageID *int
 
 	_, _ = dao.RecordToolCall(dao.RecordToolCallParams{
 		ToolName: effectiveName, Success: success, DurationMs: duration,
-		ErrorMessage: errMsg, SessionID: sessionID, MessageID: messageID,
+		ErrorMessage: errMsg, UserID: userID, MessageID: messageID,
 	})
 
 	return result, err
@@ -225,10 +225,10 @@ func isFailureResult(result string) bool {
 	return false
 }
 
-func callToolInner(name string, args map[string]any, sessionID string) (string, error) {
+func callToolInner(name string, args map[string]any, userID string) (string, error) {
 	switch name {
 	case "searchMemory":
-		return handleSearchMemory(args, sessionID)
+		return handleSearchMemory(args, userID)
 	case "wait_for":
 		return "wait_for 已由智能体内部处理", nil
 	case "executeTool":

@@ -50,8 +50,9 @@ func Router() http.Handler {
 
 	mux.HandleFunc("POST /api/ai/test-connection", handleTestConnection)
 	mux.HandleFunc("POST /api/ai/chat/stream", handleChatStream)
-	mux.HandleFunc("GET /api/ai/chat/live/{sessionId}", handleChatLive)
-	mux.HandleFunc("POST /api/ai/chat/stop/{sessionId}", handleChatStop)
+	mux.HandleFunc("POST /api/ai/chat/stop/{userId}", handleChatStop)
+
+
 
 	mux.HandleFunc("GET /api/history", handleHistoryList)
 	mux.HandleFunc("POST /api/history", handleHistorySave)
@@ -82,20 +83,20 @@ func Router() http.Handler {
 
 	mux.HandleFunc("GET /api/mailbox/list", handleMailboxList)
 	mux.HandleFunc("POST /api/mailbox/broadcast", handleMailboxBroadcast)
-	mux.HandleFunc("GET /api/mailbox/{sessionID}", handleMailboxGet)
-	mux.HandleFunc("POST /api/mailbox/{sessionID}/send", handleMailboxSend)
+
+
 
 	mux.HandleFunc("GET /api/change-logs", handleChangeLogsList)
 	mux.HandleFunc("DELETE /api/change-logs", handleChangeLogsClear)
 	mux.HandleFunc("GET /api/change-logs/search", handleChangeLogSearch)
 	mux.HandleFunc("GET /api/change-logs/stats", handleChangeLogStats)
-	mux.HandleFunc("GET /api/change-logs/session/{sessionId}", handleChangeLogBySession)
+
 	mux.HandleFunc("GET /api/change-logs/{id}", handleChangeLogGet)
 	mux.HandleFunc("DELETE /api/change-logs/{id}", handleChangeLogDelete)
 
 	mux.HandleFunc("GET /api/server", handleServersList)
 	mux.HandleFunc("POST /api/server", handleServersCreate)
-	mux.HandleFunc("GET /api/server/session/{sessionId}/executions", handleServerSessionExecutions)
+
 	mux.HandleFunc("GET /api/server/{id}", handleServerGet)
 	mux.HandleFunc("PUT /api/server/{id}", handleServerUpdate)
 	mux.HandleFunc("DELETE /api/server/{id}", handleServerDelete)
@@ -108,7 +109,8 @@ func Router() http.Handler {
 	mux.HandleFunc("GET /api/tool-stats/summary", handleToolStatsSummary)
 	mux.HandleFunc("GET /api/tool-stats/calls", handleToolStatsCalls)
 	mux.HandleFunc("GET /api/tool-stats/failures/{toolName}", handleToolStatsFailures)
-	mux.HandleFunc("GET /api/tool-stats/session/{sessionID}", handleToolStatsSession)
+	mux.HandleFunc("GET /api/tool-stats/user/{userID}", handleToolStatsUser)
+
 
 	mux.HandleFunc("GET /api/processes", handleProcessesList)
 	mux.HandleFunc("POST /api/processes", handleProcessesCreate)
@@ -151,7 +153,8 @@ func Router() http.Handler {
 	mux.HandleFunc("GET /api/message-queue", handleMessageQueueList)
 	mux.HandleFunc("POST /api/message-queue", handleMessageQueueCreate)
 	mux.HandleFunc("DELETE /api/message-queue", handleMessageQueueClear)
-	mux.HandleFunc("GET /api/message-queue/events/{sessionID}", handleQueueEvents)
+	mux.HandleFunc("GET /api/message-queue/events/{userID}", handleQueueEvents)
+
 	mux.HandleFunc("DELETE /api/message-queue/{id}", handleMessageQueueDelete)
 
 	// 智能体任务管理（多任务并行、LLM 评估、Token 监控）

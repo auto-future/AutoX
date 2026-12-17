@@ -8,10 +8,7 @@ import (
 // fragments sharing the same parent user message are merged and ordered by id.
 func TestGetExecutionLogsByMessage_MergeFragments(t *testing.T) {
 	resetLogs(t)
-	const sess = "sess-merge-logs"
-	if err := CreateSession(sess); err != nil {
-		t.Fatalf("create session: %v", err)
-	}
+	const sess = "default" // 去 session：统一默认用户归属
 	uc := "hi"
 	userID, err := CreateMessage(sess, "user", &uc)
 	if err != nil {

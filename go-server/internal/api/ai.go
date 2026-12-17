@@ -26,7 +26,7 @@ type chatRequestBody struct {
 	ProjectID    string                `json:"projectId"`
 	UseMCP       *bool                 `json:"useMCP"`
 	GeneralMode  *bool                 `json:"generalMode"`
-	SessionID    string                `json:"sessionId"`
+	UserID    string                `json:"userId"`
 }
 
 // parseChatRequest 解析对话请求（支持 JSON 与 multipart/form-data）
@@ -94,7 +94,7 @@ func buildChatParams(body *chatRequestBody, attachments []service.ChatAttachment
 	return service.ChatParams{
 		Messages: body.Messages, Attachments: attachments,
 		APIKey: body.APIKey, APIURL: body.APIURL, Model: body.Model,
-		UseMCP: useMCP, GeneralMode: generalMode, SessionID: body.SessionID,
+		UseMCP: useMCP, GeneralMode: generalMode, UserID: body.UserID,
 	}
 }
 
@@ -229,7 +229,7 @@ func handleChatStream(w http.ResponseWriter, r *http.Request) {
 	eventCh := events.Events
 	// 任务已与连接解耦（见 service.ChatStream 中的 taskCtx），
 	// 这里继续消费事件直到结束，避免 out channel 写满阻塞任务；
-	// 前端可通过 GET /api/ai/chat/live/{sessionId} 重连并回放。
+	// 前端可通过 GET /api/ai/chat/live/{userId} 重连并回放。
 	clientGone := false
 	for {
 		select {
@@ -267,14 +267,14 @@ func handleChatStream(w http.ResponseWriter, r *http.Request) {
 // handleChatLive 回放并订阅某个会话正在运行的任务事件（SSE）。
 // 页面刷新后前端调用此接口重建连接，先回放已产生事件，再接收后续事件。
 func handleChatLive(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("sessionId")
-	if sessionID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+	userID := r.PathValue("userId")
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 userId")
 		return
 	}
 
 	// 先探测任务是否存在，不存在直接 404，前端据此退回轮询
-	if _, ok := service.GetLiveTaskSnapshot(sessionID); !ok {
+	if _, ok := service.GetLiveTaskSnapshot(userID); !ok {
 		writeError(w, http.StatusNotFound, "没有正在运行的任务")
 		return
 	}
@@ -289,7 +289,7 @@ func handleChatLive(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flush()
 
-	replay, ch, unsubscribe, ok := service.SubscribeLiveTask(sessionID)
+	replay, ch, unsubscribe, ok := service.SubscribeLiveTask(userID)
 	if !ok {
 		return
 	}
@@ -336,14 +336,14 @@ func handleChatLive(w http.ResponseWriter, r *http.Request) {
 // handleChatStop 显式停止某个会话正在运行的任务。
 // 停止后把该轮对话持久化标记为「已停止」，前端据此展示状态而不是一直停留在「运行中」。
 func handleChatStop(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("sessionId")
-	if sessionID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+	userID := r.PathValue("userId")
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 userId")
 		return
 	}
 	// 必须在 StopLiveTask 之前取 messageID：中断后任务可能很快被清理
-	msgID, hasMsg := service.GetLiveTaskMessageID(sessionID)
-	ok := service.StopLiveTask(sessionID)
+	msgID, hasMsg := service.GetLiveTaskMessageID(userID)
+	ok := service.StopLiveTask(userID)
 
 	if ok && hasMsg {
 		if err := dao.AppendStoppedLog(msgID, 0); err != nil {

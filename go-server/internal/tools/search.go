@@ -45,7 +45,7 @@ type searchItem struct {
 	Body   string // 正文（可为空）
 }
 
-func handleSearchMemory(args map[string]any, sessionID string) (string, error) {
+func handleSearchMemory(args map[string]any, userID string) (string, error) {
 	query := str(args, "query")
 	if query == "" {
 		return "缺少必填参数: query（搜索关键词）", nil
@@ -607,7 +607,7 @@ func collectHistory(query string, cand int) []searchItem {
 	for _, m := range msgs {
 		items = append(items, searchItem{
 			Scope:  "history",
-			Header: fmt.Sprintf("历史用户输入 · 会话 %s · 消息 %d (%s)", shortSessionID(m.SessionID), m.MessageID, m.CreatedAt),
+			Header: fmt.Sprintf("历史用户输入 · 消息 %d (%s)", m.MessageID, m.CreatedAt),
 			Body:   m.Content,
 		})
 	}
@@ -652,7 +652,7 @@ func collectHistory(query string, cand int) []searchItem {
 		}
 		items = append(items, searchItem{
 			Scope:  "history",
-			Header: fmt.Sprintf("历史步骤 · %s · 会话 %s · 第 %d 轮 (%s)", stepLabel(s.EventType), shortSessionID(s.SessionID), s.Round, s.CreatedAt),
+			Header: fmt.Sprintf("历史步骤 · %s · 第 %d 轮 (%s)", stepLabel(s.EventType), s.Round, s.CreatedAt),
 			Body:   body.String(),
 		})
 	}
@@ -666,8 +666,8 @@ func collectHistory(query string, cand int) []searchItem {
 	return items
 }
 
-// shortSessionID 会话 ID 过长时截断展示，便于结果中区分来源会话。
-func shortSessionID(id string) string {
+// shortUserID 会话 ID 过长时截断展示，便于结果中区分来源会话。
+func shortUserID(id string) string {
 	if len(id) <= 12 {
 		return id
 	}

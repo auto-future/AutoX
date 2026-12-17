@@ -13,7 +13,7 @@ type RecordToolCallParams struct {
 	Success      bool
 	DurationMs   int64
 	ErrorMessage string
-	SessionID    string
+	UserID    string
 	MessageID    *int64
 }
 
@@ -31,9 +31,9 @@ func RecordToolCall(p RecordToolCallParams) (int64, error) {
 		return s
 	}
 	errMsg := p.ErrorMessage
-	res, err := d.Exec(`INSERT INTO tool_call_stats (tool_name, success, duration_ms, error_message, session_id, message_id)
+	res, err := d.Exec(`INSERT INTO tool_call_stats (tool_name, success, duration_ms, error_message, user_id, message_id)
 		VALUES (?, ?, ?, ?, ?, ?)`,
-		p.ToolName, success, p.DurationMs, nullIfEmpty(errMsg), nullIfEmpty(p.SessionID), p.MessageID)
+		p.ToolName, success, p.DurationMs, nullIfEmpty(errMsg), nullIfEmpty(p.UserID), p.MessageID)
 	if err != nil {
 		return 0, err
 	}
@@ -111,7 +111,7 @@ type ToolCallRecord struct {
 	Success      bool   `json:"success"`
 	DurationMs   any    `json:"durationMs"`
 	ErrorMessage any    `json:"errorMessage"`
-	SessionID    any    `json:"sessionId"`
+	UserID    any    `json:"userId"`
 	MessageID    any    `json:"messageId"`
 	CreatedAt    string `json:"createdAt"`
 }
@@ -142,7 +142,7 @@ func GetRecentToolCalls(toolName string, success *bool, limit int) ([]ToolCallRe
 	}
 	args = append(args, limit)
 
-	rows, err := d.Query(`SELECT id, tool_name, success, duration_ms, error_message, session_id, message_id, created_at
+	rows, err := d.Query(`SELECT id, tool_name, success, duration_ms, error_message, user_id, message_id, created_at
 		FROM tool_call_stats `+where+` ORDER BY id DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -154,9 +154,9 @@ func GetRecentToolCalls(toolName string, success *bool, limit int) ([]ToolCallRe
 		var r ToolCallRecord
 		var successInt int
 		var duration sql.NullInt64
-		var errMsg, sessionID sql.NullString
+		var errMsg, userID sql.NullString
 		var messageID sql.NullInt64
-		if err := rows.Scan(&r.ID, &r.ToolName, &successInt, &duration, &errMsg, &sessionID, &messageID, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.ToolName, &successInt, &duration, &errMsg, &userID, &messageID, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		r.Success = successInt == 1
@@ -164,7 +164,7 @@ func GetRecentToolCalls(toolName string, success *bool, limit int) ([]ToolCallRe
 			r.DurationMs = duration.Int64
 		}
 		r.ErrorMessage = nullStr(errMsg)
-		r.SessionID = nullStr(sessionID)
+		r.UserID = nullStr(userID)
 		if messageID.Valid {
 			r.MessageID = messageID.Int64
 		}
@@ -178,7 +178,7 @@ type ToolFailure struct {
 	ID           int64  `json:"id"`
 	ErrorMessage any    `json:"errorMessage"`
 	DurationMs   any    `json:"durationMs"`
-	SessionID    any    `json:"sessionId"`
+	UserID    any    `json:"userId"`
 	CreatedAt    string `json:"createdAt"`
 }
 
@@ -188,7 +188,7 @@ func GetToolFailures(toolName string, limit int) ([]ToolFailure, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := d.Query(`SELECT id, error_message, duration_ms, session_id, created_at
+	rows, err := d.Query(`SELECT id, error_message, duration_ms, user_id, created_at
 		FROM tool_call_stats WHERE tool_name = ? AND success = 0 ORDER BY id DESC LIMIT ?`, toolName, limit)
 	if err != nil {
 		return nil, err
@@ -198,13 +198,13 @@ func GetToolFailures(toolName string, limit int) ([]ToolFailure, error) {
 	out := []ToolFailure{}
 	for rows.Next() {
 		var f ToolFailure
-		var errMsg, sessionID sql.NullString
+		var errMsg, userID sql.NullString
 		var duration sql.NullInt64
-		if err := rows.Scan(&f.ID, &errMsg, &duration, &sessionID, &f.CreatedAt); err != nil {
+		if err := rows.Scan(&f.ID, &errMsg, &duration, &userID, &f.CreatedAt); err != nil {
 			return nil, err
 		}
 		f.ErrorMessage = nullStr(errMsg)
-		f.SessionID = nullStr(sessionID)
+		f.UserID = nullStr(userID)
 		if duration.Valid {
 			f.DurationMs = duration.Int64
 		}
@@ -215,7 +215,7 @@ func GetToolFailures(toolName string, limit int) ([]ToolFailure, error) {
 
 // SessionToolStats 会话维度的工具统计
 type SessionToolStats struct {
-	SessionID    string            `json:"sessionId"`
+	UserID    string            `json:"userId"`
 	MessageID    *int64            `json:"messageId,omitempty"`
 	TotalCalls   int               `json:"totalCalls"`
 	SuccessCount int               `json:"successCount"`
@@ -226,11 +226,11 @@ type SessionToolStats struct {
 	RecentCalls  []ToolCallRecord  `json:"recentCalls"`
 }
 
-// GetToolStatsBySession 查询指定会话的工具调用统计
-func GetToolStatsBySession(sessionID string, messageID *int64) (*SessionToolStats, error) {
+// GetToolStatsByUser 查询指定用户的工具调用统计
+func GetToolStatsByUser(userID string, messageID *int64) (*SessionToolStats, error) {
 	d := dbGet()
-	conds := []string{"session_id = ?"}
-	args := []any{sessionID}
+	conds := []string{"user_id = ?"}
+	args := []any{userID}
 	if messageID != nil {
 		conds = append(conds, "message_id = ?")
 		args = append(args, *messageID)
@@ -284,7 +284,7 @@ func GetToolStatsBySession(sessionID string, messageID *int64) (*SessionToolStat
 	// 最近调用记录
 	recentArgs := append([]any{}, args...)
 	recentArgs = append(recentArgs, 50)
-	recentRows, err := d.Query(`SELECT id, tool_name, success, duration_ms, error_message, session_id, message_id, created_at
+	recentRows, err := d.Query(`SELECT id, tool_name, success, duration_ms, error_message, user_id, message_id, created_at
 		FROM tool_call_stats `+where+` ORDER BY id DESC LIMIT ?`, recentArgs...)
 	if err != nil {
 		return nil, err
@@ -305,7 +305,7 @@ func GetToolStatsBySession(sessionID string, messageID *int64) (*SessionToolStat
 			r.DurationMs = duration.Int64
 		}
 		r.ErrorMessage = nullStr(errMsg)
-		r.SessionID = nullStr(sid)
+		r.UserID = nullStr(sid)
 		if mid.Valid {
 			r.MessageID = mid.Int64
 		}
@@ -314,7 +314,7 @@ func GetToolStatsBySession(sessionID string, messageID *int64) (*SessionToolStat
 	recentRows.Close()
 
 	return &SessionToolStats{
-		SessionID:    sessionID,
+		UserID:    userID,
 		MessageID:    messageID,
 		TotalCalls:   total,
 		SuccessCount: success,

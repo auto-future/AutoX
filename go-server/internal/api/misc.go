@@ -15,7 +15,7 @@ func handleChangeLogsList(w http.ResponseWriter, r *http.Request) {
 	logs, err := dao.ListChangeLogs(dao.ChangeLogQuery{
 		FileType:   queryStr(r, "fileType"),
 		ChangeType: queryStr(r, "changeType"),
-		SessionID:  queryStr(r, "sessionId"),
+		UserID:     queryStr(r, "userId"),
 		StartTime:  queryStr(r, "startTime"),
 		EndTime:    queryStr(r, "endTime"),
 		Limit:      queryInt(r, "limit", 50),
@@ -69,10 +69,10 @@ func handleChangeLogStats(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, result)
 }
 
-func handleChangeLogBySession(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("sessionId")
+func handleChangeLogByUser(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("userId")
 	logs, err := dao.ListChangeLogs(dao.ChangeLogQuery{
-		SessionID: sessionID, Limit: queryInt(r, "limit", 50),
+		UserID: userID, Limit: queryInt(r, "limit", 50),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -402,15 +402,15 @@ func handleToolStatsFailures(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"toolName": toolName, "count": len(failures), "failures": failures})
 }
 
-func handleToolStatsSession(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("sessionID")
+func handleToolStatsUser(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("userID")
 	var messageID *int64
 	if v := queryStr(r, "messageId"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 			messageID = &n
 		}
 	}
-	stats, err := dao.GetToolStatsBySession(sessionID, messageID)
+	stats, err := dao.GetToolStatsByUser(userID, messageID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

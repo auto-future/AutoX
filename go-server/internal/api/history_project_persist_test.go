@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -14,16 +15,11 @@ import (
 // 任务已结束（内存中不存在）后，历史接口仍必须返回落库的归属与备注。
 func TestHandleHistoryGet_ProjectRemarkPersisted(t *testing.T) {
 	d := db.MustGet()
-	sessionID := "__e2e_persist_" + time.Now().Format("150405.000000")
+	userID := "default" // 去 session：统一默认用户归属
 	now := time.Now().Format("2006-01-02 15:04:05")
 
-	if _, err := d.Exec(`INSERT INTO chat_sessions (id, created_at, updated_at) VALUES (?, ?, ?)`, sessionID, now, now); err != nil {
-		t.Fatalf("insert session: %v", err)
-	}
-	defer d.Exec(`DELETE FROM chat_sessions WHERE id = ?`, sessionID)
-
-	res, err := d.Exec(`INSERT INTO chat_messages (session_id, role, content, state, created_at) VALUES (?, 'user', ?, 'done', ?)`,
-		sessionID, "改一下 D:\\code-project\\AutoX 的页面", now)
+	res, err := d.Exec(`INSERT INTO chat_messages (user_id, role, content, state, created_at) VALUES (?, 'user', ?, 'done', ?)`,
+		userID, "改一下 D:\\code-project\\AutoX 的页面", now)
 	if err != nil {
 		t.Fatalf("insert message: %v", err)
 	}
@@ -35,8 +31,8 @@ func TestHandleHistoryGet_ProjectRemarkPersisted(t *testing.T) {
 		t.Fatalf("persist: %v", err)
 	}
 
-	req := httptest.NewRequest("GET", "/api/history/"+sessionID, nil)
-	req.SetPathValue("id", sessionID)
+	req := httptest.NewRequest("GET", "/api/history/"+fmt.Sprintf("%d", messageID), nil)
+	req.SetPathValue("id", fmt.Sprintf("%d", messageID))
 	rw := httptest.NewRecorder()
 	handleHistoryGet(rw, req)
 	if rw.Code != 200 {

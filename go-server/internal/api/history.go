@@ -13,7 +13,7 @@ import (
 
 func handleHistoryList(w http.ResponseWriter, r *http.Request) {
 	// 去 session 概念：历史列表返回「用户任务」维度，每个用户输入即一个任务。
-	tasks, err := dao.ListUserTasks("default")
+	tasks, err := dao.ListUserTasks("*")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -58,17 +58,7 @@ func handleHistorySave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := dao.GetSession(body.ID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if existing == nil {
-		if err := dao.CreateSession(body.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
+	existing := (*dao.SessionDetail)(nil)
 
 	existingCount := 0
 	if existing != nil {
@@ -158,16 +148,52 @@ func handleHistorySave(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleHistoryClear(w http.ResponseWriter, r *http.Request) {
-	if err := dao.ClearAllSessions(); err != nil {
+	// 去 session 概念：清空全部「用户任务」及其消息、日志。
+	tasks, err := dao.ListUserTasks("*")
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for _, t := range tasks {
+		if t.MessageID > 0 {
+			_, _ = dao.DeleteMessagePair(t.MessageID)
+		}
 	}
 	writeOK(w, map[string]any{"ok": true})
 }
 
 func handleHistoryGet(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	session, err := dao.GetSession(id)
+	idStr := r.PathValue("id")
+	msgID, parseErr := strconv.ParseInt(idStr, 10, 64)
+	if parseErr != nil {
+		// 兼容：id 为用户标识（userId），返回该用户的完整历史消息序列，
+		// 供前端主聊天窗口（loadHistory）展示完整对话（user + assistant）。
+		uid := idStr
+		// 优先返回该用户（默认 'default'）的全部消息，含助手回复，保证主窗口历史对话完整。
+		msgs, merr := dao.GetSessionMessages()
+		if merr != nil {
+			writeError(w, http.StatusInternalServerError, merr.Error())
+			return
+		}
+		session := &dao.SessionDetail{
+			ID:         uid,
+			Messages:   []dao.Message{},
+			LogSummary: map[string]dao.LogSummaryItem{},
+		}
+		for _, m := range msgs {
+			msg := dao.Message{
+				ID:        m.ID,
+				Role:      m.Role,
+				Content:   m.Content,
+				State:     "done",
+				CreatedAt: m.CreatedAt,
+			}
+			session.Messages = append(session.Messages, msg)
+		}
+		writeOK(w, session)
+		return
+	}
+	session, err := dao.GetTaskDetail(msgID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -187,12 +213,22 @@ func handleHistoryGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleHistoryDelete(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := dao.DeleteSession(id); err != nil {
+	// 去 session 概念：按任务（用户消息）ID 删除。
+	msgID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "缺少或非法的任务 id")
+		return
+	}
+	deleted, err := dao.DeleteMessagePair(msgID)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeOK(w, map[string]any{"ok": true})
+	if len(deleted) == 0 {
+		writeError(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	writeOK(w, map[string]any{"ok": true, "deleted": deleted})
 }
 
 func handleHistoryLogs(w http.ResponseWriter, r *http.Request) {
@@ -219,13 +255,12 @@ func handleHistoryFinalTexts(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleHistoryDeleteMessage(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
 	messageID, err := strconv.ParseInt(r.PathValue("messageId"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "缺少或非法的 messageId")
 		return
 	}
-	deleted, err := dao.DeleteMessagePair(id, messageID)
+	deleted, err := dao.DeleteMessagePair(messageID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -308,7 +308,7 @@ data: [DONE]
 | `searchMemory` | 多维度搜索（projects / code / changes / history / tools / servers） |
 | `searchStep` | 语义检索【当前对话】已归档的历史步骤（思考/工具参数/工具结果） |
 | `executeTool` | 执行具体操作（见下表） |
-| `wait_for` | 等待异步任务通知（信箱机制） |
+| `wait_for` | 按指定时长等待 |
 | `finish_task` | 结束任务并输出最终回答 |
 
 > **工具名校验**：调用不存在的工具名（或 `executeTool` 传入不存在的 `action`）时，直接返回「工具不存在: xxx」并列出可用工具/action，不会静默失败。

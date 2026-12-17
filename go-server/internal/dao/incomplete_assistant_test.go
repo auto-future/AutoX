@@ -14,10 +14,7 @@ import (
 func TestGetIncompleteAssistantMessage(t *testing.T) {
 	resetLogs(t)
 
-	const sess = "sess-incomplete"
-	if err := CreateSession(sess); err != nil {
-		t.Fatalf("创建会话失败: %v", err)
-	}
+	const sess = "default" // 去 session：统一默认用户归属
 
 	userContent := "帮我分析项目"
 	userID, err := CreateMessage(sess, "user", &userContent)
@@ -62,10 +59,7 @@ func TestGetIncompleteAssistantMessage(t *testing.T) {
 func TestGetIncompleteAssistantMessage_Stopped(t *testing.T) {
 	resetLogs(t)
 
-	const sess = "sess-incomplete-stopped"
-	if err := CreateSession(sess); err != nil {
-		t.Fatalf("创建会话失败: %v", err)
-	}
+	const sess = "default" // 去 session：统一默认用户归属
 	userContent := "停止测试"
 	userID, err := CreateMessage(sess, "user", &userContent)
 	if err != nil {

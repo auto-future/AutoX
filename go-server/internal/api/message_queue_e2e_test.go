@@ -16,24 +16,19 @@ import (
 func TestHandleMessageQueueList_E2E(t *testing.T) {
 	d := db.MustGet()
 	suffix := time.Now().UnixNano()
-	sessionID := "__e2e_session_" + time.Now().Format("150405.000000")
+	userID := "__e2e_user_" + time.Now().Format("150405.000000")
 	now := time.Now().Format("2006-01-02 15:04:05")
 
-	if _, err := d.Exec(`INSERT INTO chat_sessions (id, created_at, updated_at) VALUES (?, ?, ?)`,
-		sessionID, now, now); err != nil {
-		t.Fatalf("insert session: %v", err)
-	}
-	defer d.Exec(`DELETE FROM chat_sessions WHERE id = ?`, sessionID)
-
-	res, err := d.Exec(`INSERT INTO chat_messages (session_id, role, content, state, created_at) VALUES (?, 'user', ?, 'running', ?)`,
-		sessionID, "改一下 D:\\code-project\\AutoX 的页面", now)
+	// 去 session：不再创建 chat_sessions，直接以 user_id 归属性写入
+	res, err := d.Exec(`INSERT INTO chat_messages (user_id, role, content, state, created_at) VALUES (?, 'user', ?, 'running', ?)`,
+		userID, "改一下 D:\\code-project\\AutoX 的页面", now)
 	if err != nil {
 		t.Fatalf("insert message: %v", err)
 	}
 	messageID, _ := res.LastInsertId()
 
-	if _, err := d.Exec(`INSERT INTO message_queue (session_id, message_id, attachments, sort_order, created_at, updated_at) VALUES (?, ?, '[]', 1, ?, ?)`,
-		sessionID, messageID, now, now); err != nil {
+	if _, err := d.Exec(`INSERT INTO message_queue (user_id, message_id, attachments, sort_order, created_at, updated_at) VALUES (?, ?, '[]', 1, ?, ?)`,
+		userID, messageID, now, now); err != nil {
 		t.Fatalf("insert queue: %v", err)
 	}
 
@@ -41,10 +36,10 @@ func TestHandleMessageQueueList_E2E(t *testing.T) {
 	project := "D:\\code-project\\AutoX"
 	remark := "改一下页面"
 	tm := service.GetTaskManager()
-	tm.RegisterTestTask(messageID, sessionID, project, remark)
+	tm.RegisterTestTask(messageID, userID, project, remark)
 	defer tm.UnregisterTestTask(messageID)
 
-	req := httptest.NewRequest("GET", "/api/message-queue?sessionId="+sessionID, nil)
+	req := httptest.NewRequest("GET", "/api/message-queue?userId="+userID, nil)
 	rw := httptest.NewRecorder()
 	handleMessageQueueList(rw, req)
 	if rw.Code != 200 {

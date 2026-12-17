@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/AutoX/go-server/internal/config"
+	"github.com/AutoX/go-server/internal/db"
 )
 
 // TestMain 统一初始化测试数据目录（db 包使用 sync.Once，连接只建一次，
@@ -29,15 +30,19 @@ func TestMain(m *testing.M) {
 // resetLogs 清空会话与执行日志，保证测试间互不影响
 func resetLogs(t *testing.T) {
 	t.Helper()
-	_ = ClearAllSessions()
+	d, _ := db.Get()
+	// 去 session：直接清空消息/队列/日志表，保证测试间互不影响
+	_, _ = d.Exec(`DELETE FROM message_queue`)
+	_, _ = d.Exec(`DELETE FROM tool_call_stats`)
+	_, _ = d.Exec(`DELETE FROM execution_logs`)
+	_, _ = d.Exec(`DELETE FROM message_attachments`)
+	_, _ = d.Exec(`DELETE FROM assistant_messages`)
+	_, _ = d.Exec(`DELETE FROM chat_messages`)
 }
 
 // seedLogs 写入若干执行日志
 func seedLogs(t *testing.T) {
 	t.Helper()
-	if err := CreateSession("sess-test"); err != nil {
-		t.Fatalf("创建会话失败: %v", err)
-	}
 	// execution_logs.message_id 有外键约束，必须先创建真实消息
 	msgContent := "测试消息"
 	msgID, err := CreateMessage("sess-test", "user", &msgContent)

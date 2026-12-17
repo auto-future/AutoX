@@ -15,7 +15,7 @@ import (
 // ExecutionLogRow 全局日志列表行（附带会话/消息上下文）
 type ExecutionLogRow struct {
 	ID          int64  `json:"id"`
-	SessionID   string `json:"sessionId"`
+	UserID   string `json:"userId"`
 	MessageID   int64  `json:"messageId"`
 	EventType   string `json:"eventType"`
 	Round       int    `json:"round"`
@@ -41,7 +41,7 @@ type ExecutionLogRow struct {
 
 // ExecutionLogQuery 全局日志查询条件
 type ExecutionLogQuery struct {
-	SessionID string // 会话 ID（精确匹配）
+	UserID string // 会话 ID（精确匹配）
 	MessageID int64  // 消息 ID（精确匹配，0 表示不限）
 	EventType string // 事件类型（精确匹配）
 	ToolName  string // 工具名（模糊匹配）
@@ -60,7 +60,7 @@ func buildExecutionLogWhere(q ExecutionLogQuery) (string, []any) {
 	conds := []string{"1=1"}
 	args := []any{}
 
-	if s := strings.TrimSpace(q.SessionID); s != "" {
+	if s := strings.TrimSpace(q.UserID); s != "" {
 		conds = append(conds, "user_id = ?")
 		args = append(args, "default")
 	}
@@ -234,14 +234,14 @@ func GetExecutionLogStats(q ExecutionLogQuery) (*ExecutionLogStats, error) {
 	return stats, nil
 }
 
-// ListExecutionLogSessions 列出有日志的会话（供筛选下拉）
-type ExecutionLogSession struct {
-	SessionID string `json:"sessionId"`
+// ListExecutionLogUsers 列出有日志的用户（供筛选下拉）
+type ExecutionLogUser struct {
+	UserID string `json:"userId"`
 	Count     int    `json:"count"`
 	LastAt    string `json:"lastAt"`
 }
 
-func ListExecutionLogSessions(limit int) ([]ExecutionLogSession, error) {
+func ListExecutionLogUsers(limit int) ([]ExecutionLogUser, error) {
 	d, err := db.Get()
 	if err != nil {
 		return nil, err
@@ -256,11 +256,11 @@ func ListExecutionLogSessions(limit int) ([]ExecutionLogSession, error) {
 	}
 	defer rows.Close()
 
-	out := []ExecutionLogSession{}
+	out := []ExecutionLogUser{}
 	for rows.Next() {
-		var s ExecutionLogSession
+		var s ExecutionLogUser
 		var lastAt sql.NullString
-		if err := rows.Scan(&s.SessionID, &s.Count, &lastAt); err != nil {
+		if err := rows.Scan(&s.UserID, &s.Count, &lastAt); err != nil {
 			return nil, err
 		}
 		if lastAt.Valid {
@@ -320,14 +320,14 @@ func ListExecutionLogToolNames() ([]string, error) {
 
 // ExecutionLogOptions 筛选下拉选项集合
 type ExecutionLogOptions struct {
-	Sessions   []ExecutionLogSession `json:"sessions"`
+	Users      []ExecutionLogUser `json:"users"`
 	EventTypes []string              `json:"eventTypes"`
 	ToolNames  []string              `json:"toolNames"`
 }
 
-// GetExecutionLogOptions 聚合返回筛选下拉选项（会话 / 事件类型 / 工具名）
+// GetExecutionLogOptions 聚合返回筛选下拉选项（用户 / 事件类型 / 工具名）
 func GetExecutionLogOptions() (*ExecutionLogOptions, error) {
-	sessions, err := ListExecutionLogSessions(100)
+	users, err := ListExecutionLogUsers(100)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +340,7 @@ func GetExecutionLogOptions() (*ExecutionLogOptions, error) {
 		return nil, err
 	}
 	return &ExecutionLogOptions{
-		Sessions:   sessions,
+		Users:      users,
 		EventTypes: eventTypes,
 		ToolNames:  toolNames,
 	}, nil

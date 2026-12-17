@@ -60,3 +60,9 @@ go-server/desktop/frontend/dist.bak-*/
 # 备份文件
 *.bak
 
+
+# Temporary debug scripts
+_check_*.py
+_verify_*.py
+_fix_*.py
+_get_*.py

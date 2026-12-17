@@ -28,13 +28,13 @@ type QueueEvent struct {
 
 var (
 	queueEventsMu sync.RWMutex
-	queueEvents   = map[string][]chan QueueEvent{} // sessionID -> subscribers
+	queueEvents   = map[string][]chan QueueEvent{} // userID -> subscribers
 )
 
 // PushQueueEvent 推送队列事件给订阅者（非阻塞，慢消费者丢事件）。
-func PushQueueEvent(sessionID string, event QueueEvent) {
+func PushQueueEvent(userID string, event QueueEvent) {
 	queueEventsMu.RLock()
-	subs := queueEvents[sessionID]
+	subs := queueEvents[userID]
 	queueEventsMu.RUnlock()
 
 	for _, ch := range subs {
@@ -47,29 +47,29 @@ func PushQueueEvent(sessionID string, event QueueEvent) {
 }
 
 // SubscribeQueueEvents 订阅某会话的队列事件。
-func SubscribeQueueEvents(sessionID string) <-chan QueueEvent {
+func SubscribeQueueEvents(userID string) <-chan QueueEvent {
 	ch := make(chan QueueEvent, 32)
 	queueEventsMu.Lock()
-	queueEvents[sessionID] = append(queueEvents[sessionID], ch)
+	queueEvents[userID] = append(queueEvents[userID], ch)
 	queueEventsMu.Unlock()
 	return ch
 }
 
 // UnsubscribeQueueEvents 取消订阅并关闭通道。
-func UnsubscribeQueueEvents(sessionID string, ch <-chan QueueEvent) {
+func UnsubscribeQueueEvents(userID string, ch <-chan QueueEvent) {
 	queueEventsMu.Lock()
 	defer queueEventsMu.Unlock()
 
-	subs := queueEvents[sessionID]
+	subs := queueEvents[userID]
 	for i, sub := range subs {
 		if sub == ch {
-			queueEvents[sessionID] = append(subs[:i], subs[i+1:]...)
+			queueEvents[userID] = append(subs[:i], subs[i+1:]...)
 			close(sub)
 			break
 		}
 	}
-	if len(queueEvents[sessionID]) == 0 {
-		delete(queueEvents, sessionID)
+	if len(queueEvents[userID]) == 0 {
+		delete(queueEvents, userID)
 	}
 }
 

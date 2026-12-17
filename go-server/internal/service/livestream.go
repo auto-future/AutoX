@@ -13,12 +13,12 @@ import (
 // handler 会直接 cancel 掉任务，导致刷新后任务已死、无法重连。
 //
 // 现在：任务启动时注册到本层，所有事件同时写入缓冲；
-// 前端可通过 GET /api/ai/chat/live/{sessionId} 回放已有事件并订阅后续事件，
-// 通过 POST /api/ai/chat/stop/{sessionId} 显式终止任务。
+// 前端可通过 GET /api/ai/chat/live/{userId} 回放已有事件并订阅后续事件，
+// 通过 POST /api/ai/chat/stop/{userId} 显式终止任务。
 
 // LiveTask 一个正在运行（或刚结束）的对话任务
 type LiveTask struct {
-	SessionID string
+	UserID string
 	MessageID int64
 
 	mu          sync.Mutex
@@ -39,32 +39,32 @@ var (
 
 // RegisterLiveTask 注册一个运行中的任务。
 // abort 用于「停止」按钮真正终止任务；可为 nil。
-func RegisterLiveTask(sessionID string, messageID int64, abort context.CancelFunc) *LiveTask {
-	if sessionID == "" {
+func RegisterLiveTask(userID string, messageID int64, abort context.CancelFunc) *LiveTask {
+	if userID == "" {
 		return nil
 	}
 	t := &LiveTask{
-		SessionID:   sessionID,
+		UserID:   userID,
 		MessageID:   messageID,
 		subscribers: map[chan StreamEvent]struct{}{},
 		abort:       abort,
 	}
 	liveTasksMu.Lock()
-	liveTasks[sessionID] = t
+	liveTasks[userID] = t
 	liveTasksMu.Unlock()
 	return t
 }
 
 // getLiveTask 取任务（内部使用）
-func getLiveTask(sessionID string) *LiveTask {
+func getLiveTask(userID string) *LiveTask {
 	liveTasksMu.RLock()
 	defer liveTasksMu.RUnlock()
-	return liveTasks[sessionID]
+	return liveTasks[userID]
 }
 
 // PushLiveEvent 向任务缓冲追加事件，并广播给所有订阅者。
-func PushLiveEvent(sessionID string, ev StreamEvent) {
-	t := getLiveTask(sessionID)
+func PushLiveEvent(userID string, ev StreamEvent) {
+	t := getLiveTask(userID)
 	if t == nil {
 		return
 	}
@@ -89,8 +89,8 @@ func PushLiveEvent(sessionID string, ev StreamEvent) {
 }
 
 // FinishLiveTask 标记任务结束，关闭所有订阅通道。
-func FinishLiveTask(sessionID string) {
-	t := getLiveTask(sessionID)
+func FinishLiveTask(userID string) {
+	t := getLiveTask(userID)
 	if t == nil {
 		return
 	}
@@ -120,8 +120,8 @@ type LiveTaskSnapshot struct {
 
 // GetLiveTaskSnapshot 获取任务当前已产生的事件与完成状态。
 // 第二个返回值表示任务是否存在。
-func GetLiveTaskSnapshot(sessionID string) (LiveTaskSnapshot, bool) {
-	t := getLiveTask(sessionID)
+func GetLiveTaskSnapshot(userID string) (LiveTaskSnapshot, bool) {
+	t := getLiveTask(userID)
 	if t == nil {
 		return LiveTaskSnapshot{}, false
 	}
@@ -135,8 +135,8 @@ func GetLiveTaskSnapshot(sessionID string) (LiveTaskSnapshot, bool) {
 // SubscribeLiveTask 订阅任务后续事件。
 // 返回：已产生事件快照、事件通道（任务结束时关闭）、取消订阅函数。
 // 第四个返回值表示任务是否存在。
-func SubscribeLiveTask(sessionID string) ([]StreamEvent, <-chan StreamEvent, func(), bool) {
-	t := getLiveTask(sessionID)
+func SubscribeLiveTask(userID string) ([]StreamEvent, <-chan StreamEvent, func(), bool) {
+	t := getLiveTask(userID)
 	if t == nil {
 		return nil, nil, func() {}, false
 	}
@@ -169,8 +169,8 @@ func SubscribeLiveTask(sessionID string) ([]StreamEvent, <-chan StreamEvent, fun
 
 // StopLiveTask 显式终止任务（停止按钮）。
 // 返回 false 表示任务不存在或已结束。
-func StopLiveTask(sessionID string) bool {
-	t := getLiveTask(sessionID)
+func StopLiveTask(userID string) bool {
+	t := getLiveTask(userID)
 	if t == nil {
 		return false
 	}
@@ -188,8 +188,8 @@ func StopLiveTask(sessionID string) bool {
 // GetLiveTaskMessageID 获取运行中任务对应的助手消息 id。
 // 停止按钮需要用它把「已停止」状态写到正确的消息上。
 // 返回 (0, false) 表示任务不存在或已结束。
-func GetLiveTaskMessageID(sessionID string) (int64, bool) {
-	t := getLiveTask(sessionID)
+func GetLiveTaskMessageID(userID string) (int64, bool) {
+	t := getLiveTask(userID)
 	if t == nil {
 		return 0, false
 	}
@@ -204,16 +204,16 @@ func GetLiveTaskMessageID(sessionID string) (int64, bool) {
 }
 
 // RemoveLiveTask 从注册表移除任务（任务收尾后调用，避免内存泄漏）。
-func RemoveLiveTask(sessionID string) {
+func RemoveLiveTask(userID string) {
 	liveTasksMu.Lock()
-	delete(liveTasks, sessionID)
+	delete(liveTasks, userID)
 	liveTasksMu.Unlock()
 }
 
 // ======================== 按 TaskID 索引的并行任务接口 ========================
 //
 // 支持多任务并行场景：每个任务有独立的 taskID，通过 taskID 注册 / 查找 / 订阅。
-// 与上述 sessionID 维度的接口并行工作，互不干扰。
+// 与上述 userID 维度的接口并行工作，互不干扰。
 
 // RegisterLiveTaskByID 按 taskID 注册运行中的任务
 func RegisterLiveTaskByID(taskID string, messageID int64, abort context.CancelFunc) *LiveTask {
@@ -221,7 +221,7 @@ func RegisterLiveTaskByID(taskID string, messageID int64, abort context.CancelFu
 		return nil
 	}
 	t := &LiveTask{
-		SessionID:   taskID, // 复用 SessionID 字段存储标识
+		UserID:   taskID, // 复用 UserID 字段存储标识
 		MessageID:   messageID,
 		subscribers: map[chan StreamEvent]struct{}{},
 		abort:       abort,

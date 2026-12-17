@@ -91,7 +91,7 @@ func handleTaskDelete(w http.ResponseWriter, r *http.Request) {
 	tm := service.GetTaskManager()
 	ok := tm.StopTask(messageID)
 	if !ok {
-		// 兼容按 sessionID 维度登记的实时流任务（旧链路）
+		// 兼容按 userID 维度登记的实时流任务（旧链路）
 		ok = service.StopLiveTaskByID(fmt.Sprintf("%d", messageID))
 	}
 
@@ -103,7 +103,7 @@ func handleTaskDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task := tm.GetTask(messageID)
-	if task == nil || task.SessionID == "" || task.MessageID <= 0 {
+	if task == nil || task.UserID == "" || task.MessageID <= 0 {
 		return
 	}
 	taskID := task.MessageID

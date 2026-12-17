@@ -25,7 +25,7 @@ const (
 // MessageQueueItem 任务队列条目
 type MessageQueueItem struct {
 	ID         int64      `json:"id"`
-	SessionID  string     `json:"sessionId"`
+	UserID     string     `json:"userId"`
 	MessageID  int64      `json:"messageId"`   // 关联 chat_messages.id，同时作为任务标识
 	Text       string     `json:"text"`        // 用户输入内容（从 chat_messages.content 获取）
 	Attachment string     `json:"attachments"` // JSON 字符串
@@ -56,7 +56,7 @@ type QueueAttachment struct {
 }
 
 // CreateQueueItem 创建队列条目，同时设置 chat_messages.state = 'waiting'
-func CreateQueueItem(sessionID string, messageID int64, attachments []QueueAttachment, sortOrder int) (int64, error) {
+func CreateQueueItem(userID string, messageID int64, attachments []QueueAttachment, sortOrder int) (int64, error) {
 	d := db.MustGet()
 	attJSON, err := json.Marshal(attachments)
 	if err != nil {
@@ -70,9 +70,9 @@ func CreateQueueItem(sessionID string, messageID int64, attachments []QueueAttac
 	defer tx.Rollback()
 
 	res, err := tx.Exec(
-		`INSERT INTO message_queue (session_id, message_id, attachments, sort_order, created_at, updated_at)
+		`INSERT INTO message_queue (user_id, message_id, attachments, sort_order, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
-		sessionID, messageID, string(attJSON), sortOrder, now, now,
+		userID, messageID, string(attJSON), sortOrder, now, now,
 	)
 	if err != nil {
 		return 0, err
@@ -94,7 +94,7 @@ func scanQueueItem(rows *sql.Rows) (MessageQueueItem, error) {
 	var dependsOn sql.NullInt64
 	var content sql.NullString
 	var evaluation sql.NullString
-	err := rows.Scan(&item.ID, &item.SessionID, &item.MessageID, &content,
+	err := rows.Scan(&item.ID, &item.UserID, &item.MessageID, &content,
 		&item.Attachment, &item.State, &dependsOn, &evaluation, &item.SortOrder,
 		&item.CreatedAt, &item.UpdatedAt)
 	if err != nil {
@@ -118,7 +118,7 @@ func scanQueueItemRow(row *sql.Row) (MessageQueueItem, error) {
 	var dependsOn sql.NullInt64
 	var content sql.NullString
 	var evaluation sql.NullString
-	err := row.Scan(&item.ID, &item.SessionID, &item.MessageID, &content,
+	err := row.Scan(&item.ID, &item.UserID, &item.MessageID, &content,
 		&item.Attachment, &item.State, &dependsOn, &evaluation, &item.SortOrder,
 		&item.CreatedAt, &item.UpdatedAt)
 	if err != nil {
@@ -137,16 +137,16 @@ func scanQueueItemRow(row *sql.Row) (MessageQueueItem, error) {
 }
 
 // queueItemJoinQuery 队列项查询模板（JOIN chat_messages 获取 state 和 content）
-const queueItemJoinQuery = `SELECT mq.id, mq.session_id, mq.message_id, cm.content, mq.attachments, cm.state, mq.depends_on, mq.evaluation, mq.sort_order, mq.created_at, mq.updated_at
+const queueItemJoinQuery = `SELECT mq.id, mq.user_id, mq.message_id, cm.content, mq.attachments, cm.state, mq.depends_on, mq.evaluation, mq.sort_order, mq.created_at, mq.updated_at
 	FROM message_queue mq JOIN chat_messages cm ON cm.id = mq.message_id`
 
-// ListQueueItems 获取会话的未完成队列项（按 sort_order 升序）
+// ListQueueItems 获取指定用户/归属的未完成队列项（按 sort_order 升序）
 // 只返回 waiting/evaluating/running 状态的，done/failed 不返回
-func ListQueueItems(sessionID string) ([]MessageQueueItem, error) {
+func ListQueueItems(userID string) ([]MessageQueueItem, error) {
 	d := db.MustGet()
 	rows, err := d.Query(
-		queueItemJoinQuery+` WHERE mq.session_id = ? AND cm.state IN (?, ?, ?) ORDER BY mq.sort_order ASC`,
-		sessionID, string(QueueStateWaiting), string(QueueStateEvaluating), string(QueueStateRunning),
+		queueItemJoinQuery+` WHERE mq.user_id = ? AND cm.state IN (?, ?, ?) ORDER BY mq.sort_order ASC`,
+		userID, string(QueueStateWaiting), string(QueueStateEvaluating), string(QueueStateRunning),
 	)
 	if err != nil {
 		return nil, err
@@ -236,20 +236,20 @@ func DeleteQueueItem(id int64) error {
 	return err
 }
 
-// ClearQueue 清空会话的整个队列
-func ClearQueue(sessionID string) error {
+// ClearQueue 清空指定用户/归属的整个队列
+func ClearQueue(userID string) error {
 	d := db.MustGet()
-	_, err := d.Exec(`DELETE FROM message_queue WHERE session_id = ?`, sessionID)
+	_, err := d.Exec(`DELETE FROM message_queue WHERE user_id = ?`, userID)
 	return err
 }
 
-// GetQueueMaxSortOrder 获取会话当前最大 sort_order，用于追加新条目
-func GetQueueMaxSortOrder(sessionID string) (int, error) {
+// GetQueueMaxSortOrder 获取指定用户/归属当前最大 sort_order，用于追加新条目
+func GetQueueMaxSortOrder(userID string) (int, error) {
 	d := db.MustGet()
 	var maxOrder int
 	err := d.QueryRow(
-		`SELECT COALESCE(MAX(sort_order), -1) FROM message_queue WHERE session_id = ?`,
-		sessionID,
+		`SELECT COALESCE(MAX(sort_order), -1) FROM message_queue WHERE user_id = ?`,
+		userID,
 	).Scan(&maxOrder)
 	if err != nil {
 		return 0, err
@@ -272,14 +272,14 @@ func HasRunningOrEvaluatingItems() (bool, error) {
 	return count > 0, nil
 }
 
-// HasRunningOrEvaluatingItemsInSession 检查指定会话是否有正在运行或评估中的队列项
-func HasRunningOrEvaluatingItemsInSession(sessionID string) (bool, error) {
+// HasRunningOrEvaluatingItemsInSession 检查指定用户是否有正在运行或评估中的队列项
+func HasRunningOrEvaluatingItemsInSession(userID string) (bool, error) {
 	d := db.MustGet()
 	var count int
 	err := d.QueryRow(
 		`SELECT COUNT(*) FROM message_queue mq JOIN chat_messages cm ON cm.id = mq.message_id
-		 WHERE mq.session_id = ? AND cm.state IN (?, ?)`,
-		sessionID, string(QueueStateRunning), string(QueueStateEvaluating),
+		 WHERE mq.user_id = ? AND cm.state IN (?, ?)`,
+		userID, string(QueueStateRunning), string(QueueStateEvaluating),
 	).Scan(&count)
 	if err != nil {
 		return false, err

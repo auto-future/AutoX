@@ -13,14 +13,14 @@ import (
 
 // ======================== 消息队列 ========================
 
-// handleMessageQueueList 处理 GET /api/message-queue?sessionId=xxx
+// handleMessageQueueList 处理 GET /api/message-queue?userId=xxx
 func handleMessageQueueList(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.URL.Query().Get("sessionId")
-	if sessionID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+	userID := r.URL.Query().Get("userId")
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 userId")
 		return
 	}
-	items, err := dao.ListQueueItems(sessionID)
+	items, err := dao.ListQueueItems(userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -38,7 +38,7 @@ func handleMessageQueueList(w http.ResponseWriter, r *http.Request) {
 // handleMessageQueueCreate 处理 POST /api/message-queue
 func handleMessageQueueCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		SessionID   string                `json:"sessionId"`
+		UserID   string                `json:"userId"`
 		Text        string                `json:"text"`
 		Attachments []dao.QueueAttachment `json:"attachments"`
 	}
@@ -46,15 +46,14 @@ func handleMessageQueueCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	log.Printf("[QueueAPI] >>>>>> 收到POST请求: sessionId=%s, text=%s", body.SessionID, body.Text)
-	if body.SessionID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+	log.Printf("[QueueAPI] >>>>>> 收到POST请求: userId=%s, text=%s", body.UserID, body.Text)
+	if body.UserID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 userId")
 		return
 	}
-	// 确保会话存在
-	dao.EnsureSession(body.SessionID)
+	// 去 session：不再需要创建会话，直接以 user_id 归属写入
 	// 计算 sort_order
-	maxOrder, err := dao.GetQueueMaxSortOrder(body.SessionID)
+	maxOrder, err := dao.GetQueueMaxSortOrder(body.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -67,15 +66,15 @@ func handleMessageQueueCreate(w http.ResponseWriter, r *http.Request) {
 	// 关键修复：调度器执行任务时看不到图片，根因是入队时附件只有 name/type/size，
 	// 图片二进制从未离开浏览器。这里把前端传来的 base64 content 落盘成文件，
 	// 并回填相对 DataDir 的 URL；之后调度器执行时按 URL 读回文件即可还原图片。
-	if err := service.PersistQueueAttachments(body.SessionID, atts); err != nil {
-		log.Printf("[QueueAPI] 附件落盘失败: sessionId=%s, err=%v", body.SessionID, err)
+	if err := service.PersistQueueAttachments(body.UserID, atts); err != nil {
+		log.Printf("[QueueAPI] 附件落盘失败: userId=%s, err=%v", body.UserID, err)
 		writeError(w, http.StatusInternalServerError, "附件落盘失败: "+err.Error())
 		return
 	}
 	// 先创建用户消息，再创建队列项并关联 message_id
-	messageID, err := dao.CreateMessage(body.SessionID, "user", &body.Text)
+	messageID, err := dao.CreateMessage(body.UserID, "user", &body.Text)
 	if err != nil {
-		log.Printf("[QueueAPI] 创建消息失败: sessionId=%s, err=%v", body.SessionID, err)
+		log.Printf("[QueueAPI] 创建消息失败: userId=%s, err=%v", body.UserID, err)
 		writeError(w, http.StatusInternalServerError, "创建消息失败: "+err.Error())
 		return
 	}
@@ -90,9 +89,9 @@ func handleMessageQueueCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = dao.CreateAttachment(messageID, a.Name, a.Type, a.MimeType, a.Size, suPtr)
 	}
-	id, err := dao.CreateQueueItem(body.SessionID, messageID, atts, maxOrder+1)
+	id, err := dao.CreateQueueItem(body.UserID, messageID, atts, maxOrder+1)
 	if err != nil {
-		log.Printf("[QueueAPI] 创建队列项失败: sessionId=%s, messageID=%d, err=%v", body.SessionID, messageID, err)
+		log.Printf("[QueueAPI] 创建队列项失败: userId=%s, messageID=%d, err=%v", body.UserID, messageID, err)
 		writeError(w, http.StatusInternalServerError, "创建队列项失败: "+err.Error())
 		return
 	}
@@ -100,14 +99,14 @@ func handleMessageQueueCreate(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"ok": true, "id": id, "messageId": messageID})
 }
 
-// handleMessageQueueClear 处理 DELETE /api/message-queue?sessionId=xxx
+// handleMessageQueueClear 处理 DELETE /api/message-queue?userId=xxx
 func handleMessageQueueClear(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.URL.Query().Get("sessionId")
-	if sessionID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+	userID := r.URL.Query().Get("userId")
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 userId")
 		return
 	}
-	if err := dao.ClearQueue(sessionID); err != nil {
+	if err := dao.ClearQueue(userID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -129,12 +128,12 @@ func handleMessageQueueDelete(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"ok": true})
 }
 
-// handleQueueEvents 处理 GET /api/message-queue/events/{sessionID}
+// handleQueueEvents 处理 GET /api/message-queue/events/{userID}
 // SSE 订阅队列状态变更事件
 func handleQueueEvents(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("sessionID")
-	if sessionID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 sessionId")
+	userID := r.PathValue("userID")
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 userId")
 		return
 	}
 
@@ -149,8 +148,8 @@ func handleQueueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 订阅队列事件
-	eventCh := service.SubscribeQueueEvents(sessionID)
-	defer service.UnsubscribeQueueEvents(sessionID, eventCh)
+	eventCh := service.SubscribeQueueEvents(userID)
+	defer service.UnsubscribeQueueEvents(userID, eventCh)
 
 	// 心跳定时器
 	heartbeat := time.NewTicker(30 * time.Second)

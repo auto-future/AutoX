@@ -20,7 +20,7 @@ type MailboxMessage struct {
 
 // Mailbox 单个信箱
 type Mailbox struct {
-	SessionID string           `json:"sessionId"`
+	UserID string           `json:"userId"`
 	CreatedAt string           `json:"createdAt"`
 	Pending   []MailboxMessage `json:"pending"`
 	Delivered []MailboxMessage `json:"delivered"`
@@ -28,7 +28,7 @@ type Mailbox struct {
 
 // MailboxInfo 信箱概要
 type MailboxInfo struct {
-	SessionID      string `json:"sessionId"`
+	UserID      string `json:"userId"`
 	CreatedAt      string `json:"createdAt"`
 	PendingCount   int    `json:"pendingCount"`
 	DeliveredCount int    `json:"deliveredCount"`
@@ -66,47 +66,47 @@ func generateMsgID() string {
 }
 
 // CreateMailbox 创建信箱（已存在则复用）
-func CreateMailbox(sessionID string) *Mailbox {
+func CreateMailbox(userID string) *Mailbox {
 	mailboxMu.Lock()
 	defer mailboxMu.Unlock()
-	if mb, ok := mailboxes[sessionID]; ok {
+	if mb, ok := mailboxes[userID]; ok {
 		return mb
 	}
 	mb := &Mailbox{
-		SessionID: sessionID,
+		UserID: userID,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		Pending:   []MailboxMessage{},
 		Delivered: []MailboxMessage{},
 	}
-	mailboxes[sessionID] = mb
-	fmt.Printf("[Mailbox] 创建信箱: %s (当前活跃: %d)\n", sessionID, len(mailboxes))
+	mailboxes[userID] = mb
+	fmt.Printf("[Mailbox] 创建信箱: %s (当前活跃: %d)\n", userID, len(mailboxes))
 	return mb
 }
 
 // DestroyMailbox 销毁信箱
-func DestroyMailbox(sessionID string) {
+func DestroyMailbox(userID string) {
 	mailboxMu.Lock()
-	mb, ok := mailboxes[sessionID]
+	mb, ok := mailboxes[userID]
 	if ok {
-		fmt.Printf("[Mailbox] 销毁信箱: %s (遗留 %d 条未读)\n", sessionID, len(mb.Pending))
-		delete(mailboxes, sessionID)
+		fmt.Printf("[Mailbox] 销毁信箱: %s (遗留 %d 条未读)\n", userID, len(mb.Pending))
+		delete(mailboxes, userID)
 	}
 	// 唤醒所有等待者（空数组表示信箱已关闭）
-	for _, ch := range waiters[sessionID] {
+	for _, ch := range waiters[userID] {
 		select {
 		case ch <- []MailboxMessage{}:
 		default:
 		}
 	}
-	delete(waiters, sessionID)
+	delete(waiters, userID)
 	mailboxMu.Unlock()
 }
 
 // GetMailbox 获取信箱详情
-func GetMailbox(sessionID string) *Mailbox {
+func GetMailbox(userID string) *Mailbox {
 	mailboxMu.Lock()
 	defer mailboxMu.Unlock()
-	if mb, ok := mailboxes[sessionID]; ok {
+	if mb, ok := mailboxes[userID]; ok {
 		cp := *mb
 		return &cp
 	}
@@ -120,7 +120,7 @@ func ListMailboxes() []MailboxInfo {
 	out := make([]MailboxInfo, 0, len(mailboxes))
 	for _, mb := range mailboxes {
 		out = append(out, MailboxInfo{
-			SessionID:      mb.SessionID,
+			UserID:      mb.UserID,
 			CreatedAt:      mb.CreatedAt,
 			PendingCount:   len(mb.Pending),
 			DeliveredCount: len(mb.Delivered),
@@ -130,9 +130,9 @@ func ListMailboxes() []MailboxInfo {
 }
 
 // SendToMailbox 向指定信箱投递消息
-func SendToMailbox(sessionID, source, content string) bool {
+func SendToMailbox(userID, source, content string) bool {
 	mailboxMu.Lock()
-	mb, ok := mailboxes[sessionID]
+	mb, ok := mailboxes[userID]
 	if !ok {
 		mailboxMu.Unlock()
 		return false
@@ -149,16 +149,16 @@ func SendToMailbox(sessionID, source, content string) bool {
 	// 唤醒等待者。注意：只有确实存在等待者时才把 Pending 消费掉；
 	// 否则消息必须留在 Pending 中供后续 wait_for 读取，
 	// 否则「异步任务在调用 wait_for 之前就完成」时消息会被永久丢弃。
-	chans := waiters[sessionID]
+	chans := waiters[userID]
 	var msgs []MailboxMessage
 	if len(chans) > 0 {
-		delete(waiters, sessionID)
+		delete(waiters, userID)
 		msgs = append([]MailboxMessage{}, mb.Pending...)
 		mb.Pending = []MailboxMessage{}
 	}
 	mailboxMu.Unlock()
 
-	fmt.Printf("[Mailbox] 投递到 %s: source=%s, 长度=%d\n", sessionID, source, len(content))
+	fmt.Printf("[Mailbox] 投递到 %s: source=%s, 长度=%d\n", userID, source, len(content))
 	for _, ch := range chans {
 		select {
 		case ch <- msgs:
@@ -188,10 +188,10 @@ func BroadcastToAll(source, content string) int {
 }
 
 // ReadMailbox 读取并清空待处理消息
-func ReadMailbox(sessionID string) []MailboxMessage {
+func ReadMailbox(userID string) []MailboxMessage {
 	mailboxMu.Lock()
 	defer mailboxMu.Unlock()
-	mb, ok := mailboxes[sessionID]
+	mb, ok := mailboxes[userID]
 	if !ok || len(mb.Pending) == 0 {
 		return []MailboxMessage{}
 	}
@@ -204,10 +204,10 @@ func ReadMailbox(sessionID string) []MailboxMessage {
 }
 
 // PendingCount 待处理消息数量
-func PendingCount(sessionID string) int {
+func PendingCount(userID string) int {
 	mailboxMu.Lock()
 	defer mailboxMu.Unlock()
-	if mb, ok := mailboxes[sessionID]; ok {
+	if mb, ok := mailboxes[userID]; ok {
 		return len(mb.Pending)
 	}
 	return 0
@@ -215,26 +215,26 @@ func PendingCount(sessionID string) int {
 
 // WaitForMailboxContext 阻塞等待信箱消息，支持通过 context 取消。
 // 停止任务时需要立即从 wait_for 返回，否则会一直阻塞到 timeout。
-func WaitForMailboxContext(ctx context.Context, sessionID string, timeout time.Duration) []MailboxMessage {
+func WaitForMailboxContext(ctx context.Context, userID string, timeout time.Duration) []MailboxMessage {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	// 已有待处理消息立即返回
-	if PendingCount(sessionID) > 0 {
-		return ReadMailbox(sessionID)
+	if PendingCount(userID) > 0 {
+		return ReadMailbox(userID)
 	}
 
 	ch := make(chan []MailboxMessage, 1)
 	mailboxMu.Lock()
-	waiters[sessionID] = append(waiters[sessionID], ch)
+	waiters[userID] = append(waiters[userID], ch)
 	mailboxMu.Unlock()
 
 	removeWaiter := func() {
 		mailboxMu.Lock()
-		list := waiters[sessionID]
+		list := waiters[userID]
 		for i, c := range list {
 			if c == ch {
-				waiters[sessionID] = append(list[:i], list[i+1:]...)
+				waiters[userID] = append(list[:i], list[i+1:]...)
 				break
 			}
 		}
@@ -249,7 +249,7 @@ func WaitForMailboxContext(ctx context.Context, sessionID string, timeout time.D
 		return []MailboxMessage{}
 	case <-time.After(timeout):
 		removeWaiter()
-		fmt.Printf("[Mailbox] 等待超时: %s (%v)\n", sessionID, timeout)
+		fmt.Printf("[Mailbox] 等待超时: %s (%v)\n", userID, timeout)
 		return []MailboxMessage{}
 	}
 }
@@ -273,7 +273,7 @@ type WaitForCheckpoint struct {
 // 同时让调用方能在每个检查点感知进度并及时止损。
 func WaitForMailboxSlices(
 	ctx context.Context,
-	sessionID string,
+	userID string,
 	totalTimeout time.Duration,
 	sliceTimeout time.Duration,
 	onCheckpoint func(WaitForCheckpoint),
@@ -290,8 +290,8 @@ func WaitForMailboxSlices(
 
 	// 已有待处理消息立即返回，不必等待；
 	// 仍回调一次检查点，保持「每次返回前必定有检查点」的一致约定。
-	if PendingCount(sessionID) > 0 {
-		msgs := ReadMailbox(sessionID)
+	if PendingCount(userID) > 0 {
+		msgs := ReadMailbox(userID)
 		if onCheckpoint != nil && len(msgs) > 0 {
 			onCheckpoint(WaitForCheckpoint{Index: 1, ElapsedSec: 0, SliceSec: 0, Messages: msgs})
 		}
@@ -313,7 +313,7 @@ func WaitForMailboxSlices(
 		}
 
 		index++
-		msgs, cancelled := waitMailboxOnce(ctx, sessionID, slice)
+		msgs, cancelled := waitMailboxOnce(ctx, userID, slice)
 		elapsed := time.Since(start)
 
 		if len(msgs) > 0 {
@@ -354,22 +354,22 @@ func WaitForMailboxSlices(
 }
 
 // waitMailboxOnce 注册一个等待者并最多等 d；返回消息与被取消标记。
-func waitMailboxOnce(ctx context.Context, sessionID string, d time.Duration) ([]MailboxMessage, bool) {
-	if PendingCount(sessionID) > 0 {
-		return ReadMailbox(sessionID), false
+func waitMailboxOnce(ctx context.Context, userID string, d time.Duration) ([]MailboxMessage, bool) {
+	if PendingCount(userID) > 0 {
+		return ReadMailbox(userID), false
 	}
 
 	ch := make(chan []MailboxMessage, 1)
 	mailboxMu.Lock()
-	waiters[sessionID] = append(waiters[sessionID], ch)
+	waiters[userID] = append(waiters[userID], ch)
 	mailboxMu.Unlock()
 
 	remove := func() {
 		mailboxMu.Lock()
-		list := waiters[sessionID]
+		list := waiters[userID]
 		for i, c := range list {
 			if c == ch {
-				waiters[sessionID] = append(list[:i], list[i+1:]...)
+				waiters[userID] = append(list[:i], list[i+1:]...)
 				break
 			}
 		}
@@ -388,23 +388,23 @@ func waitMailboxOnce(ctx context.Context, sessionID string, d time.Duration) ([]
 	case <-timer.C:
 		// 定时器可能比消息晚到，兜底再读一次信箱，避免丢消息。
 		remove()
-		if PendingCount(sessionID) > 0 {
-			return ReadMailbox(sessionID), false
+		if PendingCount(userID) > 0 {
+			return ReadMailbox(userID), false
 		}
 		return nil, false
 	}
 }
 
 // WaitForMailbox 阻塞等待信箱消息，超时返回空数组
-func WaitForMailbox(sessionID string, timeout time.Duration) []MailboxMessage {
+func WaitForMailbox(userID string, timeout time.Duration) []MailboxMessage {
 	// 已有待处理消息立即返回
-	if PendingCount(sessionID) > 0 {
-		return ReadMailbox(sessionID)
+	if PendingCount(userID) > 0 {
+		return ReadMailbox(userID)
 	}
 
 	ch := make(chan []MailboxMessage, 1)
 	mailboxMu.Lock()
-	waiters[sessionID] = append(waiters[sessionID], ch)
+	waiters[userID] = append(waiters[userID], ch)
 	mailboxMu.Unlock()
 
 	select {
@@ -413,15 +413,15 @@ func WaitForMailbox(sessionID string, timeout time.Duration) []MailboxMessage {
 	case <-time.After(timeout):
 		// 移除等待者
 		mailboxMu.Lock()
-		list := waiters[sessionID]
+		list := waiters[userID]
 		for i, c := range list {
 			if c == ch {
-				waiters[sessionID] = append(list[:i], list[i+1:]...)
+				waiters[userID] = append(list[:i], list[i+1:]...)
 				break
 			}
 		}
 		mailboxMu.Unlock()
-		fmt.Printf("[Mailbox] 等待超时: %s (%v)\n", sessionID, timeout)
+		fmt.Printf("[Mailbox] 等待超时: %s (%v)\n", userID, timeout)
 		return []MailboxMessage{}
 	}
 }

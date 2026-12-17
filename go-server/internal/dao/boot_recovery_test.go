@@ -10,10 +10,7 @@ import (
 func TestBootRecovery_ReuseAcrossRestart(t *testing.T) {
 	resetLogs(t)
 
-	const sess = "sess-boot-recovery"
-	if err := CreateSession(sess); err != nil {
-		t.Fatalf("create session: %v", err)
-	}
+	const sess = "default" // 去 session：统一使用默认用户归属
 
 	userContent := "recovery task"
 	userID, err := CreateMessage(sess, "user", &userContent)
@@ -67,10 +64,7 @@ func TestBootRecovery_ReuseAcrossRestart(t *testing.T) {
 func TestBootRecovery_StoppedWhenAbandoned(t *testing.T) {
 	resetLogs(t)
 
-	const sess = "sess-boot-abandoned"
-	if err := CreateSession(sess); err != nil {
-		t.Fatalf("create session: %v", err)
-	}
+	const sess = "default" // 去 session：统一默认用户归属
 
 	userContent := "abandoned task"
 	userID, err := CreateMessage(sess, "user", &userContent)

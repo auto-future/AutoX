@@ -294,7 +294,12 @@ type SessionMessage struct {
 // GetSessionMessages 获取会话的所有消息
 func GetSessionMessages() ([]SessionMessage, error) {
 	d := db.MustGet()
-	rows, err := d.Query(`SELECT id, role, content, created_at FROM chat_messages WHERE user_id = 'default' ORDER BY id ASC`)
+	rows, err := d.Query(`SELECT id, role, content, created_at FROM chat_messages WHERE user_id = 'default'
+		UNION ALL
+		SELECT id, 'assistant', content, created_at FROM assistant_messages
+		WHERE (user_id = 'default' OR user_id IS NULL OR user_id = '')
+		  AND id NOT IN (SELECT id FROM chat_messages WHERE user_id = 'default' AND role = 'assistant')
+		ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1411,7 +1416,9 @@ type UserTaskItem struct {
 	MessageID        int64  `json:"messageId"`
 	UserContent      string `json:"userContent"`
 	AssistantContent string `json:"assistantContent"`
+	AssistantMessageID int64 `json:"assistantMessageId,omitempty"` // 该用户消息对应最新一条助手消息 ID（用于加载执行步骤）
 	RoundCount       int    `json:"roundCount"`
+	State            string `json:"state,omitempty"` // 消息状态：waiting/evaluating/running/done/failed
 	Project          string `json:"project"`
 	Remark           string `json:"remark"`
 	CreatedAt        string `json:"createdAt"`
@@ -1423,22 +1430,28 @@ type UserTaskItem struct {
 func ListUserTasks(userID string) ([]UserTaskItem, error) {
 	d := db.MustGet()
 	uid := userID
-	if uid == "" {
-		uid = "default"
-	}
-	rows, err := d.Query(`SELECT
+	// 空串或 "*" 表示返回全部用户的任务（去 session 后按任务维度，不限定某用户）
+	query := `SELECT
 			m.id AS message_id,
 			m.content AS user_content,
 			m.created_at AS created_at,
-			(SELECT a.content FROM chat_messages a
-				WHERE a.parent_id = m.id AND a.role = 'assistant'
+			(SELECT a.content FROM assistant_messages a
+				WHERE a.user_message_id = m.id
 				ORDER BY a.id ASC LIMIT 1) AS assistant_content,
-			(SELECT COUNT(*) FROM execution_logs l WHERE l.message_id = m.id) AS round_count,
+			(SELECT COUNT(*) FROM execution_logs l
+				WHERE l.message_id IN (SELECT id FROM assistant_messages WHERE user_message_id = m.id)) AS round_count,
+			m.state AS state,
 			COALESCE(m.project, '') AS project,
 			COALESCE(m.remark, '') AS remark
 		FROM chat_messages m
-		WHERE m.user_id = ? AND m.role = 'user' AND m.content != ''
-		ORDER BY m.id DESC`, uid)
+		WHERE m.role = 'user' AND m.content != ''`
+	var args []any
+	if uid != "" && uid != "*" {
+		query += ` AND m.user_id = ?`
+		args = append(args, uid)
+	}
+	query += ` ORDER BY m.id DESC`
+	rows, err := d.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1449,8 +1462,9 @@ func ListUserTasks(userID string) ([]UserTaskItem, error) {
 		var it UserTaskItem
 		var assistantContent sql.NullString
 		var roundCount sql.NullInt64
+		var state sql.NullString
 		if err := rows.Scan(&it.MessageID, &it.UserContent, &it.CreatedAt,
-			&assistantContent, &roundCount, &it.Project, &it.Remark); err != nil {
+			&assistantContent, &roundCount, &state, &it.Project, &it.Remark); err != nil {
 			return nil, err
 		}
 		if assistantContent.Valid {
@@ -1459,11 +1473,41 @@ func ListUserTasks(userID string) ([]UserTaskItem, error) {
 		if roundCount.Valid {
 			it.RoundCount = int(roundCount.Int64)
 		}
+		if state.Valid {
+			it.State = state.String
+		}
+		// 绑定最新助手消息 ID（兼容 assistant_messages 独立表 与 chat_messages(parent_id) 两种结构）
+		it.AssistantMessageID = latestAssistantID(it.MessageID)
 		out = append(out, it)
 	}
 	return out, rows.Err()
 }
-
+// latestAssistantID 返回某用户消息对应的最新一条助手消息 ID。
+// 兼容两种数据结构：
+//   - 新结构：助手消息存独立表 assistant_messages（user_message_id 关联）
+//   - 旧结构：助手消息存 chat_messages（role='assistant' 且 parent_id=用户消息id）
+func latestAssistantID(userMsgID int64) int64 {
+	d := db.MustGet()
+	// 尝试独立表 assistant_messages
+	var amID int64
+	err := d.QueryRow(`SELECT id FROM assistant_messages WHERE user_message_id = ? ORDER BY id DESC LIMIT 1`, userMsgID).Scan(&amID)
+	if err == nil {
+		return amID
+	}
+	// 回退1：chat_messages 中 role='assistant' 且 parent_id=userMsgID 的最新一条
+	var cmID int64
+	err = d.QueryRow(`SELECT id FROM chat_messages WHERE role = 'assistant' AND parent_id = ? ORDER BY id DESC LIMIT 1`, userMsgID).Scan(&cmID)
+	if err == nil {
+		return cmID
+	}
+	// 回退2：旧数据无 parent_id 关联，按 id 顺序找该用户消息之后最近的 assistant 消息
+	// （与 GetRecentHistory 保持一致），确保历史任务也能拿到步骤锚点。
+	err = d.QueryRow(`SELECT id FROM chat_messages WHERE user_id = 'default' AND role = 'assistant' AND id > ? ORDER BY id ASC LIMIT 1`, userMsgID).Scan(&cmID)
+	if err == nil {
+		return cmID
+	}
+	return 0
+}
 // GetTaskDetail 按任务（用户消息）ID 获取单条任务的完整详情。
 // 彻底去 session 概念：按 message_id 精确定位，不依赖任何会话。
 func GetTaskDetail(messageID int64) (*SessionDetail, error) {
@@ -1493,12 +1537,16 @@ func GetTaskDetail(messageID int64) (*SessionDetail, error) {
 		m.Remark = remark.String
 	}
 
-	// 2. 该任务的全部助手消息（独立表 assistant_messages + chat_messages 回退）
+	// 2. 该任务的全部助手消息（独立表 assistant_messages，旧库回退 chat_messages(parent_id)）
 	assistantIDs := []int64{}
 	assistantSiblingIDs := []int64{}
 	rows, err := d.Query(`SELECT id, user_message_id FROM assistant_messages WHERE user_message_id = ? ORDER BY id ASC`, messageID)
 	if err != nil {
-		return nil, err
+		// 旧库无 assistant_messages 表（助手消息仍存 chat_messages，parent_id 关联）：回退查询
+		rows, err = d.Query(`SELECT id, parent_id FROM chat_messages WHERE role = 'assistant' AND parent_id = ? ORDER BY id ASC`, messageID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for rows.Next() {
 		var id, umID int64

@@ -39,13 +39,13 @@ func queueUploadRoot() string {
 
 // sanitizeSessionDir 把会话 ID 转成安全目录名（避免路径穿越与非法字符）。
 // 会话 ID 通常是 "session-1794…" 这类，正常不会触发替换，这里只做兜底。
-func sanitizeSessionDir(sessionID string) string {
-	if sessionID == "" {
-		sessionID = "_default"
+func sanitizeSessionDir(userID string) string {
+	if userID == "" {
+		userID = "_default"
 	}
 	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "*", "_",
 		"?", "_", "\"", "_", "<", "_", ">", "_", "|", "_", " ", "_")
-	s := replacer.Replace(sessionID)
+	s := replacer.Replace(userID)
 	if s == "" || s == "." || s == ".." {
 		s = "_default"
 	}
@@ -80,11 +80,11 @@ func extFromNameOrMime(name, mimeType string) string {
 //   - 若 URL 已非空且文件存在 → 认为已落盘，跳过（幂等）
 //   - 若 Content 非空 → 解码（图片按 base64，文本按原样）后写入磁盘
 //   - 落盘后清空 Content，只保留 URL，避免队列 JSON 膨胀
-func PersistQueueAttachments(sessionID string, atts []dao.QueueAttachment) error {
+func PersistQueueAttachments(userID string, atts []dao.QueueAttachment) error {
 	if len(atts) == 0 {
 		return nil
 	}
-	dir := filepath.Join(queueUploadRoot(), sanitizeSessionDir(sessionID))
+	dir := filepath.Join(queueUploadRoot(), sanitizeSessionDir(userID))
 
 	for i := range atts {
 		a := &atts[i]
@@ -148,13 +148,13 @@ func PersistQueueAttachments(sessionID string, atts []dao.QueueAttachment) error
 //
 // 优先级：URL（磁盘文件）> Content（内存/base64）。
 // 任一附件无法还原时**跳过该附件**而不是整体失败——避免一个坏附件让整个任务跑不起来。
-func LoadQueueAttachments(sessionID string, rawJSON string) []ChatAttachment {
+func LoadQueueAttachments(userID string, rawJSON string) []ChatAttachment {
 	if strings.TrimSpace(rawJSON) == "" {
 		return nil
 	}
 	var atts []dao.QueueAttachment
 	if err := json.Unmarshal([]byte(rawJSON), &atts); err != nil {
-		fmt.Printf("[QueueAttachment] ✗ 解析队列附件失败 session=%s: %v\n", sessionID, err)
+		fmt.Printf("[QueueAttachment] ✗ 解析队列附件失败 session=%s: %v\n", userID, err)
 		return nil
 	}
 	if len(atts) == 0 {
@@ -199,7 +199,7 @@ func LoadQueueAttachments(sessionID string, rawJSON string) []ChatAttachment {
 		}
 	}
 	if len(out) > 0 {
-		fmt.Printf("[QueueAttachment] ✓ 还原 %d 个附件（共 %d 条记录）session=%s\n", len(out), len(atts), sessionID)
+		fmt.Printf("[QueueAttachment] ✓ 还原 %d 个附件（共 %d 条记录）session=%s\n", len(out), len(atts), userID)
 	}
 	return out
 }

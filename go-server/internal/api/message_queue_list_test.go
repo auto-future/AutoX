@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestHandleMessageQueueList_NoSession 缺少 sessionId 时应返回 400
+// TestHandleMessageQueueList_NoSession 缺少 userId 时应返回 400
 
 func TestHandleMessageQueueList_NoSession(t *testing.T) {
 	req := httptest.NewRequest("GET", "/api/message-queue", nil)
@@ -19,7 +19,7 @@ func TestHandleMessageQueueList_NoSession(t *testing.T) {
 
 // TestHandleMessageQueueList_EmptySession 未知会话应返回空数组且不 panic
 func TestHandleMessageQueueList_EmptySession(t *testing.T) {
-	req := httptest.NewRequest("GET", "/api/message-queue?sessionId=__no_such_session__", nil)
+	req := httptest.NewRequest("GET", "/api/message-queue?userId=__no_such_session__", nil)
 	rw := httptest.NewRecorder()
 	handleMessageQueueList(rw, req)
 	if rw.Code != 200 {

@@ -36,7 +36,7 @@ type ChatParams struct {
 	Model       string
 	UseMCP      bool
 	GeneralMode bool
-	SessionID   string
+	UserID   string
 	MessageID   int64 // 可选：指定已有的消息 ID（作为任务标识）
 }
 
@@ -158,7 +158,7 @@ func clipRunes(s string, max int) string {
 //
 // 只注入最近 limit 条对话，且对每条的用户输入与结果做长度截断，
 // 避免历史内容过长浪费 token；更完整的历史可通过 searchMemory(scope: chat) 检索。
-func buildRecentHistory(sessionID string, limit int) string {
+func buildRecentHistory(userID string, limit int) string {
 	entries := dao.GetRecentHistory(limit)
 	if len(entries) == 0 {
 		return ""
@@ -218,7 +218,7 @@ func buildMessages(messages []ChatMessage, attachments []ChatAttachment, systemP
 // 当识别到完整的 step 块时，立即执行工具调用，无需等待 LLM 全部输出完毕。
 // 非 step 的文本内容作为思考（think）事件实时推送。
 func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, tools []ToolSpec,
-	emit func(StreamEvent), sessionID string, assistantMessageID *int64, recentHistory string, messageID int64) []ChatMessage {
+	emit func(StreamEvent), userID string, assistantMessageID *int64, recentHistory string, messageID int64) []ChatMessage {
 
 	working := append([]ChatMessage{}, messages...)
 	round := 0
@@ -243,17 +243,17 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 	// 创建信箱。
 	//
 	// v2 关键修复：信箱必须是「任务粒度」而不是「会话粒度」。
-	// v1 用 mboxID = sessionID，导致同一会话内多个任务共享同一个信箱：
+	// v1 用 mboxID = userID，导致同一会话内多个任务共享同一个信箱：
 	// 用户发给任务 B 的补充消息，可能被任务 A 的等待循环先取走，
 	// 表现就是「发送多个任务后 messageId 匹配错误」。
 	// 改成按 messageID 隔离后，每个任务的补充只会被它自己消费。
-	mboxID := mailboxIDFor(messageID, sessionID)
-	mboxID = RegisterTaskMailbox(mboxID, sessionID)
+	mboxID := mailboxIDFor(messageID, userID)
+	mboxID = RegisterTaskMailbox(mboxID, userID)
 	defer ReleaseTaskMailbox(mboxID)
 
 	persist := func(ev AgentEvent) {
-		if sessionID == "" || assistantMessageID == nil {
-			fmt.Printf("[Agent] ⚠ persist skipped: sessionID=%q, assistantMessageID=%v (event=%s)\n", sessionID, assistantMessageID, ev.Type)
+		if userID == "" || assistantMessageID == nil {
+			fmt.Printf("[Agent] ⚠ persist skipped: userID=%q, assistantMessageID=%v (event=%s)\n", userID, assistantMessageID, ev.Type)
 			return
 		}
 		// tool_result 事件的 Result 字段携带的是「摘要」，原始全文在 ToolResult.Raw。
@@ -387,16 +387,14 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			return "[finish_task] 任务已结束，请输出最终回答。", true, ""
 		}
 
-		// ── wait_for：切片等待 + 检查点，尽量缩短单次阻塞时间 ──
+		// ── wait_for：分段休眠 + 检查点，仅按指定时长等待 ──
 		if funcName == "wait_for" {
 			reason, _ := funcArgs["reason"].(string)
 			if reason == "" {
-				reason = "等待异步任务"
+				reason = "等待指定时长"
 			}
 
 			// timeout 单位：秒。默认 15 秒，单次最多 30 秒，最小 1 秒。
-			// 刻意压小：等待由「一次长阻塞」改为「多次短等待 + 检查点」，
-			// 便于及时感知消息、及时响应任务取消，也避免上下文长时间不刷新。
 			totalSec := int(DefaultWaitTotal / time.Second)
 			if v, ok := funcArgs["timeout"].(float64); ok && v > 0 {
 				totalSec = int(v)
@@ -409,7 +407,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			}
 			totalTimeout := time.Duration(totalSec) * time.Second
 
-			fmt.Printf("[Agent] ⏰ 等待: %s (上限 %ds, 分片 %v, 信箱: %s)\n", reason, totalSec, DefaultWaitSlice, mboxID)
+			fmt.Printf("[Agent] ⏰ 等待: %s (上限 %ds, 分片 %v)\n", reason, totalSec, DefaultWaitSlice)
 
 			// 检查点进度只推事件、不落库：前端会把同一 tool 的 observation
 			// 覆盖进同一张 action 卡片，因此不会污染对话也不会膨胀执行日志。
@@ -423,29 +421,33 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 
 			pushProgress(fmt.Sprintf("检查点 #0：开始等待（%s），上限 %ds，每 %v 检查一次…", reason, totalSec, DefaultWaitSlice))
 
-			msgs := WaitTaskSlices(ctx, mboxID, totalTimeout, DefaultWaitSlice, func(cp TaskWaitCheckpoint) {
-
-				// 终态（收到消息/取消/超时）由下方统一汇报，这里只推进度。
-				if len(cp.Messages) > 0 || cp.Cancelled || cp.TimedOut {
-					return
+			// 分段休眠，每片结束后上报检查点进度。
+			start := time.Now()
+			index := 0
+			for {
+				remaining := totalTimeout - time.Since(start)
+				if remaining <= 0 {
+					break
 				}
-				pushProgress(fmt.Sprintf("检查点 #%d：已等待 %.0fs / %ds，暂无通知…", cp.Index, cp.ElapsedSec, totalSec))
-			})
-
-			var result string
-			switch {
-			case len(msgs) > 0:
-				var b strings.Builder
-				fmt.Fprintf(&b, "等待结束，收到 %d 条通知：\n\n", len(msgs))
-				for _, m := range msgs {
-					fmt.Fprintf(&b, "[%s] %s\n\n", m.Source, m.Content)
+				slice := DefaultWaitSlice
+				if slice > remaining {
+					slice = remaining
 				}
-				result = b.String()
-			case ctx.Err() != nil:
-				result = "任务已取消，wait_for 提前结束。"
-			default:
-				result = fmt.Sprintf("等待上限已到（%d秒），未收到任何异步通知。建议继续执行其他步骤，或稍后再调用一次 wait_for（单次最多 %d 秒）。", totalSec, totalSec)
+				index++
+
+				select {
+				case <-ctx.Done():
+					pushProgress(fmt.Sprintf("检查点 #%d：任务已取消，wait_for 提前结束。", index))
+					result := "任务已取消，wait_for 提前结束。"
+					emitAgent(AgentEvent{Type: "observation", Round: r, Tool: "wait_for", Result: result})
+					return "[wait_for] " + result, false, ""
+				case <-time.After(slice):
+					elapsed := time.Since(start).Seconds()
+					pushProgress(fmt.Sprintf("检查点 #%d：已等待 %.0fs / %ds…", index, elapsed, totalSec))
+				}
 			}
+
+			result := fmt.Sprintf("等待完成（%d秒）。", totalSec)
 			emitAgent(AgentEvent{Type: "observation", Round: r, Tool: "wait_for", Result: result})
 			return "[wait_for] " + result, false, ""
 		}
@@ -461,7 +463,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		}
 
 		// 执行工具
-		result, err := callTool(funcName, funcArgs, sessionID, assistantMessageID)
+		result, err := callTool(funcName, funcArgs, userID, assistantMessageID)
 
 		// ── tool_result：对工具结果做结构化识别（关键词/状态/文件/操作类型/是否存储）──
 		// 识别结果以独立 step 形式写入 execution_logs 并推送给前端；
@@ -774,7 +776,7 @@ func coreToolDescription(name string, args map[string]any) string {
 	case "wait_for":
 		r := str("reason")
 		if r == "" {
-			r = "等待异步结果"
+			r = "等待指定时长"
 		}
 		return "等待：" + r
 	case "finish_task":
@@ -784,10 +786,10 @@ func coreToolDescription(name string, args map[string]any) string {
 }
 
 // callTool 调用工具（由 tools 包注入，避免循环依赖）
-var callTool func(name string, args map[string]any, sessionID string, messageID *int64) (string, error)
+var callTool func(name string, args map[string]any, userID string, messageID *int64) (string, error)
 
 // SetToolCaller 注入工具调用实现
-func SetToolCaller(fn func(name string, args map[string]any, sessionID string, messageID *int64) (string, error)) {
+func SetToolCaller(fn func(name string, args map[string]any, userID string, messageID *int64) (string, error)) {
 	callTool = fn
 }
 
@@ -836,7 +838,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	}
 
 	systemPrompt := buildSystemPrompt()
-	recentHistory := buildRecentHistory(params.SessionID, MaxRecentHistoryEntries)
+	recentHistory := buildRecentHistory(params.UserID, MaxRecentHistoryEntries)
 	if recentHistory != "" {
 		systemPrompt += recentHistory
 		fmt.Printf("[Chat Stream] ✓ 已注入最近 %d 次对话历史到系统提示词\n", strings.Count(recentHistory, "### 对话"))
@@ -853,7 +855,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		fmt.Printf("[Chat Stream] ✓ 已注入评估备注到系统提示词 (%d 字符)\n", len([]rune(evalNote)))
 	}
 
-	if messageID > 0 && params.SessionID != "" {
+	if messageID > 0 && params.UserID != "" {
 		prevStepInfo := dao.GetPreviousStepInfo(messageID, 3)
 		if prevStepInfo != "" {
 			systemPrompt += prevStepInfo
@@ -864,8 +866,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	builtMessages := buildMessages(params.Messages, params.Attachments, systemPrompt)
 
 	var assistantMessageID *int64
-	if params.SessionID != "" {
-		dao.EnsureSession(params.SessionID)
+	if params.UserID != "" {
 		emptyContent := ""
 		var id int64
 		var err error
@@ -880,15 +881,15 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		}
 		if id == 0 {
 			if messageID > 0 {
-				id, err = dao.CreateMessageWithParent(params.SessionID, "assistant", &emptyContent, messageID)
+				id, err = dao.CreateMessageWithParent(params.UserID, "assistant", &emptyContent, messageID)
 				if err != nil {
 					// 兜底：外键约束（parent 消息不存在）等导致带父消息创建失败时，降级为无父消息创建，
 					// 避免 assistantMessageID 为 nil 导致后续所有步骤静默丢失。
 					fmt.Printf("[Chat Stream] ⚠ 带父消息创建助手消息失败（parent=%d）: %v，降级为无父消息创建\n", messageID, err)
-					id, err = dao.CreateMessage(params.SessionID, "assistant", &emptyContent)
+					id, err = dao.CreateMessage(params.UserID, "assistant", &emptyContent)
 				}
 			} else {
-				id, err = dao.CreateMessage(params.SessionID, "assistant", &emptyContent)
+				id, err = dao.CreateMessage(params.UserID, "assistant", &emptyContent)
 			}
 		}
 		if err == nil {
@@ -901,7 +902,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		} else {
 			// 连无父消息都无法创建：属于严重错误，必须让调用方感知（任务会被标记为 failed 并可重试），
 			// 而不是继续执行导致步骤全部丢失、任务完成后前端一片空白。
-			fmt.Printf("[Chat Stream] ✗ 创建助手消息失败: sessionID=%s, err=%v\n", params.SessionID, err)
+			fmt.Printf("[Chat Stream] ✗ 创建助手消息失败: userID=%s, err=%v\n", params.UserID, err)
 			return nil, fmt.Errorf("创建助手消息失败（步骤将无法落库）: %w", err)
 		}
 	}
@@ -949,7 +950,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	if assistantMessageID != nil {
 		liveMsgID = *assistantMessageID
 	}
-	RegisterLiveTask(params.SessionID, liveMsgID, taskCancel)
+	RegisterLiveTask(params.UserID, liveMsgID, taskCancel)
 	if messageID > 0 {
 		RegisterLiveTaskByID(fmt.Sprintf("%d", messageID), liveMsgID, taskCancel)
 		tm.StartTask(messageID, taskCancel)
@@ -958,7 +959,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	go func() {
 		defer close(out)
 		defer func() {
-			FinishLiveTask(params.SessionID)
+			FinishLiveTask(params.UserID)
 			if messageID > 0 {
 				FinishLiveTaskByID(fmt.Sprintf("%d", messageID))
 			}
@@ -966,8 +967,8 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 			if messageID > 0 {
 				tm.CompleteTask(messageID, 0)
 			}
-			if params.SessionID != "" {
-				sid := params.SessionID
+			if params.UserID != "" {
+				sid := params.UserID
 				time.AfterFunc(10*time.Minute, func() { RemoveLiveTask(sid) })
 			}
 			if messageID > 0 {
@@ -977,7 +978,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		}()
 
 		emit := func(ev StreamEvent) {
-			PushLiveEvent(params.SessionID, ev)
+			PushLiveEvent(params.UserID, ev)
 			if messageID > 0 {
 				PushLiveEventByID(fmt.Sprintf("%d", messageID), ev)
 			}
@@ -1000,7 +1001,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 					fmt.Printf("[Chat Stream] ✓ final_text received: msgID=%v, contentLen=%d\n", assistantMessageID, len(ev.Data.Content))
 				}
 				emit(ev)
-			}, params.SessionID, assistantMessageID, recentHistory, messageID)
+			}, params.UserID, assistantMessageID, recentHistory, messageID)
 		}
 
 		// 智能体循环被停止后，不能再进入最终回答生成阶段，否则停止按钮只会中断 agent，

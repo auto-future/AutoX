@@ -17,7 +17,7 @@ import (
 //
 //	page        页码（默认 1）
 //	pageSize    每页条数（默认 50，最大 500）
-//	sessionId   会话 ID（精确匹配）
+//	userId   会话 ID（精确匹配）
 //	messageId   消息 ID（精确匹配）
 //	eventType   事件类型（精确匹配）
 //	toolName    工具名（模糊匹配）
@@ -41,7 +41,7 @@ func handleExecutionLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params := dao.ExecutionLogQuery{
-		SessionID: queryStr(r, "sessionId"),
+		UserID: queryStr(r, "userId"),
 		EventType: queryStr(r, "eventType"),
 		ToolName:  queryStr(r, "toolName"),
 		Keyword:   queryStr(r, "keyword"),
@@ -77,7 +77,7 @@ func handleExecutionLogs(w http.ResponseWriter, r *http.Request) {
 //	GET 运行日志统计（事件类型分布、工具调用排行、错误数等）
 func handleExecutionLogsStats(w http.ResponseWriter, r *http.Request) {
 	params := dao.ExecutionLogQuery{
-		SessionID: queryStr(r, "sessionId"),
+		UserID: queryStr(r, "userId"),
 		EventType: queryStr(r, "eventType"),
 		ToolName:  queryStr(r, "toolName"),
 		Keyword:   queryStr(r, "keyword"),

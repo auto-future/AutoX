@@ -49,7 +49,7 @@ type ChangeLogParams struct {
 	RelativePath   string
 	ChangeType     string
 	Description    string
-	SessionID      string
+	UserID      string
 	MessageID      *int64
 	ExecutionLogID *int64
 	Operator       string
@@ -72,11 +72,11 @@ func CreateChangeLog(p ChangeLogParams) (int64, error) {
 	}
 	res, err := d.Exec(`INSERT INTO change_logs
 		(file_path, file_name, file_type, relative_path,
-		 change_type, description, session_id, message_id, execution_log_id, operator, operator_name)
+		 change_type, description, user_id, message_id, execution_log_id, operator, operator_name)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.FilePath, p.FileName, fileType, p.RelativePath,
 		p.ChangeType, p.Description,
-		nullIfEmpty(p.SessionID), p.MessageID, p.ExecutionLogID,
+		nullIfEmpty(p.UserID), p.MessageID, p.ExecutionLogID,
 		op, nullIfEmpty(p.OperatorName))
 	if err != nil {
 		return 0, err
@@ -106,7 +106,7 @@ type ChangeLogItem struct {
 	RelativePath string `json:"relativePath"`
 	ChangeType   string `json:"changeType"`
 	Description  string `json:"description"`
-	SessionID    any    `json:"sessionId"`
+	UserID    any    `json:"userId"`
 	MessageID    any    `json:"messageId"`
 	Operator     string `json:"operator"`
 	OperatorName any    `json:"operatorName"`
@@ -117,7 +117,7 @@ type ChangeLogItem struct {
 type ChangeLogQuery struct {
 	FileType   string
 	ChangeType string
-	SessionID  string
+	UserID  string
 	StartTime  string
 	EndTime    string
 	Limit      int
@@ -137,9 +137,9 @@ func ListChangeLogs(q ChangeLogQuery) ([]ChangeLogItem, error) {
 		conds = append(conds, "change_type = ?")
 		args = append(args, q.ChangeType)
 	}
-	if q.SessionID != "" {
-		conds = append(conds, "session_id = ?")
-		args = append(args, q.SessionID)
+	if q.UserID != "" {
+		conds = append(conds, "user_id = ?")
+		args = append(args, q.UserID)
 	}
 	if q.StartTime != "" {
 		conds = append(conds, "created_at >= ?")
@@ -160,7 +160,7 @@ func ListChangeLogs(q ChangeLogQuery) ([]ChangeLogItem, error) {
 	args = append(args, limit, q.Offset)
 
 	rows, err := d.Query(`SELECT id, file_name, file_type, relative_path,
-		change_type, description, session_id, message_id, operator, operator_name, created_at
+		change_type, description, user_id, message_id, operator, operator_name, created_at
 		FROM change_logs `+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
@@ -170,14 +170,14 @@ func ListChangeLogs(q ChangeLogQuery) ([]ChangeLogItem, error) {
 	out := []ChangeLogItem{}
 	for rows.Next() {
 		var it ChangeLogItem
-		var sessionID, operatorName sql.NullString
+		var userID, operatorName sql.NullString
 		var messageID sql.NullInt64
 		if err := rows.Scan(&it.ID, &it.FileName, &it.FileType, &it.RelativePath,
 			&it.ChangeType, &it.Description,
-			&sessionID, &messageID, &it.Operator, &operatorName, &it.CreatedAt); err != nil {
+			&userID, &messageID, &it.Operator, &operatorName, &it.CreatedAt); err != nil {
 			return nil, err
 		}
-		it.SessionID = nullStr(sessionID)
+		it.UserID = nullStr(userID)
 		it.OperatorName = nullStr(operatorName)
 		if messageID.Valid {
 			it.MessageID = messageID.Int64
@@ -196,7 +196,7 @@ type ChangeLogDetail struct {
 	RelativePath   string `json:"relativePath"`
 	ChangeType     string `json:"changeType"`
 	Description    string `json:"description"`
-	SessionID      any    `json:"sessionId"`
+	UserID      any    `json:"userId"`
 	MessageID      any    `json:"messageId"`
 	ExecutionLogID any    `json:"executionLogId"`
 	CreatedAt      string `json:"createdAt"`
@@ -208,24 +208,24 @@ type ChangeLogDetail struct {
 func GetChangeLogDetail(id int64) (*ChangeLogDetail, error) {
 	d := dbGet()
 	var it ChangeLogDetail
-	var sessionID, oldCode, newCode sql.NullString
+	var userID, oldCode, newCode sql.NullString
 	var messageID, executionLogID sql.NullInt64
 	err := d.QueryRow(`SELECT cl.id, cl.file_path, cl.file_name, cl.file_type, cl.relative_path,
 		cl.change_type, cl.description,
-		cl.session_id, cl.message_id, cl.execution_log_id, cl.created_at,
+		cl.user_id, cl.message_id, cl.execution_log_id, cl.created_at,
 		clc.old_code, clc.new_code
 		FROM change_logs cl
 		LEFT JOIN change_log_contents clc ON cl.id = clc.change_log_id
 		WHERE cl.id = ?`, id).Scan(&it.ID, &it.FilePath, &it.FileName, &it.FileType, &it.RelativePath,
 		&it.ChangeType, &it.Description,
-		&sessionID, &messageID, &executionLogID, &it.CreatedAt, &oldCode, &newCode)
+		&userID, &messageID, &executionLogID, &it.CreatedAt, &oldCode, &newCode)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	it.SessionID = nullStr(sessionID)
+	it.UserID = nullStr(userID)
 	it.OldCode = nullStr(oldCode)
 	it.NewCode = nullStr(newCode)
 	if messageID.Valid {

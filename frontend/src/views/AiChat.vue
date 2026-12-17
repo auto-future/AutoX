@@ -60,7 +60,7 @@
         />
 
         <!-- 对话记录：宽度可拖拽 -->
-        <SessionSidebar
+        <TaskSidebar
           :style="{ width: sidebarWidth + 'px' }"
           :user-messages="userMessages"
           :all-user-messages="allUserMessages"
@@ -185,12 +185,12 @@ import WorkspacePanel from '@/components/chat/WorkspacePanel.vue'
 import FilePreviewModal from '@/components/chat/FilePreviewModal.vue'
 import CodeEditorPanel from '@/components/chat/CodeEditorPanel.vue'
 import ToolStatsModal from '@/components/chat/ToolStatsModal.vue'
-import SessionSidebar from '@/components/chat/SessionSidebar.vue'
+import TaskSidebar from '@/components/chat/TaskSidebar.vue'
 import ChatMessageList from '@/components/chat/ChatMessageList.vue'
 import ChatInputArea from '@/components/chat/ChatInputArea.vue'
 import ResizeHandle from '@/components/chat/ResizeHandle.vue'
 import { useWorkspace } from '@/composables/useWorkspace'
-import { useChatSession } from '@/composables/useChatSession'
+import { useChatTask } from '@/composables/useChatTask'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { message } from 'ant-design-vue'
 
@@ -285,7 +285,7 @@ const {
   isEventExpanded,
   toggleEventExpand,
   initChat,
-} = useChatSession()
+} = useChatTask()
 
 void displayMessages
 
@@ -461,7 +461,7 @@ function scrollEditorStepsToBottom() {
 /**
  * 编辑器右侧的精简步骤列表。
  *
- * 数据源完全来自 useChatSession 的 selectedSteps —— 「实时步骤还是历史步骤」
+ * 数据源完全来自 useChatTask 的 selectedSteps —— 「实时步骤还是历史步骤」
  * 的判定收敛在数据层（依据是：选中的用户消息是否正是当前活跃的运行中任务）。
  *
  * 【原实现的两个缺陷，已在此一并消除】

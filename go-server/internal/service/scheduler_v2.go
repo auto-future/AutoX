@@ -273,7 +273,7 @@ func (s *taskSchedulerV2) runItem(item dao.MessageQueueItem) {
 			s.fail(item, "写入依赖失败: "+err.Error())
 			return
 		}
-		PushQueueEvent(item.SessionID, QueueEvent{
+		PushQueueEvent(item.UserID, QueueEvent{
 			Type:       "queue_item_queued",
 			QueueID:    item.ID,
 			MessageID:  item.MessageID,
@@ -287,7 +287,7 @@ func (s *taskSchedulerV2) runItem(item dao.MessageQueueItem) {
 	}
 
 	// 无需排队：登记任务、置 running（全程持锁，保证后评估者必能看见）
-	GetTaskManager().SubmitWithoutEval(item.MessageID, item.SessionID, userInput, project, remark)
+	GetTaskManager().SubmitWithoutEval(item.MessageID, item.UserID, userInput, project, remark)
 	if state != "" {
 		GetTaskManager().SetTaskEvaluation(item.MessageID, evalText)
 	}
@@ -298,7 +298,7 @@ func (s *taskSchedulerV2) runItem(item dao.MessageQueueItem) {
 		s.fail(item, "置 running 失败: "+err.Error())
 		return
 	}
-	PushQueueEvent(item.SessionID, QueueEvent{
+	PushQueueEvent(item.UserID, QueueEvent{
 		Type:       "queue_item_running",
 		QueueID:    item.ID,
 		MessageID:  item.MessageID,
@@ -338,10 +338,10 @@ func (s *taskSchedulerV2) resumeItem(item dao.MessageQueueItem) {
 		remark = summarizeRemark(userInput)
 	}
 
-	GetTaskManager().SubmitWithoutEval(item.MessageID, item.SessionID, userInput, project, remark)
+	GetTaskManager().SubmitWithoutEval(item.MessageID, item.UserID, userInput, project, remark)
 
 	// 状态本就保持 running，这里广播一次让前端 UI 对齐（SSE 断开重连后也能纠正）。
-	PushQueueEvent(item.SessionID, QueueEvent{
+	PushQueueEvent(item.UserID, QueueEvent{
 		Type:       "queue_item_running",
 		QueueID:    item.ID,
 		MessageID:  item.MessageID,
@@ -367,7 +367,7 @@ func (s *taskSchedulerV2) execute(item dao.MessageQueueItem, userInput string) {
 	// 关键修复：还原队列附件（图片/文件）一并交给 ChatStream。
 	// 否则 ChatParams.Attachments 为空，buildMessages 不会把图片转成 image_url，
 	// 模型就完全看不到用户发送的图片（表现为「发送图片后不读图」）。
-	attachments := LoadQueueAttachments(item.SessionID, item.Attachment)
+	attachments := LoadQueueAttachments(item.UserID, item.Attachment)
 	if len(attachments) > 0 {
 		log.Printf("[SchedulerV2] 任务 %d 还原附件 %d 个（图片将作为多模态输入）", item.MessageID, len(attachments))
 	}
@@ -375,7 +375,7 @@ func (s *taskSchedulerV2) execute(item dao.MessageQueueItem, userInput string) {
 	params := ChatParams{
 		Messages:    []ChatMessage{{Role: "user", Content: userInput}},
 		Attachments: attachments,
-		SessionID:   item.SessionID,
+		UserID:   item.UserID,
 		MessageID:   item.MessageID,
 		UseMCP:      true,
 	}
@@ -403,7 +403,7 @@ func (s *taskSchedulerV2) execute(item dao.MessageQueueItem, userInput string) {
 		if err := dao.UpdateMessageState(item.MessageID, dao.QueueStateDone); err != nil {
 			log.Printf("[SchedulerV2] 置 done 失败 messageID=%d: %v", item.MessageID, err)
 		}
-		PushQueueEvent(item.SessionID, QueueEvent{
+		PushQueueEvent(item.UserID, QueueEvent{
 			Type:      "queue_item_done",
 			QueueID:   item.ID,
 			MessageID: item.MessageID,
@@ -419,7 +419,7 @@ func (s *taskSchedulerV2) execute(item dao.MessageQueueItem, userInput string) {
 // fail 标记任务失败并广播事件。
 func (s *taskSchedulerV2) fail(item dao.MessageQueueItem, reason string) {
 	_ = dao.UpdateMessageState(item.MessageID, dao.QueueStateFailed)
-	PushQueueEvent(item.SessionID, QueueEvent{
+	PushQueueEvent(item.UserID, QueueEvent{
 		Type:      "queue_item_failed",
 		QueueID:   item.ID,
 		MessageID: item.MessageID,
@@ -463,7 +463,7 @@ type evalCandidate struct {
 //   - depID：需要依赖的任务 messageID（0 表示可立即执行）
 //   - evalText/project/remark：展示用文案
 func (s *taskSchedulerV2) evaluate(item dao.MessageQueueItem, userInput string) (stateText string, depID int64, evalText, project, remark string) {
-	candidates := s.collectCandidates(item.SessionID, item.MessageID, item.SortOrder)
+	candidates := s.collectCandidates(item.UserID, item.MessageID, item.SortOrder)
 	project = inferProjectFromText(userInput)
 	if project == "" {
 		project = "未确定"
@@ -592,8 +592,8 @@ func (s *taskSchedulerV2) evaluate(item dao.MessageQueueItem, userInput string) 
 //
 // 这样依赖永远指向“更早”的任务，绝不会出现「后面的任务依赖前面的、前面的又依赖后面的」
 // 这种循环依赖死锁。
-func (s *taskSchedulerV2) collectCandidates(sessionID string, selfID int64, selfSortOrder int) []evalCandidate {
-	items, err := dao.ListQueueItems(sessionID)
+func (s *taskSchedulerV2) collectCandidates(userID string, selfID int64, selfSortOrder int) []evalCandidate {
+	items, err := dao.ListQueueItems(userID)
 	if err != nil {
 		log.Printf("[SchedulerV2] 收集候选失败: %v", err)
 		return nil
@@ -715,7 +715,7 @@ func (s *taskSchedulerV2) callLLMForEval(ctx context.Context, item dao.MessageQu
 		return tm.CallLLMForTask(ctx, t, "evaluation", prompt)
 	}
 	// 任务尚未登记：用临时 Task 只为了 token 统计口径统一
-	tmp := &Task{MessageID: item.MessageID, SessionID: item.SessionID}
+	tmp := &Task{MessageID: item.MessageID, UserID: item.UserID}
 	return tm.CallLLMForTask(ctx, tmp, "evaluation", prompt)
 }
 

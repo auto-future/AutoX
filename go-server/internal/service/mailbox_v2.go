@@ -2,19 +2,19 @@
 //
 // ============================ 为什么要有 v2 ============================
 //
-// v1（mailbox.go）的信箱键是 sessionID，导致同一会话内并行运行的多个任务
+// v1（mailbox.go）的信箱键是 userID，导致同一会话内并行运行的多个任务
 // 共用同一个信箱，出现以下真实故障：
 //
 //  1. 用户发给任务 B 的补充输入，先被任务 A 的 wait_for 抢走 —— 这就是
 //     「发送多个任务后 messageId 匹配错误」的直接原因。
-//  2. 一个任务结束时的 defer DestroyMailbox(sessionID) 会把整个会话的信箱
+//  2. 一个任务结束时的 defer DestroyMailbox(userID) 会把整个会话的信箱
 //     销毁，其它仍在运行的任务的 wait_for 立刻失效。
 //  3. SendToMailbox 在唤醒等待者时，把整批 Pending 同时塞给“所有”等待通道，
 //     同一条消息被多个任务消费（重复），而后到的等待者什么也拿不到（丢失）。
 //
 // v2 的设计原则只有一条：**信箱按任务隔离，消息投递是一次性的**。
 //
-//   - 键（taskKey）由任务唯一标识生成，绝不复用 sessionID。
+//   - 键（taskKey）由任务唯一标识生成，绝不复用 userID。
 //   - 每条消息只投递给一个等待者（take-once 队列语义）。
 //   - 没有等待者时消息留在该任务自己的 pending 中，不丢、不串。
 //   - 注销只影响该任务，引用计数保证同 key 多持有者安全。
@@ -51,7 +51,7 @@ const (
 type TaskMailboxMessage struct {
 	ID        string `json:"id"`
 	TaskKey   string `json:"taskKey"`
-	SessionID string `json:"sessionId"`
+	UserID string `json:"userId"`
 	Source    string `json:"source"`
 	Content   string `json:"content"`
 	Timestamp string `json:"timestamp"`
@@ -61,7 +61,7 @@ type TaskMailboxMessage struct {
 // TaskMailbox 单个任务的信箱。
 type TaskMailbox struct {
 	TaskKey   string `json:"taskKey"`
-	SessionID string `json:"sessionId"`
+	UserID string `json:"userId"`
 	CreatedAt string `json:"createdAt"`
 
 	// 内部状态（受 taskMailboxMu 保护）
@@ -75,7 +75,7 @@ type TaskMailbox struct {
 // TaskMailboxInfo 信箱概要（对外只读视图）。
 type TaskMailboxInfo struct {
 	TaskKey        string `json:"taskKey"`
-	SessionID      string `json:"sessionId"`
+	UserID      string `json:"userId"`
 	CreatedAt      string `json:"createdAt"`
 	PendingCount   int    `json:"pendingCount"`
 	DeliveredCount int    `json:"deliveredCount"`
@@ -108,12 +108,12 @@ func newTaskMessageID() string {
 }
 
 // NewEphemeralTaskKey 为没有消息 ID 的临时任务（普通对话）生成隔离键。
-func NewEphemeralTaskKey(sessionID string) string {
+func NewEphemeralTaskKey(userID string) string {
 	n := taskKeySeq.Add(1)
-	if sessionID == "" {
-		sessionID = "anonymous"
+	if userID == "" {
+		userID = "anonymous"
 	}
-	return fmt.Sprintf("ephemeral:%s:%d:%d", sessionID, time.Now().UnixNano(), n)
+	return fmt.Sprintf("ephemeral:%s:%d:%d", userID, time.Now().UnixNano(), n)
 }
 
 // MessageTaskKey 由用户消息 ID 生成任务标识键。
@@ -129,9 +129,9 @@ func MessageTaskKey(messageID int64) string {
 
 // RegisterTaskMailbox 注册（或复用）一个任务信箱，返回其键。
 // 引用计数 +1：同一任务可能有多处持有（如恢复执行），必须成对 Release。
-func RegisterTaskMailbox(taskKey, sessionID string) string {
+func RegisterTaskMailbox(taskKey, userID string) string {
 	if taskKey == "" {
-		taskKey = NewEphemeralTaskKey(sessionID)
+		taskKey = NewEphemeralTaskKey(userID)
 	}
 	taskMailboxMu.Lock()
 	defer taskMailboxMu.Unlock()
@@ -143,7 +143,7 @@ func RegisterTaskMailbox(taskKey, sessionID string) string {
 	}
 	taskMailboxes[taskKey] = &TaskMailbox{
 		TaskKey:   taskKey,
-		SessionID: sessionID,
+		UserID: userID,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		pending:   []TaskMailboxMessage{},
 		delivered: []TaskMailboxMessage{},
@@ -217,7 +217,7 @@ func ListTaskMailboxes() []TaskMailboxInfo {
 	for _, mb := range taskMailboxes {
 		out = append(out, TaskMailboxInfo{
 			TaskKey:        mb.TaskKey,
-			SessionID:      mb.SessionID,
+			UserID:      mb.UserID,
 			CreatedAt:      mb.CreatedAt,
 			PendingCount:   len(mb.pending),
 			DeliveredCount: len(mb.delivered),
@@ -237,12 +237,12 @@ func TaskMailboxPendingCount(taskKey string) int {
 }
 
 // ActiveTaskKeysBySession 返回某会话下所有仍活跃的任务键（用于按会话投递）。
-func ActiveTaskKeysBySession(sessionID string) []string {
+func ActiveTaskKeysBySession(userID string) []string {
 	taskMailboxMu.Lock()
 	defer taskMailboxMu.Unlock()
 	keys := make([]string, 0, 4)
 	for key, mb := range taskMailboxes {
-		if mb.SessionID == sessionID {
+		if mb.UserID == userID {
 			keys = append(keys, key)
 		}
 	}
@@ -269,7 +269,7 @@ func DeliverToTask(taskKey, source, content string) bool {
 	msg := TaskMailboxMessage{
 		ID:        newTaskMessageID(),
 		TaskKey:   taskKey,
-		SessionID: mb.SessionID,
+		UserID: mb.UserID,
 		Source:    source,
 		Content:   content,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
@@ -304,8 +304,8 @@ func DeliverToTask(taskKey, source, content string) bool {
 // DeliverToSession 向某会话下所有活跃任务各投递一份**独立副本**。
 // 每个任务拿到自己的消息 ID，互不抢占、互不干扰。
 // 返回成功投递的任务数。
-func DeliverToSession(sessionID, source, content string) int {
-	keys := ActiveTaskKeysBySession(sessionID)
+func DeliverToSession(userID, source, content string) int {
+	keys := ActiveTaskKeysBySession(userID)
 	count := 0
 	for _, k := range keys {
 		if DeliverToTask(k, source, content) {

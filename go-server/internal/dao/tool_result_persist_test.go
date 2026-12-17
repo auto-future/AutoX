@@ -11,9 +11,7 @@ import (
 func TestToolResultPersistAndSearch(t *testing.T) {
 	resetLogs(t)
 
-	if err := CreateSession("sess-tr"); err != nil {
-		t.Fatalf("创建会话失败: %v", err)
-	}
+	// 去 session：CreateMessage 直接使用 user_id（原 sess-tr 作归属）
 	msgContent := "工具结果测试"
 	msgID, err := CreateMessage("sess-tr", "user", &msgContent)
 	if err != nil {
