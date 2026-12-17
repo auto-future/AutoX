@@ -89,10 +89,24 @@ func fencedCodeContent(fcb *ast.FencedCodeBlock, source []byte) string {
 func tryPushStep(raw string, steps *[]ParsedStep) string {
 	var obj any
 	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
-		// 尝试修复 LLM 常见语法问题（控制字符、反引号、单引号、尾随逗号、注释等）
-		fixed := repairJson(raw)
-		if err2 := json.Unmarshal([]byte(fixed), &obj); err2 != nil {
-			msg := fmt.Sprintf("JSON 解析失败: %v\n原始内容: %s", err2, raw)
+		// 多级兜底：先把字符串字面量内的裸换行/控制字符转义（LLM 最常犯的错误），
+		// 再交给 jsonrepair 修复其它语法问题（单引号、尾随逗号、注释等）。
+		var lastErr error = err
+		candidates := []string{
+			preprocessStepJSON(raw),             // 1) 仅前置清洗
+			repairJson(raw),                     // 2) 仅 jsonrepair
+			repairJson(preprocessStepJSON(raw)), // 3) 先清洗再 jsonrepair
+		}
+		for _, fixed := range candidates {
+			if err2 := json.Unmarshal([]byte(fixed), &obj); err2 == nil {
+				lastErr = nil
+				break
+			} else {
+				lastErr = err2
+			}
+		}
+		if lastErr != nil {
+			msg := fmt.Sprintf("JSON 解析失败: %v\n原始内容: %s", lastErr, raw)
 			fmt.Printf("[Step] %s\n", msg)
 			return msg
 		}
@@ -160,6 +174,80 @@ func firstString(m map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+// preprocessStepJSON 在 json.Unmarshal 之前对 LLM 输出的 JSON 做前置清洗。
+// 标准 JSON 不允许字符串字面量内部出现裸换行/制表等控制字符，但 LLM 常会
+// 直接在 thought/output 等字段里写真实换行（而不是转义的 \n），导致
+// jsonrepair 也无法修复、最终报 "invalid character '\n' in string literal"。
+//
+// 本函数用轻量字节级状态机扫描 JSON，只把「字符串字面量内部」的裸控制字符
+// 转义为合法 JSON 转义序列：
+//
+//	\n -> \\n、\r -> \\r、\t -> \\t、其它 C0 控制字符 -> \\uXXXX
+//
+// 字符串外部（对象/数组结构）的空白保持原样，因此不会误伤任何合法输入。
+// 若 JSON 结构本身非法（如字符串未闭合），本函数仍会尽力转义已识别字符串部分，
+// 剩余修复交给后续 repairJson / jsonrepair。
+//
+// 说明：本函数按字节扫描，对 UTF-8 多字节（中文等）安全——UTF-8 的后续字节恒在
+// 0x80-0xBF、首字节恒 >= 0xC0，不会与 ASCII 引号(0x22)/反斜杠(0x5C)/控制字符(<0x20)冲突。
+func preprocessStepJSON(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	b := []byte(raw)
+	var out strings.Builder
+	out.Grow(len(b) + 16)
+
+	inString := false
+	escaped := false
+
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+
+		if inString {
+			if escaped {
+				// 前面刚遇到反斜杠，当前字符是被转义的内容，原样保留（如 " 或 n）。
+				out.WriteByte(c)
+				escaped = false
+				continue
+			}
+			switch c {
+			case '\\':
+				out.WriteByte(c)
+				escaped = true
+			case '"':
+				// 字符串结束。
+				out.WriteByte(c)
+				inString = false
+			case '\n':
+				out.WriteString("\\n")
+			case '\r':
+				out.WriteString("\\r")
+			case '\t':
+				out.WriteString("\\t")
+			default:
+				if c < 0x20 {
+					// 其它 C0 控制字符，统一转义为 \uXXXX。
+					fmt.Fprintf(&out, "\\u%04x", c)
+				} else {
+					out.WriteByte(c)
+				}
+			}
+			continue
+		}
+
+		// 字符串外部。
+		if c == '"' {
+			out.WriteByte(c)
+			inString = true
+			continue
+		}
+		out.WriteByte(c)
+	}
+
+	return out.String()
 }
 
 // repairJson 使用 jsonrepair 库修复 LLM 输出的非标准 JSON。
