@@ -244,6 +244,12 @@ func preprocessStepJSON(raw string) string {
 			inString = true
 			continue
 		}
+		// LLM 常把键值对的冒号写成等号（如 "name"="executeTool"）。
+		// JSON 结构里字符串外部不可能出现合法等号，统一还原为冒号即可修复。
+		if c == '=' {
+			out.WriteByte(':')
+			continue
+		}
 		out.WriteByte(c)
 	}
 
