@@ -17,15 +17,6 @@ func nowISO() string {
 	return time.Now().Format("2006-01-02T15:04:05.000Z")
 }
 
-// ==================== 会话管理 ====================
-
-// SessionSummary 会话列表项
-type SessionSummary struct {
-	ID           string `json:"id"`
-	CreatedAt    string `json:"createdAt"`
-	UpdatedAt    string `json:"updatedAt"`
-	MessageCount int    `json:"messageCount"`
-}
 
 // Attachment 消息附件
 type Attachment struct {
@@ -109,204 +100,8 @@ type SessionDetail struct {
 	LogSummary map[string]LogSummaryItem `json:"logSummary"`
 }
 
-// CreateSession 创建会话
-func CreateSession(sessionID string) error {
-	d := db.MustGet()
-	now := nowISO()
-	_, err := d.Exec(`INSERT INTO chat_sessions (id, created_at, updated_at) VALUES (?, ?, ?)`,
-		sessionID, now, now)
-	return err
-}
 
-// EnsureSession 确保会话存在，已存在则忽略
-func EnsureSession(sessionID string) {
-	if sessionID == "" {
-		return
-	}
-	d := db.MustGet()
-	now := nowISO()
-	_, _ = d.Exec(`INSERT OR IGNORE INTO chat_sessions (id, created_at, updated_at) VALUES (?, ?, ?)`,
-		sessionID, now, now)
-}
 
-// ListSessions 获取会话列表（不含消息体）
-func ListSessions() ([]SessionSummary, error) {
-	d := db.MustGet()
-	rows, err := d.Query(`
-		SELECT s.id, s.created_at, s.updated_at, COUNT(m.id)
-		FROM chat_sessions s
-		LEFT JOIN chat_messages m ON m.session_id = s.id
-		GROUP BY s.id
-		ORDER BY s.updated_at DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []SessionSummary{}
-	for rows.Next() {
-		var s SessionSummary
-		if err := rows.Scan(&s.ID, &s.CreatedAt, &s.UpdatedAt, &s.MessageCount); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
-}
-
-// GetSession 获取会话详情（含消息、附件、执行日志）。不存在返回 nil。
-func GetSession(sessionID string) (*SessionDetail, error) {
-	d := db.MustGet()
-
-	var s SessionDetail
-	err := d.QueryRow(`SELECT id, created_at, updated_at FROM chat_sessions WHERE id = ?`, sessionID).
-		Scan(&s.ID, &s.CreatedAt, &s.UpdatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	// 消息（按自增 id 排序，保证插入顺序）
-	rows, err := d.Query(`SELECT id, role, content, state, created_at, parent_id, project, remark FROM chat_messages WHERE session_id = ? ORDER BY id ASC`, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	s.Messages = []Message{}
-	for rows.Next() {
-		var m Message
-		var content sql.NullString
-		var state sql.NullString
-		var parentID sql.NullInt64
-		var project, remark sql.NullString
-		if err := rows.Scan(&m.ID, &m.Role, &content, &state, &m.CreatedAt, &parentID, &project, &remark); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if content.Valid {
-			m.Content = content.String
-		}
-		if state.Valid {
-			m.State = state.String
-		} else {
-			m.State = "done" // 默认状态
-		}
-		if parentID.Valid {
-			m.ParentID = parentID.Int64
-		}
-		if project.Valid {
-			m.Project = project.String
-		}
-		if remark.Valid {
-			m.Remark = remark.String
-		}
-		s.Messages = append(s.Messages, m)
-	}
-	rows.Close()
-
-	// 为每条用户消息绑定真实助手消息 ID。
-	// 先按 parent_id 精确关联；只有旧数据（本会话完全没有 parent_id 绑定）时，
-	// 才回退到紧随其后的 assistant 作为兼容。
-	parentToAssistant := map[int64][]int64{}
-	for _, m := range s.Messages {
-		if m.Role == "assistant" && m.ParentID > 0 {
-			parentToAssistant[m.ParentID] = append(parentToAssistant[m.ParentID], m.ID)
-		}
-	}
-	// hasParentBinding：本会话已经使用 parent_id 体系（新数据）。
-	// 这种数据里「用户消息没有对应 parent 的 assistant」是**合法状态**——
-	// 该任务还在排队/等待，助手消息尚未创建。此时若退化成「相邻 ID 猜测」，
-	// 会把之后新插入的其他任务的助手消息错绑上来，表现为
-	// 「等待的任务执行后，步骤跟任务 ID 对不上」。
-	hasParentBinding := len(parentToAssistant) > 0
-	for i := range s.Messages {
-		if s.Messages[i].Role != "user" {
-			continue
-		}
-		if ids := parentToAssistant[s.Messages[i].ID]; len(ids) > 0 {
-			// 同一条用户输入可能被重试并产生多个助手消息，步骤区域应看最新一次执行。
-			s.Messages[i].AssistantMessageID = ids[len(ids)-1]
-			continue
-		}
-		if hasParentBinding {
-			continue
-		}
-		// 旧数据兼容：没有任何 parent_id 绑定时才按相邻 assistant 猜。
-		for j := i + 1; j < len(s.Messages); j++ {
-			if s.Messages[j].Role == "assistant" {
-				s.Messages[i].AssistantMessageID = s.Messages[j].ID
-				break
-			}
-		}
-	}
-
-	// 附件
-	for i := range s.Messages {
-		atts, err := GetMessageAttachments(s.Messages[i].ID)
-		if err != nil {
-			return nil, err
-		}
-		s.Messages[i].Attachments = atts
-	}
-
-	// 执行日志摘要：只返回每条消息的日志条数与是否含最终回答标记。
-	// 明细由 GetExecutionLogsByMessage() 按消息按需拉取，避免全量返回导致接口超时。
-	summaryRows, err := d.Query(`SELECT message_id, COUNT(*) AS cnt,
-		SUM(CASE WHEN event_type = 'final_text' THEN 1 ELSE 0 END) AS final_cnt,
-		SUM(CASE WHEN event_type = 'done' THEN 1 ELSE 0 END) AS done_cnt,
-		SUM(CASE WHEN event_type = 'stopped' THEN 1 ELSE 0 END) AS stopped_cnt
-		FROM execution_logs WHERE session_id = ? AND message_id IS NOT NULL
-		GROUP BY message_id`, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	s.LogSummary = map[string]LogSummaryItem{}
-	for summaryRows.Next() {
-		var messageID int64
-		var cnt int
-		var finalCnt, doneCnt, stoppedCnt sql.NullInt64
-		if err := summaryRows.Scan(&messageID, &cnt, &finalCnt, &doneCnt, &stoppedCnt); err != nil {
-			summaryRows.Close()
-			return nil, err
-		}
-		s.LogSummary[fmt.Sprintf("%d", messageID)] = LogSummaryItem{
-			Count:        cnt,
-			HasFinalText: finalCnt.Valid && finalCnt.Int64 > 0,
-			HasDone:      doneCnt.Valid && doneCnt.Int64 > 0,
-			HasStopped:   stoppedCnt.Valid && stoppedCnt.Int64 > 0,
-		}
-	}
-	summaryRows.Close()
-
-	// 二次校正：同一条用户输入可能被重试多次而产生多个助手消息。
-	// 默认绑定的是最新一条，但最新一条可能只是被中断的「已停止」记录，
-	// 而真正成功执行（done / final_text）的是更早的一条。
-	// 此时应改绑到「有完成标志的最后一条」，保证步骤区展示的是完整执行过程。
-	hasFinished := func(msgID int64) bool {
-		it, ok := s.LogSummary[fmt.Sprintf("%d", msgID)]
-		return ok && (it.HasDone || it.HasFinalText)
-	}
-	for i := range s.Messages {
-		if s.Messages[i].Role != "user" {
-			continue
-		}
-		ids := parentToAssistant[s.Messages[i].ID]
-		if len(ids) <= 1 {
-			continue
-		}
-		if hasFinished(s.Messages[i].AssistantMessageID) {
-			continue
-		}
-		for k := len(ids) - 1; k >= 0; k-- {
-			if hasFinished(ids[k]) {
-				s.Messages[i].AssistantMessageID = ids[k]
-				break
-			}
-		}
-	}
-	return &s, nil
-}
 
 // DeleteMessagePair 删除单条用户输入及其对应的助手回复。
 //
@@ -320,13 +115,14 @@ func GetSession(sessionID string) (*SessionDetail, error) {
 // 因此无需额外清理向量存储。
 //
 // 返回实际删除的消息 id 列表；消息不存在或不是用户消息时返回空列表。
-func DeleteMessagePair(sessionID string, userMessageID int64) ([]int64, error) {
+// DeleteMessagePair 删除单条用户消息及其对应的助手回复（彻底去 session：仅按 message_id 操作）。
+func DeleteMessagePair(userMessageID int64) ([]int64, error) {
 	d := db.MustGet()
 
-	// 校验该消息属于此会话且是用户消息
+	// 校验该消息是用户消息
 	var role string
-	err := d.QueryRow(`SELECT role FROM chat_messages WHERE id = ? AND session_id = ?`,
-		userMessageID, sessionID).Scan(&role)
+	err := d.QueryRow(`SELECT role FROM chat_messages WHERE id = ?`,
+		userMessageID).Scan(&role)
 	if err == sql.ErrNoRows {
 		return []int64{}, nil
 	}
@@ -341,8 +137,8 @@ func DeleteMessagePair(sessionID string, userMessageID int64) ([]int64, error) {
 	ids := []int64{userMessageID}
 	var assistantID int64
 	err = d.QueryRow(`SELECT id FROM chat_messages
-		WHERE session_id = ? AND id > ? AND role = 'assistant'
-		ORDER BY id ASC LIMIT 1`, sessionID, userMessageID).Scan(&assistantID)
+		WHERE id > ? AND role = 'assistant' AND parent_id = ?
+		ORDER BY id ASC LIMIT 1`, userMessageID, userMessageID).Scan(&assistantID)
 	if err == nil {
 		ids = append(ids, assistantID)
 	} else if err != sql.ErrNoRows {
@@ -350,8 +146,7 @@ func DeleteMessagePair(sessionID string, userMessageID int64) ([]int64, error) {
 	}
 
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, sessionID)
+	args := make([]any, 0, len(ids))
 	for _, id := range ids {
 		args = append(args, id)
 	}
@@ -363,7 +158,7 @@ func DeleteMessagePair(sessionID string, userMessageID int64) ([]int64, error) {
 	defer tx.Rollback()
 
 	// 执行日志
-	if _, err := tx.Exec(`DELETE FROM execution_logs WHERE session_id = ? AND message_id IN (`+placeholders+`)`, args...); err != nil {
+	if _, err := tx.Exec(`DELETE FROM execution_logs WHERE message_id IN (`+placeholders+`)`, args...); err != nil {
 		return nil, err
 	}
 	// 附件（message_attachments 无 session_id 列，仅按 message_id 过滤）
@@ -375,7 +170,7 @@ func DeleteMessagePair(sessionID string, userMessageID int64) ([]int64, error) {
 		return nil, err
 	}
 	// 消息本体
-	if _, err := tx.Exec(`DELETE FROM chat_messages WHERE session_id = ? AND id IN (`+placeholders+`)`, args...); err != nil {
+	if _, err := tx.Exec(`DELETE FROM chat_messages WHERE id IN (`+placeholders+`)`, args...); err != nil {
 		return nil, err
 	}
 
@@ -385,42 +180,50 @@ func DeleteMessagePair(sessionID string, userMessageID int64) ([]int64, error) {
 	return ids, nil
 }
 
-// DeleteSession 删除会话（级联删除消息与日志）
-func DeleteSession(sessionID string) error {
-	d := db.MustGet()
-	_, err := d.Exec(`DELETE FROM chat_sessions WHERE id = ?`, sessionID)
-	return err
-}
-
-// ClearAllSessions 清空所有会话
-func ClearAllSessions() error {
-	d := db.MustGet()
-	_, err := d.Exec(`DELETE FROM chat_sessions`)
-	return err
-}
 
 // ==================== 消息管理 ====================
 
 // CreateMessage 创建消息，返回自增 ID
-func CreateMessage(sessionID, role string, content *string) (int64, error) {
-	return CreateMessageWithParent(sessionID, role, content, 0)
+func CreateMessage(userID, role string, content *string) (int64, error) {
+	return CreateMessageWithParent(userID, role, content, 0)
 }
 
-// CreateMessageWithParent 创建消息并关联父消息（助手消息关联用户消息 ID）
-func CreateMessageWithParent(sessionID, role string, content *string, parentID int64) (int64, error) {
+// CreateMessageWithParent 创建消息并关联父消息。
+// role='assistant' 时写入独立表 assistant_messages（user_message_id=parentID），
+// 其他角色（user）写入 chat_messages。
+func CreateMessageWithParent(userID, role string, content *string, parentID int64) (int64, error) {
 	d := db.MustGet()
 	var c any
 	if content != nil {
 		c = *content
 	}
+	if role == "assistant" {
+		// 助手消息写入独立表 assistant_messages，通过外键 user_message_id 关联用户消息
+		if parentID <= 0 {
+			// 没有关联用户消息时，回退写入 chat_messages（兼容旧逻辑）
+			res, err := d.Exec(`INSERT INTO chat_messages (user_id, role, content, state) VALUES (?, 'assistant', ?, 'done')`,
+				userID, c)
+			if err != nil {
+				return 0, err
+			}
+			return res.LastInsertId()
+		}
+		res, err := d.Exec(`INSERT INTO assistant_messages (user_id, user_message_id, content, state) VALUES (?, ?, ?, 'done')`,
+			userID, parentID, c)
+		if err != nil {
+			return 0, err
+		}
+		return res.LastInsertId()
+	}
+	// 用户消息写入 chat_messages
 	var res sql.Result
 	var err error
 	if parentID > 0 {
-		res, err = d.Exec(`INSERT INTO chat_messages (session_id, role, content, state, parent_id) VALUES (?, ?, ?, 'done', ?)`,
-			sessionID, role, c, parentID)
+		res, err = d.Exec(`INSERT INTO chat_messages (user_id, role, content, state, parent_id) VALUES (?, ?, ?, 'done', ?)`,
+			userID, role, c, parentID)
 	} else {
-		res, err = d.Exec(`INSERT INTO chat_messages (session_id, role, content, state) VALUES (?, ?, ?, 'done')`,
-			sessionID, role, c)
+		res, err = d.Exec(`INSERT INTO chat_messages (user_id, role, content, state) VALUES (?, ?, ?, 'done')`,
+			userID, role, c)
 	}
 	if err != nil {
 		return 0, err
@@ -429,13 +232,13 @@ func CreateMessageWithParent(sessionID, role string, content *string, parentID i
 }
 
 // GetLatestMessage 获取会话中指定角色的最新消息
-func GetLatestMessage(sessionID, role string) (*SessionMessage, error) {
+func GetLatestMessage(userID, role string) (*SessionMessage, error) {
 	d := db.MustGet()
 	var m SessionMessage
 	var content sql.NullString
 	err := d.QueryRow(`SELECT id, role, content, created_at FROM chat_messages 
-		WHERE session_id = ? AND role = ? ORDER BY id DESC LIMIT 1`,
-		sessionID, role).Scan(&m.ID, &m.Role, &content, &m.CreatedAt)
+		WHERE user_id = ? AND role = ? ORDER BY id DESC LIMIT 1`,
+		userID, role).Scan(&m.ID, &m.Role, &content, &m.CreatedAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -446,10 +249,20 @@ func GetLatestMessage(sessionID, role string) (*SessionMessage, error) {
 	return &m, nil
 }
 
-// UpdateMessageContent 更新消息内容
+// UpdateMessageContent 更新消息内容。
+// 优先尝试更新 assistant_messages（助手消息），若不存在则回退更新 chat_messages。
 func UpdateMessageContent(messageID int64, content string) error {
 	d := db.MustGet()
-	_, err := d.Exec(`UPDATE chat_messages SET content = ? WHERE id = ?`, content, messageID)
+	// 先检查是否在 assistant_messages 中（助手消息已迁移到独立表）
+	res, err := d.Exec(`UPDATE assistant_messages SET content = ? WHERE id = ?`, content, messageID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	// 不在 assistant_messages 中，回退更新 chat_messages
+	_, err = d.Exec(`UPDATE chat_messages SET content = ? WHERE id = ?`, content, messageID)
 	return err
 }
 
@@ -707,10 +520,10 @@ func GetIncompleteAssistantMessage(userMessageID int64) int64 {
 	}
 	d := db.MustGet()
 
-	// 取该用户消息下最新一条助手消息
+	// 取该用户消息下最新一条助手消息（助手消息已迁移到 assistant_messages 表）
 	var assistantID int64
-	err := d.QueryRow(`SELECT id FROM chat_messages
-		WHERE user_id = 'default' AND parent_id = ? AND role = 'assistant'
+	err := d.QueryRow(`SELECT id FROM assistant_messages
+		WHERE user_message_id = ?
 		ORDER BY id DESC LIMIT 1`, userMessageID).Scan(&assistantID)
 	if err != nil {
 		return 0
@@ -904,11 +717,10 @@ func ResetIncompleteTasksOnBoot() error {
 		   )
 		   AND NOT EXISTS (
 		       SELECT 1
-		       FROM chat_messages am
-		       JOIN message_queue mq ON mq.message_id = am.parent_id
-		       JOIN chat_messages um ON um.id = mq.message_id
+		       FROM assistant_messages am
+		       JOIN chat_messages um ON um.id = am.user_message_id
+		       JOIN message_queue mq ON mq.message_id = am.user_message_id
 		       WHERE am.id = el.message_id
-		         AND am.role = 'assistant'
 		         AND um.state IN ('waiting', 'evaluating', 'running')
 		   )`)
 	if err != nil {
@@ -1003,7 +815,7 @@ func GetExecutionLogsByMessage(messageID int64) ([]ExecutionLog, error) {
 	// 这里在同一父用户消息下、且有多条助手消息时，合并返回全部助手消息的执行日志（按 id 升序），
 	// 保证步骤连续展示。parent_id 缺失（旧数据）时退化为只查单条，避免误合并。
 	var parentID int64
-	_ = d.QueryRow(`SELECT COALESCE(parent_id, 0) FROM chat_messages WHERE id = ? AND user_id = 'default' AND role = 'assistant'`,
+	_ = d.QueryRow(`SELECT COALESCE(user_message_id, 0) FROM assistant_messages WHERE id = ?`,
 		messageID).Scan(&parentID)
 
 	var rows *sql.Rows
@@ -1014,7 +826,7 @@ func GetExecutionLogsByMessage(messageID int64) ([]ExecutionLog, error) {
 			result_stored, result_summary, result_keywords, result_files, result_meta
 			FROM execution_logs
 			WHERE user_id = 'default' AND message_id IN (
-				SELECT id FROM chat_messages WHERE user_id = 'default' AND role = 'assistant' AND parent_id = ?
+				SELECT id FROM assistant_messages WHERE user_message_id = ?
 			) ORDER BY id ASC`, parentID)
 	} else {
 		rows, err = d.Query(`SELECT id, message_id, event_type, round, content, tool_name, tool_args, description,
@@ -1106,7 +918,6 @@ func nullStr(ns sql.NullString) any {
 
 // SearchExecutionLogs 搜索执行日志（关键词匹配，用于 LLM 记忆检索）
 type ExecutionLogHit struct {
-	SessionID string `json:"sessionId"`
 	MessageID int64  `json:"messageId"`
 	EventType string `json:"eventType"`
 	Round     int    `json:"round"`
@@ -1135,7 +946,7 @@ func SearchExecutionLogs(keywords []string, limit int) ([]ExecutionLogHit, error
 	}
 	args = append(args, limit)
 
-	rows, err := d.Query(`SELECT session_id, message_id, event_type, round, content, tool_name, result, created_at
+	rows, err := d.Query(`SELECT message_id, event_type, round, content, tool_name, result, created_at
 		FROM execution_logs WHERE `+where+` ORDER BY id DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -1146,7 +957,7 @@ func SearchExecutionLogs(keywords []string, limit int) ([]ExecutionLogHit, error
 	for rows.Next() {
 		var h ExecutionLogHit
 		var content, toolName, result sql.NullString
-		if err := rows.Scan(&h.SessionID, &h.MessageID, &h.EventType, &h.Round, &content, &toolName, &result, &h.CreatedAt); err != nil {
+		if err := rows.Scan(&h.MessageID, &h.EventType, &h.Round, &content, &toolName, &result, &h.CreatedAt); err != nil {
 			return nil, err
 		}
 		h.Content = nullStr(content)
@@ -1162,7 +973,6 @@ func SearchExecutionLogs(keywords []string, limit int) ([]ExecutionLogHit, error
 // StepHit 步骤检索命中项
 type StepHit struct {
 	ID        int64  `json:"id"`
-	SessionID string `json:"sessionId"`
 	MessageID int64  `json:"messageId"`
 	EventType string `json:"eventType"`
 	Round     int    `json:"round"`
@@ -1308,7 +1118,7 @@ func SearchExecutionLogsBySession(query string, limit int, roundTo int, excludeM
 	}
 	d := db.MustGet()
 
-	sqlStr := `SELECT id, session_id, message_id, event_type, round, content, tool_name, tool_args,
+	sqlStr := `SELECT id, message_id, event_type, round, content, tool_name, tool_args,
 		result, error, created_at,
 		result_stored, result_summary, result_keywords, result_files, result_meta
 		FROM execution_logs WHERE user_id = 'default'`
@@ -1333,17 +1143,15 @@ func SearchExecutionLogsBySession(query string, limit int, roundTo int, excludeM
 	for rows.Next() {
 		var h StepHit
 		var messageID sql.NullInt64
-		var sessionIDCol, content, toolName, toolArgs, result, errText sql.NullString
+		var content, toolName, toolArgs, result, errText sql.NullString
 		var resultStored sql.NullInt64
 		var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
-		if err := rows.Scan(&h.ID, &sessionIDCol, &messageID, &h.EventType, &h.Round, &content, &toolName,
+		if err := rows.Scan(&h.ID, &messageID, &h.EventType, &h.Round, &content, &toolName,
 			&toolArgs, &result, &errText, &h.CreatedAt,
 			&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta); err != nil {
 			return nil, err
 		}
-		if sessionIDCol.Valid {
-			h.SessionID = sessionIDCol.String
-		}
+
 		if messageID.Valid {
 			h.MessageID = messageID.Int64
 		}
@@ -1455,7 +1263,6 @@ func SearchExecutionLogsBySession(query string, limit int, roundTo int, excludeM
 
 // ChatMessageHit 对话消息检索命中项
 type ChatMessageHit struct {
-	SessionID string `json:"sessionId"`
 	MessageID int64  `json:"messageId"`
 	Role      string `json:"role"`
 	Content   string `json:"content"`
@@ -1467,7 +1274,7 @@ type ChatMessageHit struct {
 func searchMsgs(keywords []string, limit int, excludeMsgID int64) []ChatMessageHit {
 
 	d := db.MustGet()
-	sqlStr := "SELECT id, session_id, role, content, created_at FROM chat_messages WHERE user_id = 'default'"
+	sqlStr := "SELECT id, role, content, created_at FROM chat_messages WHERE user_id = 'default'"
 	args := []any{}
 	if excludeMsgID > 0 {
 		sqlStr += " AND id != ?"
@@ -1485,7 +1292,7 @@ func searchMsgs(keywords []string, limit int, excludeMsgID int64) []ChatMessageH
 	for rows.Next() {
 		var h ChatMessageHit
 		var content sql.NullString
-		if err := rows.Scan(&h.MessageID, &h.SessionID, &h.Role, &content, &h.CreatedAt); err != nil {
+		if err := rows.Scan(&h.MessageID, &h.Role, &content, &h.CreatedAt); err != nil {
 			continue
 		}
 		if content.Valid {
@@ -1601,7 +1408,6 @@ func GetMessageProjectRemark(messageID int64) (project, remark string, err error
 
 // UserTaskItem 用户消息任务条目（每个用户输入 = 一个任务）
 type UserTaskItem struct {
-	SessionID        string `json:"sessionId"`
 	MessageID        int64  `json:"messageId"`
 	UserContent      string `json:"userContent"`
 	AssistantContent string `json:"assistantContent"`
@@ -1621,7 +1427,6 @@ func ListUserTasks(userID string) ([]UserTaskItem, error) {
 		uid = "default"
 	}
 	rows, err := d.Query(`SELECT
-			m.session_id,
 			m.id AS message_id,
 			m.content AS user_content,
 			m.created_at AS created_at,
@@ -1644,7 +1449,7 @@ func ListUserTasks(userID string) ([]UserTaskItem, error) {
 		var it UserTaskItem
 		var assistantContent sql.NullString
 		var roundCount sql.NullInt64
-		if err := rows.Scan(&it.SessionID, &it.MessageID, &it.UserContent, &it.CreatedAt,
+		if err := rows.Scan(&it.MessageID, &it.UserContent, &it.CreatedAt,
 			&assistantContent, &roundCount, &it.Project, &it.Remark); err != nil {
 			return nil, err
 		}
@@ -1657,4 +1462,97 @@ func ListUserTasks(userID string) ([]UserTaskItem, error) {
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+// GetTaskDetail 按任务（用户消息）ID 获取单条任务的完整详情。
+// 彻底去 session 概念：按 message_id 精确定位，不依赖任何会话。
+func GetTaskDetail(messageID int64) (*SessionDetail, error) {
+	d := db.MustGet()
+	// 1. 用户消息
+	var m Message
+	var content, state, project, remark sql.NullString
+	err := d.QueryRow(`SELECT id, role, content, state, created_at, project, remark FROM chat_messages WHERE id = ? AND role = 'user'`, messageID).
+		Scan(&m.ID, &m.Role, &content, &state, &m.CreatedAt, &project, &remark)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if content.Valid {
+		m.Content = content.String
+	}
+	m.State = "done"
+	if state.Valid {
+		m.State = state.String
+	}
+	if project.Valid {
+		m.Project = project.String
+	}
+	if remark.Valid {
+		m.Remark = remark.String
+	}
+
+	// 2. 该任务的全部助手消息（独立表 assistant_messages + chat_messages 回退）
+	assistantIDs := []int64{}
+	assistantSiblingIDs := []int64{}
+	rows, err := d.Query(`SELECT id, user_message_id FROM assistant_messages WHERE user_message_id = ? ORDER BY id ASC`, messageID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, umID int64
+		if err := rows.Scan(&id, &umID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		assistantIDs = append(assistantIDs, id)
+		assistantSiblingIDs = append(assistantSiblingIDs, id)
+	}
+	rows.Close()
+
+	// 3. 组装会话详情（用户消息 + 助手消息），并绑定最后一条助手消息
+	s := &SessionDetail{ID: fmt.Sprintf("%d", messageID), CreatedAt: m.CreatedAt, UpdatedAt: m.CreatedAt}
+	atts, _ := GetMessageAttachments(m.ID)
+	m.Attachments = atts
+	s.Messages = []Message{m}
+	if len(assistantIDs) > 0 {
+		s.Messages[0].AssistantMessageID = assistantIDs[len(assistantIDs)-1]
+	}
+
+	// 4. 日志摘要：以 execution_logs 真实 message_id 为 key
+	s.LogSummary = map[string]LogSummaryItem{}
+	ids := append([]int64{messageID}, assistantSiblingIDs...)
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	sr, err := d.Query(`SELECT message_id,
+		COUNT(*),
+		SUM(CASE WHEN event_type = 'final_text' THEN 1 ELSE 0 END),
+		SUM(CASE WHEN event_type = 'done' THEN 1 ELSE 0 END),
+		SUM(CASE WHEN event_type = 'stopped' THEN 1 ELSE 0 END)
+		FROM execution_logs WHERE message_id IN (`+ph+`) GROUP BY message_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	for sr.Next() {
+		var lid int64
+		var cnt int
+		var finalCnt, doneCnt, stoppedCnt sql.NullInt64
+		if err := sr.Scan(&lid, &cnt, &finalCnt, &doneCnt, &stoppedCnt); err != nil {
+			sr.Close()
+			return nil, err
+		}
+		s.LogSummary[fmt.Sprintf("%d", lid)] = LogSummaryItem{
+			Count:        cnt,
+			HasFinalText: finalCnt.Valid && finalCnt.Int64 > 0,
+			HasDone:      doneCnt.Valid && doneCnt.Int64 > 0,
+			HasStopped:   stoppedCnt.Valid && stoppedCnt.Int64 > 0,
+		}
+	}
+	sr.Close()
+
+	return s, nil
 }
