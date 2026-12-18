@@ -247,35 +247,78 @@ func extractFilesFromResult(result string, operation string, existing map[string
 
 // ======================== 状态判定 ========================
 
-var failureMarkers = []string{"失败", "错误", "不存在", "缺少必填参数", "缺少 path 参数", "工具不存在", "error", "failed", "not found", "permission denied"}
-var partialMarkers = []string{"部分", "partial", "部分成功"}
+// toolResultSuccessPrompt 让模型只判断「这次工具调用是否成功」，只输出 true / false。
+// max_tokens 固定为 10（见 ToolResultSuccessMaxTokens）。
+const toolResultSuccessPrompt = `你是工具调用结果判定器。根据给定的工具调用信息与返回结果，判断这次工具调用是否成功。
+只输出一个词：true 或 false。不要输出任何解释、标点或其它文字。
+判断标准：
+- 工具正常返回了有效结果（无报错、无失败信息、未提示参数缺失/工具不存在/权限不足）=> true
+- 抛出错误、返回失败/异常信息、明显的未执行成功 => false
+`
 
-// resolveStatus 判定工具结果状态
+// ToolResultSuccessMaxTokens 成功判定调用的 max_tokens 上限。
+const ToolResultSuccessMaxTokens = 10
+
+// resolveStatus 判定工具结果状态。
+//
+// 注意：此处不再使用关键字过滤（已删除），只做「是否有执行错误 / 是否空输出」的
+// 客观兜底判定；真正的成功与否由 LLM 判定，见 JudgeToolResultSuccess。
 func resolveStatus(result string, err error) string {
 	if err != nil {
 		return "failure"
 	}
-	trimmed := strings.TrimSpace(result)
-	if trimmed == "" {
+	if strings.TrimSpace(result) == "" {
 		return "empty"
 	}
-	lower := strings.ToLower(trimmed)
-	for _, m := range partialMarkers {
-		if strings.Contains(lower, strings.ToLower(m)) {
-			return "partial"
-		}
-	}
-	// 失败标记只在前 512 字符内判断，避免长正文里偶然出现「错误」被误判
-	head := lower
-	if len(head) > 512 {
-		head = head[:512]
-	}
-	for _, m := range failureMarkers {
-		if strings.Contains(head, strings.ToLower(m)) {
-			return "failure"
-		}
-	}
 	return "success"
+}
+
+// parseBoolReply 解析模型返回的 true / false（容错处理大小写、首尾空白与常见包装）。
+func parseBoolReply(content string) (bool, bool) {
+	s := strings.ToLower(strings.TrimSpace(content))
+	s = strings.Trim(s, "`\"' \n\r\t")
+	if s == "true" || strings.HasPrefix(s, "true") {
+		return true, true
+	}
+	if s == "false" || strings.HasPrefix(s, "false") {
+		return false, true
+	}
+	return false, false
+}
+
+// JudgeToolResultSuccess 调用 LLM 判断工具调用是否成功，返回 true / false。
+//
+// 判定调用限制 max_tokens = ToolResultSuccessMaxTokens(10)，只让模型回一个词。
+// 场景兜底：
+//   - 存在执行错误（err != nil）→ 直接 false，无需模型
+//   - 无可用模型 / 调用失败 / 返回无法解析 → 退化为「成功」(true)，
+//     避免判定本身出问题时把成功的工具调用误记为失败。
+func JudgeToolResultSuccess(ctx context.Context, client *LLMClient, toolName string, args map[string]any, result string, callErr error) bool {
+	if callErr != nil {
+		return false
+	}
+	if client == nil {
+		return true
+	}
+
+	llmCtx, cancel := context.WithTimeout(ctx, toolResultLLMTimeout)
+	defer cancel()
+
+	argsJSON, _ := json.Marshal(args)
+	userMsg := fmt.Sprintf("工具名：%s\n参数：%s\n结果：\n%s", toolName, string(argsJSON), result)
+
+	resp, err := client.ChatWithMaxTokens(llmCtx, []ChatMessage{
+		{Role: "system", Content: toolResultSuccessPrompt},
+		{Role: "user", Content: userMsg},
+	}, ToolResultSuccessMaxTokens)
+	if err != nil || resp == nil {
+		return true
+	}
+	ok, parsed := parseBoolReply(resp.Content)
+	if !parsed {
+		return true
+	}
+	return ok
 }
 
 // ======================== 关键词提取 ========================

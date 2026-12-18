@@ -66,3 +66,8 @@ _check_*.py
 _verify_*.py
 _fix_*.py
 _get_*.py
+
+# Desktop embedded embedding models (sourced at build time, too large for GitHub)
+go-server/desktop/embed/embedding/*/
+go-server/desktop/embed/embedding/**/*
+

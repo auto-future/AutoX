@@ -296,12 +296,25 @@ func WithRetry(label string, fn func() error) error {
 
 // Chat 非流式对话
 func (c *LLMClient) Chat(ctx context.Context, messages []ChatMessage) (*ChatResponse, error) {
+	return c.chatWithLimit(ctx, messages, 32768)
+}
+
+// ChatWithMaxTokens 非流式对话，可自定义 max_tokens（用于只需极短输出的判定类调用）。
+func (c *LLMClient) ChatWithMaxTokens(ctx context.Context, messages []ChatMessage, maxTokens int) (*ChatResponse, error) {
+	if maxTokens <= 0 {
+		maxTokens = 32768
+	}
+	return c.chatWithLimit(ctx, messages, maxTokens)
+}
+
+// chatWithLimit 非流式对话的统一实现。
+func (c *LLMClient) chatWithLimit(ctx context.Context, messages []ChatMessage, maxTokens int) (*ChatResponse, error) {
 	body := map[string]any{
 		"model":       c.Model,
 		"messages":    messages,
 		"temperature": 1.0,
 		"top_p ":      0.95,
-		"max_tokens":  32768,
+		"max_tokens":  maxTokens,
 		"tool_choice": "none",
 	}
 	for k, v := range buildThinkingParams(c.Model) {

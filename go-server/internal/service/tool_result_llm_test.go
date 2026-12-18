@@ -107,3 +107,81 @@ func TestAnalyzeToolResultWithLLM_ServerError(t *testing.T) {
 		// 规则层摘要来自原始结果，只要不是空即可
 	}
 }
+
+// TestParseBoolReply 模型返回解析：容错大小写、空白、反引号包装。
+func TestParseBoolReply(t *testing.T) {
+	cases := []struct {
+		in     string
+		want   bool
+		parsed bool
+	}{
+		{"true", true, true},
+		{"True", true, true},
+		{"  false \n", false, true},
+		{"```true```", true, true},
+		{"true.", true, true},
+		{"  FALSE", false, true},
+		{"不知道", false, false},
+		{"", false, false},
+	}
+	for _, c := range cases {
+		got, ok := parseBoolReply(c.in)
+		if ok != c.parsed || (ok && got != c.want) {
+			t.Errorf("parseBoolReply(%q) = (%v,%v), want (%v,%v)", c.in, got, ok, c.want, c.parsed)
+		}
+	}
+}
+
+// TestJudgeToolResultSuccess_ShortCircuit 有执行错误直接判失败，且不调用模型。
+func TestJudgeToolResultSuccess_ShortCircuit(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	client := &LLMClient{BaseURL: srv.URL, Model: "test-model", HTTP: srv.Client()}
+	if got := JudgeToolResultSuccess(context.Background(), client, "read_file", nil, "", assertErr("boom")); got {
+		t.Fatal("执行错误应直接判 false")
+	}
+	if called {
+		t.Fatal("执行错误不应调用模型")
+	}
+}
+
+// TestJudgeToolResultSuccess_LLMReply 模型返回 true/false 且 max_tokens 必须为 10。
+func TestJudgeToolResultSuccess_LLMReply(t *testing.T) {
+	reply := "false"
+	var gotMaxTokens any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotMaxTokens = body["max_tokens"]
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": reply}}},
+		})
+	}))
+	defer srv.Close()
+
+	client := &LLMClient{BaseURL: srv.URL, Model: "test-model", HTTP: srv.Client()}
+	if got := JudgeToolResultSuccess(context.Background(), client, "read_file", map[string]any{"path": "a.go"}, "permission denied", nil); got {
+		t.Fatal("模型返回 false 时应判失败")
+	}
+	if gotMaxTokens != float64(ToolResultSuccessMaxTokens) {
+		t.Fatalf("max_tokens = %v, want %d", gotMaxTokens, ToolResultSuccessMaxTokens)
+	}
+
+	reply = "true"
+	if got := JudgeToolResultSuccess(context.Background(), client, "read_file", map[string]any{"path": "a.go"}, "ok", nil); !got {
+		t.Fatal("模型返回 true 时应判成功")
+	}
+}
+
+// TestJudgeToolResultSuccess_FallbackNilClient 无可用模型时退化为成功，避免误记失败。
+func TestJudgeToolResultSuccess_FallbackNilClient(t *testing.T) {
+	if got := JudgeToolResultSuccess(context.Background(), nil, "read_file", nil, "ok", nil); !got {
+		t.Fatal("无 client 时应退化为成功(true)")
+	}
+}

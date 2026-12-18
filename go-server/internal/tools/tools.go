@@ -199,12 +199,13 @@ func CallTool(name string, args map[string]any, userID string, messageID *int64)
 	result, err := callToolInner(name, args, userID)
 	duration := time.Since(start).Milliseconds()
 
-	success := err == nil
+	// 是否成功的判定：由 LLM 直接返回 true/false（max_tokens=10），
+	// 不再使用关键字过滤（原 isFailureResult 已删除）。
+	success := service.JudgeToolResultSuccess(context.Background(), currentJudgeClient(), effectiveName, args, result, err)
 	errMsg := ""
 	if err != nil {
 		errMsg = err.Error()
-	} else if isFailureResult(result) {
-		success = false
+	} else if !success {
 		errMsg = result
 	}
 
@@ -216,13 +217,11 @@ func CallTool(name string, args map[string]any, userID string, messageID *int64)
 	return result, err
 }
 
-func isFailureResult(result string) bool {
-	for _, marker := range []string{"失败", "缺少必填参数", "缺少 path 参数", "工具不存在"} {
-		if strings.Contains(result, marker) {
-			return true
-		}
-	}
-	return false
+// currentJudgeClient 返回用于「成功判定」的 LLM 客户端（读激活的 AI 提供商配置）。
+// 无法构造时返回 nil，JudgeToolResultSuccess 会退化为成功判定。
+func currentJudgeClient() *service.LLMClient {
+	cfg := service.GetAIConfig()
+	return service.NewLLMClient(cfg)
 }
 
 func callToolInner(name string, args map[string]any, userID string) (string, error) {
