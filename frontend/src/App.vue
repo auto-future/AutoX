@@ -93,7 +93,7 @@ const route = useRoute()
 const isDesktop = !!(window as any).__ACM_DESKTOP__
 
 const selectedKeys = ref<string[]>(['ai-chat'])
-const version = ref('V1.0.0')
+const version = ref('V2.0.0')
 
 function handleMenuClick({ key }: { key: string }) {
   router.push({ name: key })

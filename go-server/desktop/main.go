@@ -48,7 +48,7 @@ import (
 )
 
 // Version 版本号（构建时可通过 -ldflags 覆盖）
-var Version = "1.0.0-desktop"
+var Version = "2.0.0-desktop"
 
 // frontendDist 内嵌前端构建产物（构建前由 build-desktop.ps1 从 ../frontend/dist 复制而来）
 //

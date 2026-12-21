@@ -26,7 +26,7 @@ func handleVersion(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeOK(w, map[string]any{
-		"version":        "V1.0.0",
+		"version":        "V2.0.0",
 		"branch":         branch,
 		"lastCommit":     lastCommit,
 		"lastCommitDate": lastCommitDate,

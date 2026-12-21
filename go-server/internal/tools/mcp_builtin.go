@@ -251,7 +251,7 @@ func InitBuiltinMcpServers() ([]BuiltinSession, error) {
 		entries := groups[g]
 		serverName := fmt.Sprintf("acm-%s", g)
 		server := mcp.NewServer(&mcp.Implementation{
-			Name: serverName, Version: "1.0.0",
+			Name: serverName, Version: "2.0.0",
 		}, nil)
 
 		for _, e := range entries {
@@ -276,7 +276,7 @@ func InitBuiltinMcpServers() ([]BuiltinSession, error) {
 		}(g)
 
 		client := mcp.NewClient(&mcp.Implementation{
-			Name: fmt.Sprintf("acm-%s-client", g), Version: "1.0.0",
+			Name: fmt.Sprintf("acm-%s-client", g), Version: "2.0.0",
 		}, nil)
 		session, err := client.Connect(context.Background(), clientTransport, nil)
 		if err != nil {

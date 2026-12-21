@@ -361,7 +361,7 @@ type McpToolInfo struct {
 // connectToServer 连接到单个 MCP Server，发现工具并缓存
 func connectToServer(s dao.McpServer) (*mcpSessionEntry, error) {
 	client := mcp.NewClient(
-		&mcp.Implementation{Name: "AutoX", Version: "1.0.0"},
+		&mcp.Implementation{Name: "AutoX", Version: "2.0.0"},
 		nil,
 	)
 

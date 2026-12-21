@@ -58,7 +58,7 @@ import { api } from '@/api/client'
 const router = useRouter()
 const route = useRoute()
 
-const version = ref('V1.0.0')
+const version = ref('V2.0.0')
 const maximized = ref(false)
 
 const menus = [

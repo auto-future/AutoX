@@ -1,4 +1,4 @@
-﻿package service
+package service
 
 import (
 	"context"
@@ -135,9 +135,9 @@ func buildSystemPrompt() string {
 // 最近对话历史注入时的单条内容上限（避免历史全文占用大量 token）
 const (
 	// MaxRecentHistoryUserChars 单条历史中用户输入的字符上限
-	MaxRecentHistoryUserChars = 200
+	MaxRecentHistoryUserChars = 60000
 	// MaxRecentHistoryResultChars 单条历史中助手结果的字符上限
-	MaxRecentHistoryResultChars = 500
+	MaxRecentHistoryResultChars = 8000
 	// MaxRecentHistoryEntries 注入系统提示词的最近对话条数（只保留最近几条，避免浪费 token）
 	MaxRecentHistoryEntries = 5
 )
