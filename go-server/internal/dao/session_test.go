@@ -131,34 +131,32 @@ func TestSplitKeywords(t *testing.T) {
 		t.Logf("查询 %q -> %v", q, got)
 	}
 
-	// 中文 bigram 验证
+	// 中文整段优先："读取文件" 作为一个整词参与检索（不再无条件拆成"读取/取文/文件"这类 bigram，
+	// 否则一条自然语言 query 会拆出大量高频短词，导致召回爆炸）
 	kws := SplitKeywords("读取文件")
 	found := false
 	for _, k := range kws {
-		if k == "读取" || k == "文件" {
+		if k == "读取文件" {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("中文 bigram 切分失败，得到 %v", kws)
+		t.Errorf("中文整段切分失败，得到 %v", kws)
 	}
 }
 
-// TestSearchExecutionLogsBySessionNoMatch 无命中时返回最近步骤
+// TestSearchExecutionLogsBySessionNoMatch 无命中时返回空（不再兜底返回最近步骤）
 func TestSearchExecutionLogsBySessionNoMatch(t *testing.T) {
 	resetLogs(t)
 	seedLogs(t)
 
-	// 无关键词命中且未指定 roundTo -> 返回最近步骤
+	// 无关键词命中 -> 返回空，避免把无关的最近步骤当作结果
 	hits, err := SearchExecutionLogsBySession("zzzz不存在的关键词zzzz", 3, 0, 0)
 	if err != nil {
 		t.Fatalf("检索失败: %v", err)
 	}
-	if len(hits) != 3 {
-		t.Errorf("无命中时应返回最近 3 条，实际 %d 条", len(hits))
-	}
-	if len(hits) > 1 && hits[0].ID < hits[1].ID {
-		t.Errorf("无命中时应按最近优先（id 降序），实际 %d, %d", hits[0].ID, hits[1].ID)
+	if len(hits) != 0 {
+		t.Errorf("无命中时应返回空，实际 %d 条", len(hits))
 	}
 
 	// 无命中且指定 roundTo -> 返回空（精确检索）

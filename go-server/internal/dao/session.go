@@ -17,7 +17,6 @@ func nowISO() string {
 	return time.Now().Format("2006-01-02T15:04:05.000Z")
 }
 
-
 // Attachment 消息附件
 type Attachment struct {
 	ID         int64  `json:"id"`
@@ -100,9 +99,6 @@ type SessionDetail struct {
 	LogSummary map[string]LogSummaryItem `json:"logSummary"`
 }
 
-
-
-
 // DeleteMessagePair 删除单条用户输入及其对应的助手回复。
 //
 // 删除范围：
@@ -179,7 +175,6 @@ func DeleteMessagePair(userMessageID int64) ([]int64, error) {
 	}
 	return ids, nil
 }
-
 
 // ==================== 消息管理 ====================
 
@@ -509,6 +504,7 @@ func GetPreviousStepInfo(userMessageID int64, limit int) string {
 	b.WriteString("请继续执行之前的任务，不要重复上述已完成的操作。")
 	return b.String()
 }
+
 // GetIncompleteAssistantMessage 查找某条用户消息下「未完成」的助手消息。
 //
 // 用途：服务重启恢复执行时，应复用宕机前那条未跑完的助手消息，继续在其下追加步骤，
@@ -598,7 +594,6 @@ func GetMessageAttachments(messageID int64) ([]Attachment, error) {
 
 // ExecutionLogParams 创建执行日志的参数
 type ExecutionLogParams struct {
-
 	MessageID   int64
 	EventType   string
 	Round       int
@@ -652,7 +647,7 @@ func CreateExecutionLog(p ExecutionLogParams) (int64, error) {
 		 status, result, error, total_rounds, started_at, completed_at,
 		 result_stored, result_summary, result_keywords, result_files, result_meta)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        "default", p.MessageID, p.EventType, p.Round,
+		"default", p.MessageID, p.EventType, p.Round,
 		nullIfEmpty(p.Content), nullIfEmpty(p.ToolName), nullIfEmpty(p.ToolArgs), nullIfEmpty(p.Description),
 		nil, nullIfEmpty(p.Result), nullIfEmpty(p.Error), totalRounds,
 		nullIfEmpty(p.StartedAt), nullIfEmpty(p.CompletedAt),
@@ -1003,14 +998,14 @@ type StepHit struct {
 }
 
 // stopRunes 中文虚词/停用字（用于过滤无检索价值的关键词片段）
+// 注意：只保留几乎不作为实词成分的纯虚词。'能'/'会'/'要'/'有'/'为'/'以'/'很'/'地'/'得'/'就'/'都'/'也'/'还'/'而'/'及'/'其'
+// 等字经常出现在实词里（如"功能"/"能力"/"机会"/"需要"），若保留会把"用户登录功能"裁成"用户登录功"，故移除。
 var stopRunes = map[rune]bool{
 	'的': true, '了': true, '是': true, '在': true, '和': true, '与': true, '或': true,
-	'等': true, '把': true, '被': true, '就': true, '都': true, '也': true, '还': true,
-	'而': true, '及': true, '其': true, '之': true, '有': true, '我': true, '你': true,
+	'等': true, '把': true, '被': true, '之': true, '我': true, '你': true,
 	'他': true, '它': true, '这': true, '那': true, '个': true, '些': true, '么': true,
-	'吗': true, '呢': true, '吧': true, '啊': true, '着': true, '过': true, '得': true,
-	'地': true, '很': true, '会': true, '能': true, '要': true, '从': true, '到': true,
-	'对': true, '为': true, '以': true, '于': true, '并': true, '但': true, '如': true,
+	'吗': true, '呢': true, '吧': true, '啊': true, '着': true, '从': true, '到': true,
+	'对': true, '于': true, '并': true, '但': true, '如': true,
 }
 
 // isStopFragment 判断片段是否全为虚词（无检索价值）
@@ -1040,7 +1035,36 @@ func trimStopRunes(s string) string {
 	return string(runes[start:end])
 }
 
-// SplitKeywords 关键词切分：英文按空格/标点，中文补充 2-gram（导出供其他包复用）
+// genericWords 中文高频泛词（疑问词/无检索价值的常用词），不参与检索，避免召回爆炸
+var genericWords = map[string]bool{
+	"结果": true, "问题": true, "内容": true, "什么": true, "如何": true, "怎么": true,
+	"为什么": true, "可以": true, "需要": true, "使用": true, "进行": true, "方式": true,
+	"方法": true, "一个": true, "这个": true, "那个": true, "以及": true, "或者": true,
+	"但是": true, "还是": true, "其中": true, "所有": true, "全部": true, "其他": true,
+	"方面": true, "相关": true, "情况": true, "时候": true, "现在": true, "已经": true,
+	"没有": true, "不能": true, "可能": true, "应该": true, "必须": true, "我们": true,
+	"你们": true, "他们": true, "这样": true, "那样": true, "这里": true, "那里": true,
+	"之前": true, "之后": true, "上次": true, "最近": true, "太多": true, "一样": true,
+	"关于": true, "对于": true, "存在": true, "表示": true, "说明": true, "显示": true,
+	"要求": true, "帮助": true, "支持": true, "能否": true, "是否": true, "可以吗": true,
+}
+
+// isGenericWord 是否为无检索价值的泛词
+func isGenericWord(k string) bool {
+	if genericWords[k] {
+		return true
+	}
+	// 2 字以内且全部为虚词
+	if utf8.RuneCountInString(k) <= 2 && isStopFragment(k) {
+		return true
+	}
+	return false
+}
+
+// SplitKeywords 关键词切分：英文按空格/标点，中文整段优先；仅在整段无效时才退化为 2-gram。
+// 说明：早期版本无条件对所有中文片段做 2-gram 补充，导致一条自然语言 query 拆出十几个
+// 高频 bigram（如「结果」「问题」），配合「任一命中即算命中」的打分，几乎能命中所有历史记录，
+// 出现「召回过多且都是无关」的问题。现改为整段优先 + 泛词过滤，bigram 只在无有效整词时兜底。
 func SplitKeywords(query string) []string {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
@@ -1061,7 +1085,7 @@ func SplitKeywords(query string) []string {
 	keywords := []string{}
 	seen := map[string]bool{}
 	add := func(k string) {
-		if k == "" || seen[k] {
+		if k == "" || seen[k] || isGenericWord(k) {
 			return
 		}
 		seen[k] = true
@@ -1079,18 +1103,34 @@ func SplitKeywords(query string) []string {
 		add(q)
 	}
 
-	// 中文 bigram 补充（"读取文件" -> "读取"/"取文"/"文件"），跳过纯虚词组合
-	for _, seg := range cjkSegments(q) {
-		runes := []rune(seg)
-		for i := 0; i+2 <= len(runes); i++ {
-			bg := string(runes[i : i+2])
-			if isStopFragment(bg) {
-				continue
+	// 中文 2-gram 兜底：仅当整段切词没有产出任何有效关键词时才启用，
+	// 避免「读取文件」被拆成「读取/取文/文件」这类过多短词造成召回爆炸。
+	if len(keywords) == 0 {
+		for _, seg := range cjkSegments(q) {
+			runes := []rune(seg)
+			for i := 0; i+2 <= len(runes); i++ {
+				bg := string(runes[i : i+2])
+				if isStopFragment(bg) || isGenericWord(bg) {
+					continue
+				}
+				add(bg)
 			}
-			add(bg)
 		}
 	}
 	return keywords
+}
+
+// minKeywordHits 计算通过门槛所需的最少命中关键词数。
+// 规则：至少命中一半关键词（向上取整）；关键词只有一个时命中 1 个即可。
+func minKeywordHits(total int) int {
+	if total <= 1 {
+		return total
+	}
+	n := (total + 1) / 2
+	if n < 2 {
+		n = 2
+	}
+	return n
 }
 
 // cjkSegments 提取连续中文片段
@@ -1202,25 +1242,28 @@ func SearchExecutionLogsBySession(query string, limit int, roundTo int, excludeM
 
 	keywords := SplitKeywords(query)
 	if len(keywords) == 0 {
-		// 无有效关键词：返回最近的步骤（已按 id DESC 查询）
-		if len(all) > limit {
-			all = all[:limit]
-		}
-		return all, nil
+		// 无有效关键词（仅泛词/虚词）：不做兜底，直接返回空，避免返回一堆无关的最近步骤
+		return []StepHit{}, nil
 	}
 
-	// 打分
+	// 打分 + 覆盖率门槛
 	// 注意：tool_result 步骤的原始结果始终完整落库（Result 非空）；
-	// 同时把 ResultSummary / ResultKeywords / ResultFiles 纳入检索文本，摘要与关键词也能命中，提高召回率。
+	// 同时把 ResultSummary / ResultKeywords / ResultFiles 纳入检索文本，摘要与关键词也能命中。
+	// 关键：只有命中「足够多」的关键词（至少一半，且不少于 2 个除非仅 1 个关键词）才算命中，
+	// 避免「任一关键词命中即算命中」导致大量无关记录被召回。
+	requiredHits := minKeywordHits(len(keywords))
+	matched := []StepHit{}
 	for i := range all {
 		text := strings.ToLower(all[i].Content + " " + all[i].ToolName + " " +
 			all[i].ToolArgs + " " + all[i].Result + " " + all[i].Error + " " +
 			all[i].ResultSummary + " " + all[i].ResultKeywords + " " + all[i].ResultFiles)
 		score := 0
+		hits := 0
 		for _, kw := range keywords {
 			if !strings.Contains(text, kw) {
 				continue
 			}
+			hits++
 			score += utf8.RuneCountInString(kw) * 2
 			count := strings.Count(text, kw)
 			if count > 5 {
@@ -1229,26 +1272,14 @@ func SearchExecutionLogsBySession(query string, limit int, roundTo int, excludeM
 			score += count
 		}
 		all[i].Score = score
-	}
-
-	matched := []StepHit{}
-	for _, h := range all {
-		if h.Score > 0 {
-			matched = append(matched, h)
+		if hits >= requiredHits {
+			matched = append(matched, all[i])
 		}
 	}
 
-	// 无关键词命中时：未指定 roundTo 则返回最近的步骤（便于 LLM 了解上下文）；
-	// 指定了 roundTo 说明是精确检索，无命中就返回空，避免误导
+	// 无命中也返回空（不再兜底返回最近步骤）
 	if len(matched) == 0 {
-		if roundTo > 0 {
-			return []StepHit{}, nil
-		}
-		// 无命中时返回最近的步骤（已按 id DESC 查询）
-		if len(all) > limit {
-			all = all[:limit]
-		}
-		return all, nil
+		return []StepHit{}, nil
 	}
 
 	// 按分数降序（同分按 id 降序，最近的优先）
@@ -1306,14 +1337,18 @@ func searchMsgs(keywords []string, limit int, excludeMsgID int64) []ChatMessageH
 		all = append(all, h)
 	}
 
-	// 打分
+	// 打分 + 覆盖率门槛（命中至少一半关键词才算命中，避免「任一命中」召回爆炸）
+	requiredHits := minKeywordHits(len(keywords))
+	matched := []ChatMessageHit{}
 	for i := range all {
 		text := strings.ToLower(all[i].Content)
 		score := 0
+		hits := 0
 		for _, kw := range keywords {
 			if !strings.Contains(text, kw) {
 				continue
 			}
+			hits++
 			score += utf8.RuneCountInString(kw) * 2
 			count := strings.Count(text, kw)
 			if count > 5 {
@@ -1322,27 +1357,15 @@ func searchMsgs(keywords []string, limit int, excludeMsgID int64) []ChatMessageH
 			score += count
 		}
 		all[i].Score = score
+		if hits >= requiredHits {
+			matched = append(matched, all[i])
+		}
 	}
 
-	// 过滤无命中
-	matched := []ChatMessageHit{}
-	for _, h := range all {
-		if h.Score > 0 {
-			matched = append(matched, h)
-		}
-	}
+	// 无命中直接返回空：不再兜底返回「最近 3 条用户消息」，
+	// 否则查不到时会把与 query 无关的最近消息当作结果返回。
 	if len(matched) == 0 {
-		// 无匹配时返回最近的 3 条用户消息作为上下文
-		recent := []ChatMessageHit{}
-		for _, h := range all {
-			if h.Role == "user" {
-				recent = append(recent, h)
-				if len(recent) >= 3 {
-					break
-				}
-			}
-		}
-		return recent
+		return []ChatMessageHit{}
 	}
 
 	sort.SliceStable(matched, func(i, j int) bool {
@@ -1413,16 +1436,16 @@ func GetMessageProjectRemark(messageID int64) (project, remark string, err error
 
 // UserTaskItem 用户消息任务条目（每个用户输入 = 一个任务）
 type UserTaskItem struct {
-	MessageID        int64  `json:"messageId"`
-	UserContent      string `json:"userContent"`
-	AssistantContent string `json:"assistantContent"`
-	AssistantMessageID int64 `json:"assistantMessageId,omitempty"` // 该用户消息对应最新一条助手消息 ID（用于加载执行步骤）
-	RoundCount       int    `json:"roundCount"`
-	State            string `json:"state,omitempty"` // 消息状态：waiting/evaluating/running/done/failed
-	Project          string `json:"project"`
-	Remark           string `json:"remark"`
-	CreatedAt        string `json:"createdAt"`
-	UpdatedAt        string `json:"updatedAt"`
+	MessageID          int64  `json:"messageId"`
+	UserContent        string `json:"userContent"`
+	AssistantContent   string `json:"assistantContent"`
+	AssistantMessageID int64  `json:"assistantMessageId,omitempty"` // 该用户消息对应最新一条助手消息 ID（用于加载执行步骤）
+	RoundCount         int    `json:"roundCount"`
+	State              string `json:"state,omitempty"` // 消息状态：waiting/evaluating/running/done/failed
+	Project            string `json:"project"`
+	Remark             string `json:"remark"`
+	CreatedAt          string `json:"createdAt"`
+	UpdatedAt          string `json:"updatedAt"`
 }
 
 // ListUserTasks 返回某用户下全部「用户消息任务」。
@@ -1482,6 +1505,7 @@ func ListUserTasks(userID string) ([]UserTaskItem, error) {
 	}
 	return out, rows.Err()
 }
+
 // latestAssistantID 返回某用户消息对应的最新一条助手消息 ID。
 // 兼容两种数据结构：
 //   - 新结构：助手消息存独立表 assistant_messages（user_message_id 关联）
@@ -1508,6 +1532,7 @@ func latestAssistantID(userMsgID int64) int64 {
 	}
 	return 0
 }
+
 // GetTaskDetail 按任务（用户消息）ID 获取单条任务的完整详情。
 // 彻底去 session 概念：按 message_id 精确定位，不依赖任何会话。
 func GetTaskDetail(messageID int64) (*SessionDetail, error) {
