@@ -176,17 +176,16 @@ func renderPage(items []searchItem, offset, limit int, scope, query string) stri
 // 注意：这些函数只负责「产出条目」，不负责截断展示文本；
 // 单条正文按原样保留（内容零丢失），分页由 renderPage 统一处理。
 
-// collectChat 搜索对话消息 + 执行步骤，按相关度/时间排序。
+// collectChat 搜索对话消息 + 执行步骤（混合语义检索：向量 + 关键词）。
 // includeCurrent=false 时只搜索历史用户输入的步骤，排除当前正在执行的步骤。
 // 去 session 化：在固定用户维度（user_id='default'）下检索。
 func collectChat(query string, cand int, includeCurrent bool) []searchItem {
-	msgs, steps, err := dao.SearchChatUnified(query, cand, includeCurrent)
-	if err != nil {
-		return []searchItem{{
-			Scope:  "chat",
-			Header: "搜索对话失败: " + err.Error(),
-		}}
+	var excludeMsgID int64
+	if !includeCurrent {
+		excludeMsgID = dao.GetCurrentMessageID()
 	}
+	msgs := service.SearchChatMessagesHybrid(query, cand, excludeMsgID)
+	steps := service.SearchExecutionLogsHybrid(query, cand, excludeMsgID)
 
 	items := make([]searchItem, 0, len(msgs)+len(steps))
 
@@ -277,20 +276,25 @@ func collectTools(query string, cand int) []searchItem {
 		return collectToolsFallback(query, cache, cand)
 	}
 
-	const threshold = 0.2
+	// 混合语义检索：向量语义分 + 关键词过滤分（与 chat/servers/databases 口径一致）
+	keywords := dao.SplitKeywords(query)
 	type hit struct {
 		tool  service.McpToolInfo
 		score float64
 	}
 	hits := make([]hit, 0)
 	for _, te := range cache {
-		if len(te.Embedding) == 0 {
+		var vecScore float64
+		if len(te.Embedding) > 0 {
+			vecScore = service.CosineSimilarity(queryVec, te.Embedding)
+		}
+		text := te.Tool.Name + " " + te.Tool.Description
+		kwScore, kwPassed := service.KeywordScoreForText(text, keywords)
+		score, matched := service.HybridScore(vecScore, kwScore, kwPassed)
+		if !matched {
 			continue
 		}
-		s := service.CosineSimilarity(queryVec, te.Embedding)
-		if s > threshold {
-			hits = append(hits, hit{tool: te.Tool, score: s})
-		}
+		hits = append(hits, hit{tool: te.Tool, score: score})
 	}
 
 	if len(hits) == 0 {
@@ -373,7 +377,7 @@ func matchAnyKeyword(text string, keywords []string) bool {
 	return false
 }
 
-// collectServers 搜索服务器
+// collectServers 搜索服务器（混合语义检索：向量 + 关键词）
 func collectServers(query string, cand int) []searchItem {
 	servers, err := dao.ListServers()
 	if err != nil {
@@ -383,33 +387,23 @@ func collectServers(query string, cand int) []searchItem {
 		return []searchItem{{Scope: "servers", Header: "暂无配置的服务器。"}}
 	}
 
-	keywords := dao.SplitKeywords(query)
-	items := []searchItem{}
-	for _, s := range servers {
-		text := strings.ToLower(s.Name + " " + s.Host + " " + orEmptyAny(s.Description))
-		matched := len(keywords) == 0
-		for _, kw := range keywords {
-			if strings.Contains(text, kw) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
+	hits, err := service.SearchServersHybrid(query, cand)
+	if err != nil {
+		return []searchItem{{Scope: "servers", Header: "搜索服务器失败: " + err.Error()}}
+	}
+	if len(hits) == 0 {
+		return []searchItem{{Scope: "servers", Header: fmt.Sprintf("未找到与 %q 相关的服务器。", query)}}
+	}
+
+	items := make([]searchItem, 0, len(hits))
+	for _, h := range hits {
+		s := h.Server
 		items = append(items, searchItem{
 			Scope:  "servers",
-			Header: fmt.Sprintf("[ID %d] %s", s.ID, s.Name),
+			Header: fmt.Sprintf("[ID %d] %s (相关度 %.3f)", s.ID, s.Name, h.Score),
 			Body: fmt.Sprintf("  地址: %s:%d\n  用户: %s (认证: %s)\n  描述: %s\n",
 				s.Host, s.Port, s.Username, s.AuthType, orEmptyAny(s.Description)),
 		})
-		if cand > 0 && len(items) >= cand {
-			break
-		}
-	}
-
-	if len(items) == 0 {
-		return []searchItem{{Scope: "servers", Header: fmt.Sprintf("未找到与 %q 相关的服务器。", query)}}
 	}
 	return items
 }
@@ -590,17 +584,12 @@ func decodeToolResultMeta(raw string) *service.ToolResultMeta {
 	return &meta
 }
 
-// collectHistory 检索全部历史用户输入与执行步骤（跨会话经验复用）。
+// collectHistory 检索全部历史用户输入与执行步骤（跨会话经验复用，混合语义检索）。
 // 去 session 化后统一在用户维度下检索全部历史（含当前）；
 // 与 collectChat 的区别：collectHistory 不做「排除当前执行步骤」的过滤。
 func collectHistory(query string, cand int) []searchItem {
-	msgs, steps, err := dao.SearchChatUnified(query, cand, true)
-	if err != nil {
-		return []searchItem{{
-			Scope:  "history",
-			Header: "搜索历史会话失败: " + err.Error(),
-		}}
-	}
+	msgs := service.SearchChatMessagesHybrid(query, cand, 0)
+	steps := service.SearchExecutionLogsHybrid(query, cand, 0)
 
 	items := make([]searchItem, 0, len(msgs)+len(steps))
 

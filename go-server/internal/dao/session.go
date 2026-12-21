@@ -1407,6 +1407,122 @@ func SearchChatUnified(query string, limit int, includeCurrent bool) ([]ChatMess
 	return msgs, steps, nil
 }
 
+// ==================== 混合语义检索用的「全量候选」读取 ====================
+//
+// 说明：以下函数不做任何关键词过滤，直接读取全部候选记录，供 service 层
+// 的混合语义检索（向量 + 关键词）统一打分；关键词过滤/向量召回的判定在
+// service/memory_search.go 中完成。
+
+// ListChatMessagesAll 读取全部对话消息候选（供混合语义检索打分）。
+// excludeMsgID > 0 时排除指定消息。
+func ListChatMessagesAll(excludeMsgID int64) []ChatMessageHit {
+	d := db.MustGet()
+	sqlStr := "SELECT id, role, content, created_at FROM chat_messages WHERE user_id = 'default'"
+	args := []any{}
+	if excludeMsgID > 0 {
+		sqlStr += " AND id != ?"
+		args = append(args, excludeMsgID)
+	}
+	sqlStr += " ORDER BY id DESC"
+
+	rows, err := d.Query(sqlStr, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	out := []ChatMessageHit{}
+	for rows.Next() {
+		var h ChatMessageHit
+		var content sql.NullString
+		if err := rows.Scan(&h.MessageID, &h.Role, &content, &h.CreatedAt); err != nil {
+			continue
+		}
+		if content.Valid {
+			h.Content = content.String
+		}
+		if h.Content == "" {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+// ListExecutionLogsAll 读取全部执行步骤候选（供混合语义检索打分）。
+// excludeMsgID > 0 时排除指定消息的步骤。
+func ListExecutionLogsAll(excludeMsgID int64) []StepHit {
+	d := db.MustGet()
+
+	sqlStr := `SELECT id, message_id, event_type, round, content, tool_name, tool_args,
+		result, error, created_at,
+		result_stored, result_summary, result_keywords, result_files, result_meta
+		FROM execution_logs WHERE user_id = 'default'`
+	args := []any{}
+	if excludeMsgID > 0 {
+		sqlStr += " AND (message_id IS NULL OR message_id != ?)"
+		args = append(args, excludeMsgID)
+	}
+	sqlStr += " ORDER BY id DESC"
+
+	rows, err := d.Query(sqlStr, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	out := []StepHit{}
+	for rows.Next() {
+		var h StepHit
+		var messageID sql.NullInt64
+		var content, toolName, toolArgs, result, errText sql.NullString
+		var resultStored sql.NullInt64
+		var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
+		if err := rows.Scan(&h.ID, &messageID, &h.EventType, &h.Round, &content, &toolName,
+			&toolArgs, &result, &errText, &h.CreatedAt,
+			&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta); err != nil {
+			continue
+		}
+		if messageID.Valid {
+			h.MessageID = messageID.Int64
+		}
+		if content.Valid {
+			h.Content = content.String
+		}
+		if toolName.Valid {
+			h.ToolName = toolName.String
+		}
+		if toolArgs.Valid {
+			h.ToolArgs = toolArgs.String
+		}
+		if result.Valid {
+			h.Result = result.String
+		}
+		if errText.Valid {
+			h.Error = errText.String
+		}
+		if resultStored.Valid {
+			v := resultStored.Int64 != 0
+			h.ResultStored = &v
+		}
+		if resultSummary.Valid {
+			h.ResultSummary = resultSummary.String
+		}
+		if resultKeywords.Valid {
+			h.ResultKeywords = resultKeywords.String
+		}
+		if resultFiles.Valid {
+			h.ResultFiles = resultFiles.String
+		}
+		if resultMeta.Valid {
+			h.ResultMeta = resultMeta.String
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+
 // UpdateMessageProjectRemark 写入用户输入的项目归属与备注（持久化，供历史查询）。
 func UpdateMessageProjectRemark(messageID int64, project, remark string) error {
 	if messageID <= 0 {
