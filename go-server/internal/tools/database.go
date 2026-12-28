@@ -16,7 +16,7 @@ type ExecuteSqlInput struct {
 	DatabaseID int64 `json:"databaseId" jsonschema:"数据库连接 ID（通过 searchMemory scope=databases 查询可得）"`
 
 	// 要执行的 SQL 语句（SELECT 查询 或 INSERT/UPDATE/DELETE）
-	Sql string `json:"sql" jsonschema:"要执行的 SQL 语句（SELECT 查询或 INSERT/UPDATE/DELETE）"`
+	Sql string `json:"sql" jsonschema:"要执行的 SQL 语句（SELECT 查询或 INSERT/UPDATE/DELETE）。对 SELECT 及大批量 UPDATE/DELETE，正式执行前应先用 EXPLAIN 分析执行计划与性能"`
 
 	// 本次执行的目的说明（便于日志阅读，选填）
 	Description string `json:"description,omitempty" jsonschema:"本次执行的目的说明（选填，如：查询用户表总数）"`
@@ -26,6 +26,8 @@ func init() {
 	RegisterMcpTool("databases", "execute_sql",
 		"对指定的数据库连接执行 SQL 语句（支持 SELECT/INSERT/UPDATE/DELETE）。"+
 			"支持的数据库类型：MySQL、PostgreSQL、达梦（DM）。"+
+			"【重要】正式执行前必须先对目标 SQL 执行 EXPLAIN 分析执行计划与性能：检查是否命中索引、是否全表扫描、扫描行数与预估代价是否合理；"+
+			"对大批量 UPDATE/DELETE 同样先用 EXPLAIN 或 SELECT 预览影响范围，确认无误后再正式执行。"+
 			"执行前先用 searchMemory(scope: databases) 查询可用的数据库连接。",
 		handleExecuteSql)
 }

@@ -228,7 +228,8 @@ func SearchChatMessagesHybrid(query string, limit int, excludeMsgID int64) []dao
 	if limit <= 0 {
 		limit = 8
 	}
-	all := dao.ListChatMessagesAll(excludeMsgID)
+	// 候选有上限（关键词预筛 + 近期补充），避免全表读取 + 全量向量化导致搜索卡死
+	all := dao.ListChatMessagesCandidates(dao.SplitKeywords(query), dao.DefaultCandidateLimit, excludeMsgID)
 	if len(all) == 0 {
 		return []dao.ChatMessageHit{}
 	}
@@ -349,7 +350,8 @@ func SearchExecutionLogsHybrid(query string, limit int, excludeMsgID int64) []da
 	if limit <= 0 {
 		limit = 8
 	}
-	all := dao.ListExecutionLogsAll(excludeMsgID)
+	// 候选有上限（关键词预筛 + 近期补充），避免全表读取 + 全量向量化导致搜索卡死
+	all := dao.ListExecutionLogsCandidates(dao.SplitKeywords(query), dao.DefaultCandidateLimit, excludeMsgID)
 	if len(all) == 0 {
 		return []dao.StepHit{}
 	}

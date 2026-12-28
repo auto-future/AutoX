@@ -121,9 +121,10 @@ func handleTestConnection(w http.ResponseWriter, r *http.Request) {
 	}
 
 	payload, _ := json.Marshal(map[string]any{
-		"model":      model,
-		"messages":   []map[string]string{{"role": "user", "content": "hi"}},
-		"max_tokens": 1,
+		"model":            model,
+		"messages":         []map[string]string{{"role": "user", "content": "hi"}},
+		"max_tokens":       1,
+		"reasoning_effort": "none",
 	})
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)

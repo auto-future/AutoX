@@ -71,3 +71,10 @@ _get_*.py
 go-server/desktop/embed/embedding/*/
 go-server/desktop/embed/embedding/**/*
 
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Build error logs
+*.log.err

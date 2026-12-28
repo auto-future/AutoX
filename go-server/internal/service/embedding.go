@@ -2,6 +2,7 @@
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -49,6 +50,50 @@ type BGEEngine struct {
 	apiKey    string
 	client    *http.Client
 	available bool // 最近一次调用是否成功
+	lastFail  time.Time // 最近一次调用失败时间（用于失败熔断）
+}
+
+const (
+	// embedQueryTimeout 单条 query 向量化超时（searchMemory 的 queryVector 走这里）。
+	// 服务不可用时能快速失败并降级为纯关键词检索，不再卡住整个搜索。
+	embedQueryTimeout = 8 * time.Second
+
+	// embedBatchTimeout 单批批量向量化超时。
+	embedBatchTimeout = 30 * time.Second
+
+	// embedMaxBatch 批量向量化单批最大条数上限。
+	// 硬性要求：临时向量化 / 批量向量化必须分批，单批恒不超过 100 条，
+	// 防止一次性把大批文本 padding 到最长序列后推理导致内存暴涨。
+	embedMaxBatch = 100
+
+	// embedFailCooldown 失败熔断冷却时间：失败后这段时间内不再尝试 HTTP，直接降级。
+	embedFailCooldown = 30 * time.Second
+)
+
+// inCooldown 是否处于失败熔断期。
+func (e *BGEEngine) inCooldown() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return !e.lastFail.IsZero() && time.Since(e.lastFail) < embedFailCooldown
+}
+
+// markFailure 记录一次失败（进入熔断期）。
+func (e *BGEEngine) markFailure() {
+	e.mu.Lock()
+	e.available = false
+	e.lastFail = time.Now()
+	e.mu.Unlock()
+}
+
+// markSuccess 记录一次成功（清除熔断并更新维度）。
+func (e *BGEEngine) markSuccess(dim int) {
+	e.mu.Lock()
+	if dim > 0 {
+		e.dimension = dim
+	}
+	e.available = true
+	e.lastFail = time.Time{}
+	e.mu.Unlock()
 }
 
 // NewBGEEngine 创建 BGE 引擎（从数据库配置读取，没有则回退环境变量）
@@ -141,23 +186,21 @@ type embeddingResponse struct {
 	} `json:"error,omitempty"`
 }
 
-// Embed 单条文本向量化
+// Embed 单条文本向量化（query 场景，超时较短，且带失败熔断）
 func (e *BGEEngine) Embed(text string) []float64 {
-	vecs, err := e.embedBatchHTTP([]string{text})
+	if e.inCooldown() {
+		return nil
+	}
+	vecs, err := e.embedBatchHTTP([]string{text}, embedQueryTimeout)
 	if err != nil {
-		e.mu.Lock()
-		e.available = false
-		e.mu.Unlock()
+		e.markFailure()
 		fmt.Printf("[Embedding] BGE 调用失败: %v\n", err)
 		return nil
 	}
 	if len(vecs) == 0 || len(vecs[0]) == 0 {
 		return nil
 	}
-	e.mu.Lock()
-	e.dimension = len(vecs[0])
-	e.available = true
-	e.mu.Unlock()
+	e.markSuccess(len(vecs[0]))
 	return vecs[0]
 }
 
@@ -167,8 +210,14 @@ func (e *BGEEngine) EmbedBatch(texts []string) [][]float64 {
 		return [][]float64{}
 	}
 
-	// 分批调用（每批最多 32 条）
-	const batchSize = 32
+	// 熔断：Embedding 服务刚失败过，直接全部降级为 nil（避免每批都等一次超时）
+	if e.inCooldown() {
+		return make([][]float64, len(texts))
+	}
+
+	// 分批调用（单批最多 embedMaxBatch 条，恒不大于 100），单批独立超时。
+	// 分批上限被硬性控制在 <=100，防止一次性把大批文本 padding 后推理拉爆内存。
+	const batchSize = embedMaxBatch
 	out := make([][]float64, 0, len(texts))
 
 	for i := 0; i < len(texts); i += batchSize {
@@ -177,23 +226,19 @@ func (e *BGEEngine) EmbedBatch(texts []string) [][]float64 {
 			end = len(texts)
 		}
 		batch := texts[i:end]
-		vecs, err := e.embedBatchHTTP(batch)
+		vecs, err := e.embedBatchHTTP(batch, embedBatchTimeout)
 		if err != nil {
-			e.mu.Lock()
-			e.available = false
-			e.mu.Unlock()
+			e.markFailure()
 			fmt.Printf("[Embedding] BGE 批量调用失败 (batch %d-%d): %v\n", i, end, err)
-			for range batch {
+			// 失败即中止后续批次：服务不可用时继续逐批等待毫无意义（每批都要等满超时）
+			for range texts[len(out):] {
 				out = append(out, nil)
 			}
-			continue
+			return out
 		}
 		for _, v := range vecs {
 			if len(v) > 0 {
-				e.mu.Lock()
-				e.dimension = len(v)
-				e.available = true
-				e.mu.Unlock()
+				e.markSuccess(len(v))
 			}
 			out = append(out, v)
 		}
@@ -203,7 +248,10 @@ func (e *BGEEngine) EmbedBatch(texts []string) [][]float64 {
 }
 
 // embedBatchHTTP 调用 BGE 服务批量向量化
-func (e *BGEEngine) embedBatchHTTP(texts []string) ([][]float64, error) {
+func (e *BGEEngine) embedBatchHTTP(texts []string, timeout time.Duration) ([][]float64, error) {
+	if timeout <= 0 {
+		timeout = embedBatchTimeout
+	}
 	if len(texts) == 0 {
 		return [][]float64{}, nil
 	}
@@ -223,7 +271,9 @@ func (e *BGEEngine) embedBatchHTTP(texts []string) ([][]float64, error) {
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(bodyBytes))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +282,7 @@ func (e *BGEEngine) embedBatchHTTP(texts []string) ([][]float64, error) {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 
-	resp, err := e.client.Do(req)
+	resp, err := e.client.Do(req.WithContext(ctx))
 	if err != nil {
 		return nil, err
 	}

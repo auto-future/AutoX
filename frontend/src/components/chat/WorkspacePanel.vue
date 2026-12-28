@@ -27,7 +27,7 @@
         <template #icon><MenuUnfoldOutlined /></template>
       </a-button>
     </div>
-    <div v-if="!collapsed" class="tree-content">
+    <div v-if="!collapsed" class="tree-content" @scroll.capture="emit('close-context-menu')">
       <div class="workspace-path-bar">
         <a-input
           :value="pathInput"
@@ -184,6 +184,7 @@ const emit = defineEmits<{
   (e: 'delete-node'): void
   (e: 'rename-node'): void
   (e: 'create-folder'): void
+  (e: 'close-context-menu'): void
 }>()
 </script>
 

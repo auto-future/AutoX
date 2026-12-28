@@ -392,6 +392,10 @@ func initTables(d *sql.DB) error {
 	// 迁移：删除已废弃的 task_records 和 token_stats 表
 	d.Exec("DROP TABLE IF EXISTS token_stats")
 	d.Exec("DROP TABLE IF EXISTS task_records")
+	// 项目管理系统表（项目管理工具集）
+	if e := initProjectTables(d); e != nil {
+		return e
+	}
 
 	return nil
 }
@@ -896,4 +900,47 @@ func rebuildExecutionLogsRemoveFK(d *sql.DB) error {
 	}
 	fmt.Println("[DB] ✓ 已重建 execution_logs 表并移除 message_id 外键约束")
 	return nil
+}
+
+// initProjectTables creates project management tables (project_info / project_changes).
+func initProjectTables(d *sql.DB) error {
+	const ddl = `
+CREATE TABLE IF NOT EXISTS project_info (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  name         TEXT NOT NULL,
+  code         TEXT NOT NULL DEFAULT '',
+  path         TEXT,
+  repo_url     TEXT,
+  owner        TEXT,
+  tech_stack   TEXT,
+  status       TEXT NOT NULL DEFAULT 'active',
+  description  TEXT,
+  tags         TEXT,
+  user_id      TEXT NOT NULL DEFAULT 'default',
+  created_at   TEXT DEFAULT (datetime('now')),
+  updated_at   TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS project_changes (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id    INTEGER NOT NULL REFERENCES project_info(id) ON DELETE CASCADE,
+  change_type   TEXT NOT NULL DEFAULT 'feature',
+  title         TEXT NOT NULL,
+  description   TEXT,
+  author        TEXT,
+  impact        TEXT,
+  version       TEXT,
+  related_files TEXT,
+  tags          TEXT,
+  user_id       TEXT NOT NULL DEFAULT 'default',
+  created_at    TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_project_info_name ON project_info(name);
+CREATE INDEX IF NOT EXISTS idx_project_info_code ON project_info(code);
+CREATE INDEX IF NOT EXISTS idx_project_info_status ON project_info(status);
+CREATE INDEX IF NOT EXISTS idx_project_changes_project ON project_changes(project_id);
+CREATE INDEX IF NOT EXISTS idx_project_changes_type ON project_changes(change_type);
+CREATE INDEX IF NOT EXISTS idx_project_changes_created ON project_changes(created_at DESC);
+`
+	_, err := d.Exec(ddl)
+	return err
 }

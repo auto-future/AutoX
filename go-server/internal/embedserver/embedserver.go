@@ -450,22 +450,34 @@ def embeddings(req: EmbeddingRequest):
     if not texts:
         return {"object": "list", "model": MODEL_NAME, "data": []}
 
-    input_ids, attention_mask, token_type_ids = encode_texts(texts)
-    values = {
-        "input_ids": input_ids,
-        "attention_mask": attention_mask,
-        "token_type_ids": token_type_ids,
-    }
-    feeds = {name: values[name] for name in input_names if name in values}
-    outputs = session.run(None, feeds)
-    hidden = np.asarray(outputs[0])
-    mask = np.asarray(attention_mask, dtype=np.float32)[:, :, None]
-    summed = (hidden * mask).sum(axis=1)
-    counts = np.clip(mask.sum(axis=1), 1e-9, None)
-    vectors = summed / counts
-    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-    norms = np.clip(norms, 1e-9, None)
-    vectors = vectors / norms
+    # 分批：单批最多 100 条，防止一次性把大批文本 padding 后推理拉爆内存
+    MAX_BATCH = 100
+    all_vectors = []
+    total = len(texts)
+    for start in range(0, total, MAX_BATCH):
+        batch = texts[start:start + MAX_BATCH]
+        input_ids, attention_mask, token_type_ids = encode_texts(batch)
+        values = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            "token_type_ids": token_type_ids,
+        }
+        feeds = {name: values[name] for name in input_names if name in values}
+        outputs = session.run(None, feeds)
+        hidden = np.asarray(outputs[0])
+        mask = np.asarray(attention_mask, dtype=np.float32)[:, :, None]
+        summed = (hidden * mask).sum(axis=1)
+        counts = np.clip(mask.sum(axis=1), 1e-9, None)
+        vectors = summed / counts
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        norms = np.clip(norms, 1e-9, None)
+        vectors = vectors / norms
+        all_vectors.append(vectors)
+
+    if all_vectors:
+        vectors = np.concatenate(all_vectors, axis=0)
+    else:
+        vectors = np.zeros((0, 1), dtype=np.float32)
 
     data = []
     for index, vector in enumerate(vectors):

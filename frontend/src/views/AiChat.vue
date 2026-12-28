@@ -30,6 +30,7 @@
         @delete-node="deleteNode"
         @rename-node="renameNode"
         @create-folder="createFolder"
+        @close-context-menu="closeContextMenu"
       />
       <!-- 工作区 ↔ 对话记录 栅栏 -->
       <ResizeHandle
@@ -215,6 +216,7 @@ const {
   contextMenu,
   clipboard,
   onTreeContextMenu,
+  closeContextMenu,
   copyTreePath,
   copyNode,
   pasteNode,

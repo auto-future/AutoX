@@ -1,4 +1,4 @@
-# 通用自主智能体（Autonomous Agent）设计文档
+﻿# 通用自主智能体（Autonomous Agent）设计文档
 
 > 本文档描述一个与具体业务无关的通用自主智能体架构，核心设计目标为：**让大语言模型（LLM）通过结构化输出自主决策、调用工具、检索记忆，并在长对话中持续保持上下文可控。**
 
@@ -87,21 +87,28 @@
 
 ```markdown
 ```step
-{"name":"think","input":{"thought":"我需要先查询当前系统状态"}}
+name: think
+input:
+  thought: 我需要先查询当前系统状态
 ```
 
 ```step
-{"name":"executeTool","input":{"mcp_tool_name":"get_system_status","mcp_inputs":{},"description":"查询系统状态"}}
+name: executeTool
+input:
+  mcp_tool_name: get_system_status
+  mcp_inputs: {}
+  description: 查询系统状态
 ```
 ```
 
 **规则约束**（通过系统提示词强制）：
-1. 每个 ` ```step ` 块内必须是**合法 JSON**，禁止注释、尾随逗号、多余文字。
+1. 每个 ` ```step ` 块内必须是**合法 TOON 格式**（Token-Oriented Object Notation：`key: value` + 2 空格缩进，不使用 JSON 花括号），禁止注释、多余文字。
 2. `name` 为工具名，`input` 为参数对象。
 3. 一次回复可包含**多个** step 块，按顺序依次执行。
 4. `think` 和 `executeTool` **不能**在同一次回复中混用（先思考，再行动）。
-5. 禁止使用 `<|tool_calls|>`、`<function_call>` 等模型内置特殊 token。
-6. step 块之外不可以写任何文字。
+5. 多行文本用双引号包裹，换行写成 `\n` 转义；不支持 `|` 块标量。
+6. 禁止使用 `<|tool_calls|>`、`<function_call>` 等模型内置特殊 token。
+7. step 块之外不可以写任何文字。
 
 ### 3.3 解析与容错
 

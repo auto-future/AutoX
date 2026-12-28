@@ -50,7 +50,18 @@
 
       <!-- 工具结果：与调用同卡片，默认折叠 -->
       <div v-if="hasResult && resultExpanded" class="action-result">
-        <div class="result-content msg-text" v-html="renderedResult"></div>
+        <div ref="resultBoxRef" class="result-content msg-text" v-html="renderedResult"></div>
+        <!-- 超长结果分页：仅渲染当前页，避免一次性渲染全文导致页面卡死 -->
+        <div v-if="needPaging" class="result-pager">
+          <button type="button" class="pager-btn" :disabled="currentPage <= 1" @click="gotoPage(1)">首页</button>
+          <button type="button" class="pager-btn" :disabled="currentPage <= 1" @click="gotoPage(currentPage - 1)">上一页</button>
+          <span class="pager-info">
+            第 <b>{{ currentPage }}</b> / {{ totalPages }} 页
+            <span class="pager-sub">（共 {{ totalLines }} 行，每页 {{ PAGE_LINES }} 行）</span>
+          </span>
+          <button type="button" class="pager-btn" :disabled="currentPage >= totalPages" @click="gotoPage(currentPage + 1)">下一页</button>
+          <button type="button" class="pager-btn" :disabled="currentPage >= totalPages" @click="gotoPage(totalPages)">末页</button>
+        </div>
       </div>
     </div>
 
@@ -81,7 +92,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { DownOutlined, UpOutlined } from '@ant-design/icons-vue'
 
 const props = defineProps<{
@@ -91,6 +102,8 @@ const props = defineProps<{
   formatArgs: (args: Record<string, unknown>) => string
   isExpanded: (key: string) => boolean
   toggleExpand: (key: string) => void
+  /** 历史任务折叠态下，是否默认展开工具结果（用于突出 finish_task 结果） */
+  defaultExpandResult?: boolean
 }>()
 
 /** think 工具调用会同时产生 action(tool='think') 和 think 两条事件，
@@ -148,14 +161,95 @@ const hasDesc = computed<boolean>(() => {
 // ====== 工具结果（合并进 action 卡片） ======
 const hasResult = computed(() => typeof props.ev.result === 'string' && props.ev.result.length > 0)
 const resultLength = computed(() => (props.ev.result || '').length)
-const resultExpanded = computed(() => props.isExpanded(props.eventKey + ':result'))
+/** 结果展开状态：折叠态下默认展开（除非用户手动切换过）；用户手动切换后以手动状态为准 */
+const _resultUserToggled = ref(false)
+const resultExpanded = computed(() => {
+  if (props.defaultExpandResult && !_resultUserToggled.value) return true
+  return props.isExpanded(props.eventKey + ':result')
+})
 function toggleResult() {
+  _resultUserToggled.value = true
   props.toggleExpand(props.eventKey + ':result')
 }
 
-/** 展开时才渲染全文 */
-const renderedResult = computed(() => {
+// ====== 超长结果分页：只渲染当前页，避免一次性渲染全文卡死页面 ======
+/** 每页行数 */
+const PAGE_LINES = 120
+/** 小结果阈值（字符数）：小于该值且不超过一页时，不分页，直接完整渲染 */
+const SMALL_RESULT_CHARS = 6000
+/** 单页最大字符数：单行超长内容（如无换行的大 JSON）按该长度硬切，保证分页仍生效 */
+const MAX_CHARS_PER_PAGE = 8000
+
+const resultBoxRef = ref<HTMLElement | null>(null)
+
+/** 结果按行切分（去掉末尾空行，避免出现空白页） */
+const resultLines = computed<string[]>(() => {
   const raw: string = props.ev.result || ''
+  if (!raw) return []
+  // 先按换行切分；超长单行（无换行的巨量内容）再按字符数硬切，保证分页一定生效
+  const NL = String.fromCharCode(10)
+  const lines = raw.split(NL)
+  // 去掉末尾连续空行，避免出现空白页
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  return lines.flatMap((line) => {
+    if (line.length <= MAX_CHARS_PER_PAGE) return [line]
+    const chunks: string[] = []
+    for (let i = 0; i < line.length; i += MAX_CHARS_PER_PAGE) {
+      chunks.push(line.slice(i, i + MAX_CHARS_PER_PAGE))
+    }
+    return chunks
+  })
+})
+
+const totalLines = computed(() => resultLines.value.length)
+
+/** 是否需要分页：行数超一页 或 字符数超阈值 */
+const needPaging = computed(
+  () => totalLines.value > PAGE_LINES || resultLength.value > SMALL_RESULT_CHARS,
+)
+
+/** 总页数 */
+const totalPages = computed(() =>
+  needPaging.value ? Math.max(1, Math.ceil(totalLines.value / PAGE_LINES)) : 1,
+)
+
+/** 当前页码（1 起） */
+const currentPage = ref(1)
+
+// 切换事件（组件复用）时重置页码
+watch(
+  () => props.eventKey,
+  () => {
+    currentPage.value = 1
+  },
+)
+// 结果变化（流式更新）时保证页码不越界
+watch(totalPages, (tp) => {
+  if (currentPage.value > tp) currentPage.value = tp
+  if (currentPage.value < 1) currentPage.value = 1
+})
+
+function gotoPage(p: number) {
+  const tp = totalPages.value
+  const next = Math.min(Math.max(1, Math.floor(p) || 1), tp)
+  if (next === currentPage.value) return
+  currentPage.value = next
+  // 翻页后把结果区滚回顶部
+  nextTick(() => {
+    if (resultBoxRef.value) resultBoxRef.value.scrollTop = 0
+  })
+}
+
+/** 当前页文本：分页时只取当前页片段，不分页时取全文 */
+const pagedResultText = computed(() => {
+  if (!needPaging.value) return props.ev.result || ''
+  const start = (currentPage.value - 1) * PAGE_LINES
+  return resultLines.value.slice(start, start + PAGE_LINES).join(String.fromCharCode(10))
+})
+
+/** 仅对当前页文本做 markdown 渲染 */
+const renderedResult = computed(() => {
+  const raw = pagedResultText.value
   if (!raw) return ''
   return props.renderMarkdown(raw)
 })
@@ -474,6 +568,57 @@ const usageTitle = computed<string>(() => {
 }
 
 /* 结果正文 */
+/* ====== 超长结果分页条 ====== */
+.result-pager {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 6px 4px 0;
+  border-top: 1px dashed #eef1f5;
+  font-size: 12px;
+  color: #64748b;
+}
+.pager-btn {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
+  line-height: 1;
+  color: #475569;
+  background: #f8fafc;
+  border: 1px solid #e5eaf1;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+.pager-btn:hover:not(:disabled) {
+  color: #1f2937;
+  background: #eef2f7;
+  border-color: #d8e0ea;
+}
+.pager-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.pager-info {
+  flex: 1 1 auto;
+  min-width: 140px;
+  text-align: center;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+.pager-info b {
+  color: #334155;
+  font-weight: 600;
+}
+.pager-sub {
+  color: #a3aebd;
+  font-size: 11px;
+}
+
+/* 结果正文 */
 .result-content {
   padding: 11px 13px;
   background: #fbfcfd;
@@ -485,6 +630,12 @@ const usageTitle = computed<string>(() => {
   word-break: break-word;
 }
 .result-content :deep(p) { margin: 0 0 8px 0; }
+/* 单行超长内容（如无换行的大 JSON）也不会把卡片撑爆 */
+.result-content {
+  max-height: 60vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
 .result-content :deep(p:last-child) { margin-bottom: 0; }
 .result-content :deep(pre) {
   background: #1f2430;

@@ -58,46 +58,64 @@ class BGEModel:
         self.dim = out_shape[2] if len(out_shape) == 3 else out_shape[1]
         print(f"  ✓ {self.name}: dim={self.dim}, tokenizer loaded")
 
+    # 单批最大编码条数：临时向量化 / 批量向量化必须分批，单批不超过该值，
+    # 防止一次性把大批文本 padding 到最长序列后推理导致内存暴涨。
+    MAX_ENCODE_BATCH = 100
+
     def encode(self, texts: list[str]) -> list[list[float]]:
-        """批量编码文本为 embedding 向量"""
+        """批量编码文本为 embedding 向量。
+
+        不再一次性处理全部文本，而是按 MAX_ENCODE_BATCH 分批：
+        每批独立 padding 到本批最长序列并推理，结果顺序拼接返回。
+        这能避免一次性把超大 batch padding 到全局最长序列，从而拉爆内存。
+        """
         if not texts:
             return []
 
-        # 先禁用 padding 获取实际 token 长度，再按最长序列 padding
-        self.tokenizer.no_padding()
-        pre = self.tokenizer.encode_batch(texts)
-        max_len = max(len(e.ids) for e in pre)
-        self.tokenizer.enable_padding(length=max_len)
+        all_vecs: list[list[float]] = []
+        batch_size = self.MAX_ENCODE_BATCH
 
-        # tokenize（带 padding）
-        encoded = self.tokenizer.encode_batch(texts)
-        input_ids = np.array([e.ids for e in encoded], dtype=np.int64)
-        attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
-        token_type_ids = np.array([e.type_ids for e in encoded], dtype=np.int64)
+        # 分批：每批最多 MAX_ENCODE_BATCH 条，独立 padding / 推理
+        for start in range(0, len(texts), batch_size):
+            batch_texts = texts[start:start + batch_size]
 
-        # 推理
-        outputs = self.session.run(
-            None,
-            {
-                "input_ids": input_ids,
-                "attention_mask": attention_mask,
-                "token_type_ids": token_type_ids,
-            },
-        )
-        last_hidden = outputs[0]  # [batch, seq_len, dim]
+            # 先禁用 padding 获取实际 token 长度，再按本批最长序列 padding
+            self.tokenizer.no_padding()
+            pre = self.tokenizer.encode_batch(batch_texts)
+            max_len = max(len(e.ids) for e in pre)
+            self.tokenizer.enable_padding(length=max_len)
 
-        # Mean pooling + L2 normalize
-        mask_expanded = attention_mask[:, :, np.newaxis].astype(np.float32)
-        sum_embeddings = (last_hidden * mask_expanded).sum(axis=1)
-        sum_mask = mask_expanded.sum(axis=1).clip(min=1e-9)
-        mean_embeddings = sum_embeddings / sum_mask
+            # tokenize（带 padding）
+            encoded = self.tokenizer.encode_batch(batch_texts)
+            input_ids = np.array([e.ids for e in encoded], dtype=np.int64)
+            attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
+            token_type_ids = np.array([e.type_ids for e in encoded], dtype=np.int64)
 
-        # L2 归一化
-        norms = np.linalg.norm(mean_embeddings, axis=1, keepdims=True)
-        norms = norms.clip(min=1e-9)
-        normalized = mean_embeddings / norms
+            # 推理
+            outputs = self.session.run(
+                None,
+                {
+                    "input_ids": input_ids,
+                    "attention_mask": attention_mask,
+                    "token_type_ids": token_type_ids,
+                },
+            )
+            last_hidden = outputs[0]  # [batch, seq_len, dim]
 
-        return normalized.tolist()
+            # Mean pooling + L2 normalize
+            mask_expanded = attention_mask[:, :, np.newaxis].astype(np.float32)
+            sum_embeddings = (last_hidden * mask_expanded).sum(axis=1)
+            sum_mask = mask_expanded.sum(axis=1).clip(min=1e-9)
+            mean_embeddings = sum_embeddings / sum_mask
+
+            # L2 归一化
+            norms = np.linalg.norm(mean_embeddings, axis=1, keepdims=True)
+            norms = norms.clip(min=1e-9)
+            normalized = mean_embeddings / norms
+
+            all_vecs.extend(normalized.tolist())
+
+        return all_vecs
 
 
 # ======================== 服务 ========================

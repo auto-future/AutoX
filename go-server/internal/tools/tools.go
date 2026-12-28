@@ -54,7 +54,7 @@ func ToolSpecs() []service.ToolSpec {
 			Type: "function",
 			Function: service.FunctionDef{
 				Name:        "searchMemory",
-				Description: "多维度搜索工具，支持搜索当前对话的历史记录、其他会话的历史步骤、可用工具、服务器列表、数据库连接列表。通过 scope 参数指定搜索范围，默认搜索全部。scope=chat 只查当前对话（本会话）；scope=history 查其他会话的历史用户输入步骤（跨会话经验复用）；也可用 cross_session=true 让 chat 走跨会话模式。两者严格区分，互不混淆。结果分页返回、不截断：返回内容末尾会给出本页信息与下一页 offset，需要完整内容时按 next offset 继续调用即可取全量。",
+				Description: "多维度搜索工具，支持搜索当前对话的历史记录、其他会话的历史步骤、可用工具、服务器列表、数据库连接列表、项目变更记录。通过 scope 参数指定搜索范围，默认搜索全部。scope=chat 只查当前对话（本会话）；scope=history 查其他会话的历史用户输入步骤（跨会话经验复用）；也可用 cross_session=true 让 chat 走跨会话模式。两者严格区分，互不混淆。scope=projects 检索项目变更记录（向量语义+关键词混合），可用 project_id 限定单个项目。结果分页返回、不截断：返回内容末尾会给出本页信息与下一页 offset，需要完整内容时按 next offset 继续调用即可取全量。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -64,8 +64,8 @@ func ToolSpecs() []service.ToolSpec {
 						},
 						"scope": map[string]any{
 							"type":        "string",
-							"enum":        []string{"all", "chat", "history", "tools", "servers", "databases"},
-							"description": "搜索范围：all=全部, chat=当前对话的消息与执行步骤（本会话）, history=其他会话的历史用户输入步骤（跨会话）, tools=可用工具列表, servers=服务器列表, databases=数据库连接列表",
+							"enum":        []string{"all", "chat", "history", "tools", "servers", "databases", "projects"},
+							"description": "搜索范围：all=全部, chat=当前对话的消息与执行步骤（本会话）, history=其他会话的历史用户输入步骤（跨会话）, tools=可用工具列表, servers=服务器列表, databases=数据库连接列表, projects=项目变更记录（向量语义+关键词混合检索，可用 project_id 限定单个项目）",
 						},
 						"limit": map[string]any{
 							"type":        "number",
@@ -82,6 +82,10 @@ func ToolSpecs() []service.ToolSpec {
 						"cross_session": map[string]any{
 							"type":        "boolean",
 							"description": "是否改查其他会话的历史用户输入步骤（默认 false，只查当前对话）。设为 true 时与当前对话历史严格区分：只返回除本会话之外的历史会话内容",
+						},
+						"project_id": map[string]any{
+							"type":        "number",
+							"description": "仅 scope=projects 时生效：限定在某项目内检索变更记录（0 或省略表示全部项目）。项目 ID 可通过 query_projects 查询获得",
 						},
 					},
 					"required": []string{"query"},
@@ -201,7 +205,15 @@ func CallTool(name string, args map[string]any, userID string, messageID *int64)
 
 	// 是否成功的判定：由 LLM 直接返回 true/false（max_tokens=10），
 	// 不再使用关键字过滤（原 isFailureResult 已删除）。
-	success := service.JudgeToolResultSuccess(context.Background(), currentJudgeClient(), effectiveName, args, result, err)
+	//
+	// 例外：searchMemory 跳过 LLM 判定——搜索本身可能耗时数秒，再串一次 LLM 往返
+	// 会把「搜索慢」放大成「卡死」；且搜索的失败几乎只会以 err 形式出现，直接按 err 判定即可。
+	var success bool
+	if effectiveName == "searchMemory" {
+		success = err == nil
+	} else {
+		success = service.JudgeToolResultSuccess(context.Background(), currentJudgeClient(), effectiveName, args, result, err)
+	}
 	errMsg := ""
 	if err != nil {
 		errMsg = err.Error()

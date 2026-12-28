@@ -53,6 +53,8 @@ type taskSchedulerV2 struct {
 	running bool
 	ctx     context.Context
 	cancel  context.CancelFunc
+	// lastCleanup 上次执行过期任务清理的时间（用于限制清理频率）
+	lastCleanup time.Time
 }
 
 var schedulerV2 = &taskSchedulerV2{
@@ -64,6 +66,12 @@ const tickIntervalV2 = 500 * time.Millisecond
 
 // evalTimeoutV2 单次 LLM 评估超时。
 const evalTimeoutV2 = 30 * time.Second
+// taskCleanupInterval 过期任务清理的扫描间隔（避免每 tick 都遍历 map）。
+const taskCleanupInterval = 2 * time.Minute
+
+// taskCleanupMaxAge 任务结束（done/failed/stopped）后保留在内存中的最大时长，
+// 超过即从 tasks map 删除，防止任务完成越多内存占用越大的 OOM。
+const taskCleanupMaxAge = 2 * time.Minute
 
 // ======================== 启停 ========================
 
@@ -173,6 +181,8 @@ func prepareRecoveryV2() []dao.MessageQueueItem {
 
 // tick 扫描一次 waiting 队列并调度可执行任务。
 func (s *taskSchedulerV2) tick() {
+	// 周期性清理过期任务，防止 tasks map 无限增长造成 OOM（主因修复）
+	s.cleanupTasks()
 	// 1) 先按数据库真实状态解除已经结束的依赖（防止 ID 残留导致永久等待）
 	if n, err := dao.ResolveResolvedDependencies(); err != nil {
 		log.Printf("[SchedulerV2] 清理已结束依赖失败: %v", err)
@@ -206,6 +216,21 @@ func (s *taskSchedulerV2) tick() {
 			continue
 		}
 		go s.runItem(item)
+	}
+}
+// cleanupTasks 周期性清理已完成且超过保留时长的任务，防止 tasks map 无限增长造成 OOM。
+func (s *taskSchedulerV2) cleanupTasks() {
+	s.mu.Lock()
+	if time.Since(s.lastCleanup) < taskCleanupInterval {
+		s.mu.Unlock()
+		return
+	}
+	s.lastCleanup = time.Now()
+	s.mu.Unlock()
+
+	count := GetTaskManager().CleanupOldTasks(taskCleanupMaxAge)
+	if count > 0 {
+		log.Printf("[SchedulerV2] 已清理 %d 个过期任务（剩余任务数 %d）", count, len(GetTaskManager().GetAllTasks(0)))
 	}
 }
 

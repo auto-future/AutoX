@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/AutoX/go-server/internal/dao"
 	"github.com/AutoX/go-server/internal/service"
@@ -45,7 +46,38 @@ type searchItem struct {
 	Body   string // 正文（可为空）
 }
 
+// searchMemoryTimeout searchMemory 整体执行超时（含 embedding 调用与打分）。
+// 超时后直接返回提示，避免智能体循环被一次搜索永远卡住。
+const searchMemoryTimeout = 20 * time.Second
+
+// handleSearchMemory 带超时护栏的 searchMemory 入口。
+//
+// 历史问题：每次 scope=chat 都会读全表 + 全量向量化，数据量一大就要发几百次
+// embedding HTTP 请求，智能体循环就卡在这一步（表现为「一发消息就卡死」）。
+// 现在两层防护：
+//   1) 候选集合有上限（dao.DefaultCandidateLimit），关键词预筛 + 近期补充；
+//   2) 整体执行超时（searchMemoryTimeout），超时即返回提示，不阻塞循环。
 func handleSearchMemory(args map[string]any, userID string) (string, error) {
+	type searchResult struct {
+		text string
+		err  error
+	}
+	ch := make(chan searchResult, 1)
+	go func() {
+		s, err := handleSearchMemoryInner(args, userID)
+		ch <- searchResult{text: s, err: err}
+	}()
+	select {
+	case r := <-ch:
+		return r.text, r.err
+	case <-time.After(searchMemoryTimeout):
+		return fmt.Sprintf("searchMemory 执行超时（超过 %d 秒已中止本次搜索）。"+
+			"请缩小 query 关键词、或改用更小的 scope（tools / servers / databases 通常很快）；"+
+			"若 Embedding 服务不可用，语义检索会自动降级为关键词检索，稍后可重试。", int(searchMemoryTimeout.Seconds())), nil
+	}
+}
+
+func handleSearchMemoryInner(args map[string]any, userID string) (string, error) {
 	query := str(args, "query")
 	if query == "" {
 		return "缺少必填参数: query（搜索关键词）", nil
@@ -77,6 +109,9 @@ func handleSearchMemory(args map[string]any, userID string) (string, error) {
 	// 候选量：当前页所需 + 冗余，保证翻页时下层仍有足够结果可切。
 	cand := offset + limit + searchCandidatePad
 
+	// project_id 仅在 scope=projects（及 all 的项目部分）时生效：限定在某项目内检索变更记录（0=全部项目）。
+	projectID := int64(intVal(args, "project_id"))
+
 	// ---- 收集命中条目（不做任何裁剪） ----
 	var items []searchItem
 	switch scope {
@@ -94,13 +129,16 @@ func handleSearchMemory(args map[string]any, userID string) (string, error) {
 		items = collectServers(query, cand)
 	case "databases":
 		items = collectDatabases(query, cand)
+	case "projects":
+		items = collectProjects(query, cand, projectID)
 	case "all":
 		items = append(items, collectChat(query, cand, includeCurrent)...)
 		items = append(items, collectServers(query, cand)...)
 		items = append(items, collectDatabases(query, cand)...)
 		items = append(items, collectTools(query, cand)...)
+		items = append(items, collectProjects(query, cand, 0)...)
 	default:
-		return fmt.Sprintf("未知的搜索范围: %s（可选：all / chat / history / tools / servers / databases）", scope), nil
+		return fmt.Sprintf("未知的搜索范围: %s（可选：all / chat / history / tools / servers / databases / projects）", scope), nil
 	}
 
 	if len(items) == 0 {
@@ -111,6 +149,7 @@ func handleSearchMemory(args map[string]any, userID string) (string, error) {
 			"tools":     "可用工具",
 			"servers":   "服务器",
 			"databases": "数据库连接",
+			"projects":  "项目变更记录",
 		}[scope]
 		if scope == "chat" && includeCurrent {
 			scopeDesc = "当前对话（含本次执行步骤）"
@@ -534,6 +573,47 @@ func collectDatabasesFallback(query string, cand int) []searchItem {
 		if cand > 0 && len(items) >= cand {
 			break
 		}
+	}
+	return items
+}
+
+// collectProjects 项目变更记录混合检索（向量语义 + 关键词，复用 service 统一打分口径）。
+// projectID > 0 时限定在某项目内检索；BGE 不可用时自动降级为纯关键词检索。
+func collectProjects(query string, cand int, projectID int64) []searchItem {
+	hits := service.SearchProjectChangesHybrid(query, cand, projectID)
+	if len(hits) == 0 {
+		return nil
+	}
+	items := make([]searchItem, 0, len(hits))
+	for _, h := range hits {
+		var b strings.Builder
+		if h.ProjectName != "" {
+			fmt.Fprintf(&b, "  项目: %s\n", h.ProjectName)
+		}
+		fmt.Fprintf(&b, "  类型: %s | 时间: %s（相关度 %d）\n", h.ChangeType, h.CreatedAt, h.Score)
+		if s := anyStr(h.Version); s != "" {
+			fmt.Fprintf(&b, "  版本: %s\n", s)
+		}
+		if s := anyStr(h.Author); s != "" {
+			fmt.Fprintf(&b, "  作者: %s\n", s)
+		}
+		if s := anyStr(h.Impact); s != "" {
+			fmt.Fprintf(&b, "  影响: %s\n", s)
+		}
+		if s := anyStr(h.RelatedFiles); s != "" {
+			fmt.Fprintf(&b, "  文件: %s\n", s)
+		}
+		if s := anyStr(h.Tags); s != "" {
+			fmt.Fprintf(&b, "  标签: %s\n", s)
+		}
+		if s := anyStr(h.Description); s != "" {
+			fmt.Fprintf(&b, "  描述: %s\n", s)
+		}
+		items = append(items, searchItem{
+			Scope:  "projects",
+			Header: fmt.Sprintf("[ID %d] %s", h.ID, h.Title),
+			Body:   b.String(),
+		})
 	}
 	return items
 }

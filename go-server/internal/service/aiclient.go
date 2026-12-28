@@ -238,7 +238,8 @@ func NewLLMClient(cfg AIConfig) *LLMClient {
 func buildThinkingParams(model string) map[string]any {
 	lower := strings.ToLower(model)
 	params := map[string]any{
-		"enable_thinking": false,
+		"enable_thinking":  false,
+		"reasoning_effort": "none",
 		"thinking":        map[string]any{"type": "disabled"},
 	}
 	if strings.Contains(lower, "qwen") || strings.Contains(lower, "deepseek") {
@@ -421,6 +422,21 @@ func (c *LLMClient) ChatStreamWithOptions(ctx context.Context, messages []ChatMe
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	// doneSent 记录是否已把「流结束」信号交给上层。
+	//
+	// 很多 OpenAI 兼容网关（代理、中转、部分自建服务）在流末尾不会发送
+	// `data: [DONE]`，而是直接关闭连接。此时 scanner 正常退出；若不做兜底补发
+	// Done，上层 agentLoop 的 chunk.Done 分支永远不执行：
+	//   - 最后一个未闭合的 step 块不会被解析执行；
+	//   - 本轮 assistant 消息不会被写回上下文，导致出现连续 user 消息，
+	//     工具执行结果被上游网关丢弃（表现为「工具结果没返回给 LLM」）。
+	doneSent := false
+	defer func() {
+		if !doneSent {
+			_ = onChunk(StreamChunk{Done: true})
+		}
+	}()
+
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || !strings.HasPrefix(line, "data:") {
@@ -428,6 +444,7 @@ func (c *LLMClient) ChatStreamWithOptions(ctx context.Context, messages []ChatMe
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
+			doneSent = true
 			return onChunk(StreamChunk{Done: true})
 		}
 		var chunk struct {

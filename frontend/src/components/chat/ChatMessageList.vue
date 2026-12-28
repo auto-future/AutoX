@@ -25,45 +25,62 @@
               {{ att.type === 'image' ? '🖼️' : '📄' }} {{ att.name }}
             </a-tag>
           </div>
-          <!-- 历史智能体执行步骤：明细按需加载，独立 Map 存储，不受消息对象重建影响 -->
-          <div v-if="msg.agentEvents && msg.agentEvents.length > 0 && !isActiveStreaming(msg)" class="agent-reasoning">
-            <div class="agent-event-list">
-              <div v-for="(ev, ei) in mergeEvents(msg.agentEvents)" :key="ei" class="agent-event-row">
-                <AgentEventItem
-                  :ev="ev"
-                  :event-key="`h-${msg.id ?? idx}-${ei}`"
-                  :render-markdown="renderMarkdown"
-                  :format-args="formatAgentArgs"
-                  :is-expanded="isEventExpanded"
-                  :toggle-expand="toggleEventExpand"
-                />
-              </div>
-            </div>
-          </div>
-          <div v-else-if="getMessageLogs(msg.id)?.events?.length && !isActiveStreaming(msg)" class="agent-reasoning">
-            <div class="agent-event-list">
+          <!-- 历史智能体执行步骤：明细按需加载，独立 Map 存储，不受消息对象重建影响。
+               历史任务（已完成）默认折叠全部步骤，只突出展示 finish_task 的最终结果。 -->
+          <template v-if="!isActiveStreaming(msg)">
+            <!-- 有执行步骤时：折叠条 + （折叠态只显示 finish_task / 展开态显示全部） -->
+            <div v-if="getHistoryEvents(msg).total > 0" class="agent-reasoning">
+              <!-- 折叠/展开控制条 -->
               <div
-                v-for="(ev, ei) in mergeEvents(getMessageLogs(msg.id)!.events)"
-                :key="ei"
-                class="agent-event-row"
+                class="history-steps-bar"
+                :class="{ collapsed: getHistoryEvents(msg).collapsed }"
+                @click="toggleHistoryCollapse(getHistoryEvents(msg).key)"
               >
-                <AgentEventItem
-                  :ev="ev"
-                  :event-key="`h-${msg.id ?? idx}-${ei}`"
-                  :render-markdown="renderMarkdown"
-                  :format-args="formatAgentArgs"
-                  :is-expanded="isEventExpanded"
-                  :toggle-expand="toggleEventExpand"
-                />
+                <span class="history-steps-bar-label">
+                  <ClockCircleOutlined class="history-steps-bar-ico" />
+                  执行步骤 · {{ getHistoryEvents(msg).total }}
+                </span>
+                <button type="button" class="history-steps-bar-btn">
+                  <template v-if="getHistoryEvents(msg).collapsed">展开步骤<DownOutlined class="btn-ico" /></template>
+                  <template v-else>收起步骤<UpOutlined class="btn-ico" /></template>
+                </button>
+              </div>
+              <!-- 展开态：显示全部步骤 -->
+              <div v-if="!getHistoryEvents(msg).collapsed" class="agent-event-list">
+                <div v-for="(ev, ei) in getHistoryEvents(msg).merged" :key="ei" class="agent-event-row">
+                  <AgentEventItem
+                    :ev="ev"
+                    :event-key="`h-${msg.id ?? idx}-${ei}`"
+                    :render-markdown="renderMarkdown"
+                    :format-args="formatAgentArgs"
+                    :is-expanded="isEventExpanded"
+                    :toggle-expand="toggleEventExpand"
+                  />
+                </div>
+              </div>
+              <!-- 折叠态：只突出显示 finish_task 结果 -->
+              <div v-else class="agent-event-list">
+                <div v-for="(ev, ei) in getHistoryEvents(msg).finish" :key="ei" class="agent-event-row">
+                  <AgentEventItem
+                    :ev="ev"
+                    :event-key="`h-${msg.id ?? idx}-f-${ei}`"
+                    :render-markdown="renderMarkdown"
+                    :format-args="formatAgentArgs"
+                    :is-expanded="isEventExpanded"
+                    :toggle-expand="toggleEventExpand"
+                    :default-expand-result="true"
+                  />
+                </div>
+                <div v-if="getHistoryEvents(msg).finish.length === 0" class="agent-reasoning-collapsed">
+                  <span class="no-logs-hint">共 {{ getHistoryEvents(msg).total }} 个执行步骤，点击「展开步骤」查看</span>
+                </div>
               </div>
             </div>
-          </div>
-          <!-- 步骤历史由侧边栏点击用户输入时动态加载；
-               加载期间不显示转圈（步骤很快返回，避免闪烁干扰阅读），
-               仅在没有执行记录时给出轻量提示。 -->
-          <div v-else-if="getMessageLogs(msg.id)?.loaded && !isActiveStreaming(msg)" class="agent-reasoning-collapsed">
-            <span class="no-logs-hint">（无执行记录）</span>
-          </div>
+            <!-- 无执行记录 -->
+            <div v-else-if="getMessageLogs(msg.id)?.loaded" class="agent-reasoning-collapsed">
+              <span class="no-logs-hint">（无执行记录）</span>
+            </div>
+          </template>
           <!-- Markdown 渲染 -->
           <div class="msg-text" v-html="renderMarkdown(msg.content)" />
         </div>
@@ -114,8 +131,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
-import { RobotOutlined } from '@ant-design/icons-vue'
+import { computed, ref } from 'vue'
+import { ClockCircleOutlined, DownOutlined, UpOutlined, RobotOutlined } from '@ant-design/icons-vue'
 import AgentEventItem from '@/components/AgentEventItem.vue'
 import type { AgentStepEvent, DisplayMessage, ToolCallDisplay } from '@/types/chat'
 
@@ -250,6 +267,51 @@ function mergeEvents(events: AgentStepEvent[]): AgentStepEvent[] {
   }
   return out
 }
+
+/** 判断事件是否为 finish_task（任务的最终结果） */
+function isFinishTask(ev: AgentStepEvent): boolean {
+  if (ev.type !== 'action') return false
+  const tool = ev.tool || ''
+  return tool === 'finish_task' || tool === 'finish'
+}
+
+// ====== 历史任务步骤折叠状态 ======
+// 历史（已完成）任务默认折叠全部执行步骤，只突出显示 finish_task 的最终结果。
+// key 使用消息 id（`h-${msg.id}`），未显式记录即视为折叠（默认折叠）。
+const historyCollapsed = ref<Record<string, boolean>>({})
+function isHistoryCollapsed(key: string): boolean {
+  // 默认折叠：只有用户显式展开过（记录为 false）才视为展开
+  return historyCollapsed.value[key] !== false
+}
+function toggleHistoryCollapse(key: string) {
+  historyCollapsed.value[key] = !isHistoryCollapsed(key)
+}
+
+/**
+ * 计算单条历史消息的步骤展示数据：
+ *  - merged: 合并后的全部事件（展开态渲染用）
+ *  - finish: finish_task 事件（折叠态突出展示用）
+ *  - total: 步骤总数
+ *  - key: 折叠状态 key
+ *  - collapsed: 是否处于折叠态
+ * 数据源优先取 msg.agentEvents（内存态），否则取 getMessageLogs 的 events（已加载历史）。
+ */
+function getHistoryEvents(msg: DisplayMessage) {
+  const src = msg.agentEvents && msg.agentEvents.length > 0
+    ? msg.agentEvents
+    : (props.getMessageLogs(msg.id)?.events || [])
+  const merged = mergeEvents(src)
+  const key = `h-${msg.id ?? 'anon'}`
+  const collapsed = isHistoryCollapsed(key)
+  return {
+    merged,
+    finish: merged.filter(isFinishTask),
+    total: merged.length,
+    key,
+    collapsed,
+  }
+}
+
 
 /** 实时事件合并结果（缓存，避免每帧重算） */
 const mergedLiveEvents = computed(() => mergeEvents(props.agentEvents))
@@ -585,6 +647,59 @@ const showLivePanel = computed(() => {
 .no-logs-hint {
   font-size: 12px;
   color: #bfbfbf;
+}
+
+
+/* ====== 历史任务步骤折叠条 ====== */
+.history-steps-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #f7f9fc;
+  border: 1px solid #edf0f5;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+  user-select: none;
+}
+.history-steps-bar:hover {
+  background: #f0f4fa;
+  border-color: #e0e6ef;
+}
+.history-steps-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #475569;
+}
+.history-steps-bar-ico {
+  color: #94a3b8;
+  font-size: 13px;
+}
+.history-steps-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  color: #64748b;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  transition: all 0.15s ease;
+}
+.history-steps-bar-btn:hover {
+  background: #e9eef5;
+  color: #334155;
+}
+.history-steps-bar-btn .btn-ico {
+  font-size: 9px;
+  opacity: 0.7;
 }
 
 

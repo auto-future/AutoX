@@ -153,8 +153,11 @@ export function useChatTask() {
       taskStreamStates.set(tid, ts)
     }
     ts.streaming = streaming.value
-    ts.streamingText = streamingText.value
-    ts.agentEvents = agentEvents.value.slice()
+    // 【关键】保存时以「原始缓冲」为准，而不是全局响应式值。
+    // streamingText.value / agentEvents.value 是节流刷新后的滞后快照，
+    // 用它覆盖任务缓冲会让切走再切回时丢掉末尾的最新步骤。
+    ts.streamingText = streamingTextRaw
+    ts.agentEvents = agentEventsRaw.slice()
     ts.activeToolCalls = activeToolCalls.value.slice()
     ts._textRaw = streamingTextRaw
     ts._eventsRaw = agentEventsRaw.slice()
@@ -165,8 +168,10 @@ export function useChatTask() {
     const ts = taskStreamStates.get(messageId)
     if (ts) {
       streaming.value = ts.streaming
-      streamingText.value = ts.streamingText
-      agentEvents.value = ts.agentEvents.slice()
+      // 【关键】恢复时同样以「原始缓冲」为准，保证切换回来的首帧就是最新步骤，
+      // 不必等下一次节流 flush 或下一条 SSE 事件。
+      streamingText.value = ts._textRaw
+      agentEvents.value = ts._eventsRaw.slice()
       activeToolCalls.value = ts.activeToolCalls.slice()
       streamingTextRaw = ts._textRaw
       agentEventsRaw = ts._eventsRaw.slice()
@@ -454,7 +459,7 @@ export function useChatTask() {
   }
 
   /** 处理队列事件 */
-  function handleQueueEvent(event: {
+  async function handleQueueEvent(event: {
     type: string
     queueId: number
     messageId?: number
@@ -480,7 +485,21 @@ export function useChatTask() {
         }
         // 评估完成后用户消息已写入数据库，刷新侧边栏列表
         // 静默：队列事件是后台推送，用户此刻可能正在看步骤区。
-        loadUserMessages(true)
+        await loadUserMessages(true)
+        // 【修复】doSend 里 selectUserMessage(0) 时机太早——新任务刚 POST 时
+        // 后端还在评估，用户消息尚未写入 chat_messages，getHistoryList 查不到它，
+        // 于是 selectUserMessage(0) 实际选中了「旧的最近任务」，步骤区一直显示历史步骤。
+        // 队列事件 queue_item_queued 到达时用户消息已落库，此处把选中项切回真正
+        // 的最新任务（index 0），从而自动切换到新任务的实时步骤展示。
+        if (event.messageId) {
+          const newIdx = allUserMessages.value.findIndex((m) => m.id === event.messageId)
+          const curId = userMessages.value[selectedUserIndex.value ?? -1]?.id
+          // 仅当新任务确是最新一条、且当前选中的不是它时才切换。
+          // 保留 selectedUserIndex!==0 的情况（用户正浏览更早历史时不抢占）。
+          if (newIdx === 0 && curId !== event.messageId) {
+            await selectUserMessage(0)
+          }
+        }
         break
       }
       case 'queue_item_running':
@@ -793,13 +812,18 @@ export function useChatTask() {
     const target = stepSignature(step)
 
     const idx = events.findIndex((e) => stepSignature(e) === target)
+    // 【关键】保留正在进行的 loading 标志。
+    // loadMessageLogs 发起请求后会置 loading=true；若 SSE 在此期间推送事件，
+    // 这里若把 loading 覆盖为 false，下一次 loadMessageLogs 会认为没有加载在飞，
+    // 重复发起请求，形成「SSE 推送 / 历史加载」互相打断的竞态。
+    const keepLoading = cur?.loading ?? false
     if (idx >= 0) {
       // 已存在同一条步骤：仅在实时版本带来更完整的 result 时更新
       if (!events[idx].result && step.result) {
         events[idx] = { ...events[idx], result: step.result }
         messageLogs.set(aid, {
           events,
-          loading: false,
+          loading: keepLoading,
           loaded: cur?.loaded ?? false,
           live: true,
         })
@@ -816,7 +840,7 @@ export function useChatTask() {
     // 下次切回时会重新拉一次库并与本数组按签名合并。
     messageLogs.set(aid, {
       events,
-      loading: false,
+      loading: keepLoading,
       loaded: cur?.loaded ?? false,
       live: true,
     })
@@ -1575,9 +1599,12 @@ export function useChatTask() {
           : {}
 
         displayMessages.value = []
-        // 会话内容整体重建：标记旧日志缓存需要刷新，但保留事件避免 UI 闪烁
+        // 会话内容整体重建：标记旧日志缓存需要刷新，但保留事件避免 UI 闪烁。
+        // 【关键】必须保留 live 标记：运行中任务的日志是「实时增量」状态，
+        // 一旦在这里被抹掉 live，后续 loadMessageLogs 会把内存里的实时步骤
+        // 当作完整历史而不再回库补齐（切走再切回时步骤残缺）。
         for (const [key, val] of messageLogs) {
-          messageLogs.set(key, { events: val.events, loading: false, loaded: false })
+          messageLogs.set(key, { events: val.events, loading: false, loaded: false, live: val.live })
         }
         for (const msg of session.messages || []) {
           const displayMsg: DisplayMessage = {
@@ -1837,6 +1864,8 @@ export function useChatTask() {
       }
       const fromDb: AgentStepEvent[] = logs
         .filter((l: any) => l.eventType !== 'final_text')
+        // 后端按 id DESC 返回最近 500 条，这里恢复为 id ASC（推理过程正序展示）
+        .reverse()
         .map((l: any) => ({
           type: l.eventType,
           round: l.round,
@@ -1854,22 +1883,32 @@ export function useChatTask() {
       // 合并策略：以数据库事件为骨架（顺序权威），再追加内存中数据库还没有的
       // 实时事件（SSE 领先于落库的部分）。同一事件的实时版本优先——它的
       // result 字段比数据库更早到齐。
-      const events = mergeStepEvents(fromDb, oldEvents)
+      //
+      // 【关键】合并时必须用「API 往返期间可能已被 SSE 更新过的最新内存事件」，
+      // 而不是发起请求时的 oldEvents 快照。
+      // 竞态场景：切到运行中任务 → loadMessageLogs 发起请求 → 期间 SSE 继续推送
+      // 并 pushStepToMessageLogs 写入新步骤 → 请求返回时若用 oldEvents 合并，
+      // 期间推送的新步骤会被覆盖丢失（表现为切回任务后步骤缺失/回退）。
+      const latest = messageLogs.get(messageId)
+      const latestEvents = latest?.events ?? oldEvents
+      const events = mergeStepEvents(fromDb, latestEvents)
       messageLogs.set(messageId, {
         events,
         loading: false,
         // 只有「没有实时增量」时才标记为完整加载，否则下次切回还要再补一次
-        loaded: !existing?.live,
+        loaded: !latest?.live,
         live: false,
       })
     } catch (e) {
       console.error('[History] 加载执行日志失败:', e)
-      // 失败时不能清空已有事件，否则实时步骤会凭空消失
+      // 失败时不能清空已有事件，否则实时步骤会凭空消失；
+      // 同样要取最新内存事件，避免吞掉请求期间 SSE 推送的步骤。
+      const latestOnError = messageLogs.get(messageId)
       messageLogs.set(messageId, {
-        events: oldEvents,
+        events: latestOnError?.events ?? oldEvents,
         loading: false,
         loaded: false,
-        live: existing?.live,
+        live: latestOnError?.live ?? existing?.live,
       })
       message.error('加载推理过程失败')
     }
@@ -2124,11 +2163,13 @@ export function useChatTask() {
       // 刷新侧边栏用户消息列表 + 对话区（用户消息已写入数据库）
       await loadUserMessages()
       await loadHistory()
-      // 自动选中最新一条
-      if (allUserMessages.value.length > 0 && selectedUserIndex.value === null) {
-        selectedUserIndex.value = 0
+      // 自动切换到最新任务（新创建的任务）：无条件选中最新一条并完成切换
+      // （释放旧任务状态 + 订阅新任务SSE + 加载新任务步骤），确保实时步骤即时展示
+      if (allUserMessages.value.length > 0) {
+        await selectUserMessage(0)
+      } else {
+        await loadSelectedSteps()
       }
-      await loadSelectedSteps()
       scrollToBottom()
     } catch (e: any) {
       const serverMsg = e.response?.data?.error || e.message || '未知错误'

@@ -13,7 +13,8 @@ import (
 
 func handleHistoryList(w http.ResponseWriter, r *http.Request) {
 	// 去 session 概念：历史列表返回「用户任务」维度，每个用户输入即一个任务。
-	tasks, err := dao.ListUserTasks("*")
+	// 限制最多返回 100 条任务，避免大量历史任务一次性加载导致内存溢出/黑屏
+	tasks, err := dao.ListUserTasks("*", 100)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -149,7 +150,7 @@ func handleHistorySave(w http.ResponseWriter, r *http.Request) {
 
 func handleHistoryClear(w http.ResponseWriter, r *http.Request) {
 	// 去 session 概念：清空全部「用户任务」及其消息、日志。
-	tasks, err := dao.ListUserTasks("*")
+	tasks, err := dao.ListUserTasks("*", 0)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -166,11 +167,13 @@ func handleHistoryGet(w http.ResponseWriter, r *http.Request) {
 	idStr := r.PathValue("id")
 	msgID, parseErr := strconv.ParseInt(idStr, 10, 64)
 	if parseErr != nil {
-		// 兼容：id 为用户标识（userId），返回该用户的完整历史消息序列，
-		// 供前端主聊天窗口（loadHistory）展示完整对话（user + assistant）。
+		// 兼容：id 为用户标识（userId），返回该用户的历史消息序列（仅最近 N 条），
+		// 供前端主聊天窗口（loadHistory）展示对话（user + assistant）。
+		// 限制消息数量：加载大量历史消息到内存会导致桌面端黑屏闪退。
+		const maxHistoryMessages = 200
 		uid := idStr
-		// 优先返回该用户（默认 'default'）的全部消息，含助手回复，保证主窗口历史对话完整。
-		msgs, merr := dao.GetSessionMessages()
+		// 优先返回该用户（默认 'default'）的最近消息，含助手回复，保证主窗口历史对话完整。
+		msgs, merr := dao.GetSessionMessages(maxHistoryMessages)
 		if merr != nil {
 			writeError(w, http.StatusInternalServerError, merr.Error())
 			return
@@ -180,6 +183,8 @@ func handleHistoryGet(w http.ResponseWriter, r *http.Request) {
 			Messages:   []dao.Message{},
 			LogSummary: map[string]dao.LogSummaryItem{},
 		}
+		// 收集消息 ID（包括 user 与 assistant 消息），供日志摘要查询
+		msgIDs := make([]int64, 0, len(msgs))
 		for _, m := range msgs {
 			msg := dao.Message{
 				ID:        m.ID,
@@ -189,6 +194,11 @@ func handleHistoryGet(w http.ResponseWriter, r *http.Request) {
 				CreatedAt: m.CreatedAt,
 			}
 			session.Messages = append(session.Messages, msg)
+			msgIDs = append(msgIDs, m.ID)
+		}
+		// 填充日志摘要，保证前端能正确判断历史消息是否有执行步骤 / 任务是否已结束
+		if summary, serr := dao.GetLogSummaryForMessages(msgIDs); serr == nil {
+			session.LogSummary = summary
 		}
 		writeOK(w, session)
 		return

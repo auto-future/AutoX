@@ -499,14 +499,21 @@ export function useWorkspace() {
   }
 
   // 点击其他区域关闭右键菜单 + 首页自动加载工作区
+  //
+  // 【注意】不能监听 document 的 scroll 事件来关闭菜单：
+  //   scroll 事件虽然不冒泡，但会在 capture 阶段经过 document。
+  //   聊天区/步骤区在 SSE 推送新 step 时用 scrollTop = scrollHeight 自动贴底
+  //   （useChatTask.scrollToBottom、AiChat.pinStepsToBottom），
+  //   这条滚动会触发 document 的 capture 监听，把正在显示的右键菜单立刻关掉
+  //   —— 用户表现为「SSE 一来菜单就消失，像是页面刷新了」。
+  //   改为仅在「工作区树容器自身滚动」时关闭（WorkspacePanel 的 .tree-content
+  //   上绑定 @scroll → emit('close-context-menu')），其余滚动不再干扰菜单。
   onMounted(() => {
     document.addEventListener('click', closeContextMenu)
-    document.addEventListener('scroll', closeContextMenu, true)
     initWorkspace()
   })
   onUnmounted(() => {
     document.removeEventListener('click', closeContextMenu)
-    document.removeEventListener('scroll', closeContextMenu, true)
   })
 
   return {
