@@ -199,8 +199,9 @@ func TestStreamStepAccumulator_ParseErrorCallbackCollected(t *testing.T) {
 	if strings.TrimSpace(parseErrors[0]) == "" {
 		t.Fatalf("parse error callback got empty message")
 	}
-	if len(texts) != 1 || !strings.Contains(texts[0], "[parse_error]") {
-		t.Fatalf("parse error should still be aggregated into think text; texts=%q", texts)
+	// 解析失败不应把 step 原始内容聚合进 think 文本（否则会带着 step 指令泄漏到前端）。
+	if len(texts) != 0 {
+		t.Fatalf("parse error must NOT be aggregated into think text; texts=%q", texts)
 	}
 }
 

@@ -86,7 +86,28 @@ func fencedCodeContent(fcb *ast.FencedCodeBlock, source []byte) string {
 
 // tryPushStep 尝试解析并推入 step。
 // 成功返回 ""；失败返回错误描述（供上层反馈给 LLM 自我纠正）。
+//
+// 解析策略：
+//  1. 优先尝试 TOON 格式解析（Token-Oriented Object Notation）
+//  2. TOON 解析失败时，降级尝试 JSON 解析（兼容历史数据与旧格式）
 func tryPushStep(raw string, steps *[]ParsedStep) string {
+	// ── 策略一：优先尝试 TOON 格式解析 ──
+	items, toonErr := ParseToonStep(raw)
+	if toonErr == nil && len(items) > 0 {
+		for _, m := range items {
+			name := strings.TrimSpace(firstString(m, "name", "tool"))
+			if name == "" {
+				msg := fmt.Sprintf("step 缺少 name 字段: %s", raw)
+				fmt.Printf("[Step] %s\n", msg)
+				return msg
+			}
+			input := normalizeStepInput(m)
+			*steps = append(*steps, ParsedStep{Name: name, Input: input, Raw: raw})
+		}
+		return ""
+	}
+
+	// ── 策略二：降级尝试 JSON 格式解析（兼容） ──
 	var obj any
 	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
 		// 多级兜底：先把字符串字面量内的裸换行/控制字符转义（LLM 最常犯的错误），
@@ -106,23 +127,23 @@ func tryPushStep(raw string, steps *[]ParsedStep) string {
 			}
 		}
 		if lastErr != nil {
-			msg := fmt.Sprintf("JSON 解析失败: %v\n原始内容: %s", lastErr, raw)
+			msg := fmt.Sprintf("TOON/JSON 解析失败: %v\n原始内容: %s", lastErr, raw)
 			fmt.Printf("[Step] %s\n", msg)
 			return msg
 		}
 	}
 
-	var items []any
+	var jsonItems []any
 	if arr, ok := obj.([]any); ok {
-		items = arr
+		jsonItems = arr
 	} else {
-		items = []any{obj}
+		jsonItems = []any{obj}
 	}
 
-	for _, item := range items {
+	for _, item := range jsonItems {
 		m, ok := item.(map[string]any)
 		if !ok {
-			msg := fmt.Sprintf("step 必须是 JSON 对象: %s", raw)
+			msg := fmt.Sprintf("step 必须是对象: %s", raw)
 			fmt.Printf("[Step] %s\n", msg)
 			return msg
 		}
@@ -157,6 +178,12 @@ func normalizeStepInput(m map[string]any) map[string]any {
 		}
 		return map[string]any{}
 	case string:
+		// 字符串可能是 TOON 格式或 JSON 格式的参数
+		// 优先尝试 TOON 解析（缩进 + 键值对）
+		if parsed, err := ParseToonStep(v); err == nil && len(parsed) > 0 {
+			return parsed[0]
+		}
+		// 再尝试 JSON 解析
 		var parsed map[string]any
 		if err := json.Unmarshal([]byte(v), &parsed); err == nil {
 			return parsed
@@ -208,7 +235,7 @@ func preprocessStepJSON(raw string) string {
 
 		if inString {
 			if escaped {
-				// 前面刚遇到反斜杠，当前字符是被转义的内容，原样保留（如 " 或 n）。
+				// 前面刚遇到反斜杠，当前字符是被转义的内容，原样保留（如 \" 或 n）。
 				out.WriteByte(c)
 				escaped = false
 				continue
@@ -274,13 +301,13 @@ func repairJson(raw string) string {
 // 持续接收增量文本，实时检测完整的 ```step 代码块，
 // 并通过回调即时返回解析结果，无需等待 LLM 全部输出完毕。
 //
-// 注意：流式 chunk 可能把一个 token 拆成单字符，因此这里必须按“完整行”判断
+// 注意：流式 chunk 可能把一个 token 拆成单字符，因此这里必须按"完整行"判断
 // fence，不能在只收到 ``` 或 ```s 时提前进入/退出 fence。否则语言标记 step
-// 会被写入代码块正文，导致 JSON 解析失败并被当成普通 text 推送。
+// 会被写入代码块正文，导致 TOON/JSON 解析失败并被当成普通 text 推送。
 type StreamStepAccumulator struct {
 	onStep       func(ParsedStep)  // 检测到完整 step 块时的回调
 	onText       func(text string) // 全部非 step 文本完成后的一次性回调
-	onParseError func(string)      // step JSON 解析失败时的回调，便于上层作为下一轮输入
+	onParseError func(string)      // step TOON/JSON 解析失败时的回调，便于上层作为下一轮输入
 
 	// 内部状态机
 	inFence      bool            // 是否在 fenced code block 内部
@@ -299,7 +326,7 @@ func NewStreamStepAccumulator(onStep func(ParsedStep), onText func(text string))
 }
 
 // NewStreamStepAccumulatorWithParseError 创建带解析错误回调的流式累积解析器。
-// onParseError: step 代码块 JSON 解析失败时立即回调；上层可收集错误并作为下一轮输入，避免主循环卡住。
+// onParseError: step 代码块 TOON/JSON 解析失败时立即回调；上层可收集错误并作为下一轮输入，避免主循环卡住。
 func NewStreamStepAccumulatorWithParseError(onStep func(ParsedStep), onText func(text string), onParseError func(string)) *StreamStepAccumulator {
 	return &StreamStepAccumulator{
 		onStep:       onStep,
@@ -389,9 +416,8 @@ func (a *StreamStepAccumulator) closeFence() {
 		if raw != "" {
 			var steps []ParsedStep
 			if errMsg := tryPushStep(raw, &steps); errMsg != "" {
-				a.allTextBuf.WriteString("[parse_error] ")
-				a.allTextBuf.WriteString(errMsg)
-				a.allTextBuf.WriteByte('\n')
+				// 解析失败时不再把 step 原始内容写入 allTextBuf（否则会作为 think 泄漏到前端），
+				// 仅统一交给 onParseError 回调（上层回填给 LLM 自我纠正，前端不展示）。
 				if a.onParseError != nil {
 					a.onParseError(errMsg)
 				}
@@ -419,17 +445,30 @@ func (a *StreamStepAccumulator) closeFence() {
 
 // sanitizeThinkText 清理推送给前端的 think 文本。
 // LLM 有时会在每次调用工具前单独输出一行无语言标记的 ```；这类空围栏对前端没有语义，
-// 会被误显示成一个只包含三反引号的 think。这里删除所有“不在带语言代码块内部”的裸 ``` 行。
+// 会被误显示成一个只包含三反引号的 think。这里删除所有"不在带语言代码块内部"的裸 ``` 行。
 // 带语言标记的 ```json / ```go 代码块会完整保留，包括它自己的结束 ```。
 func sanitizeThinkText(text string) string {
 	var b strings.Builder
 	inLanguageCodeBlock := false
+	inStepBlock := false
 
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 
 		isFence, lang, isClose := parseFenceLine(trimmed)
+		if inStepBlock {
+			// 正在跳过之前残留的 ```step 代码块：不写入任何内容，直到遇到它的关闭 ```。
+			if isClose {
+				inStepBlock = false
+			}
+			continue
+		}
 		if isFence && lang != "" {
+			// ```step 代码块属于智能体指令，不能作为 think 展示给前端，整体剥离（含结束 ```）。
+			if isStepLang(lang) {
+				inStepBlock = true
+				continue
+			}
 			// ```json / ```go 等带语言代码块：完整保留，直到遇到它的关闭 fence。
 			inLanguageCodeBlock = true
 			b.WriteString(strings.TrimRight(line, "\r"))
@@ -473,6 +512,17 @@ func (a *StreamStepAccumulator) Flush() {
 	}
 	a.emitAggregatedText()
 }
+
+// Reset 清空全部解析状态。用于流式请求重试前重置，避免上一次尝试的残留文本/状态污染本次解析。
+func (a *StreamStepAccumulator) Reset() {
+	a.inFence = false
+	a.fenceLang = ""
+	a.fenceBuf.Reset()
+	a.inJSONString = false
+	a.allTextBuf.Reset()
+	a.lineBuf.Reset()
+}
+
 
 // parseFenceLine 解析一行是否是 markdown fence 行。
 // 返回：isFence、语言标记、是否是纯关闭行 ```。

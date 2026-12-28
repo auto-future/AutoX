@@ -286,15 +286,20 @@ type SessionMessage struct {
 	CreatedAt string
 }
 
-// GetSessionMessages 获取会话的所有消息
-func GetSessionMessages() ([]SessionMessage, error) {
+// GetSessionMessages 获取会话的消息（最多 limit 条，按 id 升序）
+func GetSessionMessages(limit int) ([]SessionMessage, error) {
+	if limit <= 0 {
+		limit = 200
+	}
 	d := db.MustGet()
-	rows, err := d.Query(`SELECT id, role, content, created_at FROM chat_messages WHERE user_id = 'default'
+	rows, err := d.Query(`SELECT id, role, content, created_at FROM (
+		SELECT id, role, content, created_at FROM chat_messages WHERE user_id = 'default'
 		UNION ALL
 		SELECT id, 'assistant', content, created_at FROM assistant_messages
 		WHERE (user_id = 'default' OR user_id IS NULL OR user_id = '')
 		  AND id NOT IN (SELECT id FROM chat_messages WHERE user_id = 'default' AND role = 'assistant')
-		ORDER BY id ASC`)
+		ORDER BY id DESC LIMIT ?
+	) ORDER BY id ASC`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -313,23 +318,73 @@ func GetSessionMessages() ([]SessionMessage, error) {
 	return out, rows.Err()
 }
 
+// GetLogSummaryForMessages 按消息ID列表查询执行日志摘要（用于前端判断是否有步骤、是否完成）。
+func GetLogSummaryForMessages(messageIDs []int64) (map[string]LogSummaryItem, error) {
+	out := map[string]LogSummaryItem{}
+	if len(messageIDs) == 0 {
+		return out, nil
+	}
+	d := db.MustGet()
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(messageIDs)), ",")
+	args := make([]any, 0, len(messageIDs))
+	for _, id := range messageIDs {
+		args = append(args, id)
+	}
+	sr, err := d.Query(`SELECT message_id,
+		COUNT(*),
+		SUM(CASE WHEN event_type = 'final_text' THEN 1 ELSE 0 END),
+		SUM(CASE WHEN event_type = 'done' THEN 1 ELSE 0 END),
+		SUM(CASE WHEN event_type = 'stopped' THEN 1 ELSE 0 END)
+		FROM execution_logs WHERE message_id IN (`+ph+`) GROUP BY message_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer sr.Close()
+	for sr.Next() {
+		var lid int64
+		var cnt int
+		var finalCnt, doneCnt, stoppedCnt sql.NullInt64
+		if err := sr.Scan(&lid, &cnt, &finalCnt, &doneCnt, &stoppedCnt); err != nil {
+			return nil, err
+		}
+		out[fmt.Sprintf("%d", lid)] = LogSummaryItem{
+			Count:        cnt,
+			HasFinalText: finalCnt.Valid && finalCnt.Int64 > 0,
+			HasDone:      doneCnt.Valid && doneCnt.Int64 > 0,
+			HasStopped:   stoppedCnt.Valid && stoppedCnt.Int64 > 0,
+		}
+	}
+	return out, sr.Err()
+}
+
+
 // RecentHistoryEntry 最近对话历史条目（用户输入 + 助手结果）
 type RecentHistoryEntry struct {
 	UserContent string
 	Result      string
 }
 
-// GetRecentHistory 获取最近 N 次用户输入及其结果（从 chat_messages + execution_logs 查询）
+// GetRecentHistory 获取最近 N 次用户输入及其结果（默认用户，兼容旧调用）。
 func GetRecentHistory(limit int) []RecentHistoryEntry {
+	return GetRecentHistoryByUser("default", limit)
+}
+
+// GetRecentHistoryByUser 获取指定用户最近 N 次用户输入及其结果
+// （从 chat_messages + execution_logs 查询）。
+// 结果按时间正序返回；无最终结果的任务回退为该任务最近 5 条执行步骤。
+func GetRecentHistoryByUser(userID string, limit int) []RecentHistoryEntry {
 	if limit <= 0 {
 		return nil
+	}
+	if userID == "" {
+		userID = "default"
 	}
 	d := db.MustGet()
 
 	// 最近 N 条用户消息（按时间倒序）
 	rows, err := d.Query(`SELECT id, content FROM chat_messages
-		WHERE user_id = 'default' AND role = 'user' AND content != ''
-		ORDER BY id DESC LIMIT ?`, limit)
+		WHERE user_id = ? AND role = 'user' AND content != ''
+		ORDER BY id DESC LIMIT ?`, userID, limit)
 	if err != nil {
 		return nil
 	}
@@ -368,9 +423,15 @@ func GetRecentHistory(limit int) []RecentHistoryEntry {
 		if err != nil {
 			// 回退到旧逻辑：查找紧随其后的助手消息（旧数据没有 parent_id）
 			err = d.QueryRow(`SELECT id FROM chat_messages
-				WHERE user_id = 'default' AND id > ? AND role = 'assistant'
-				ORDER BY id ASC LIMIT 1`, u.ID).Scan(&assistantID)
+				WHERE user_id = ? AND id > ? AND role = 'assistant'
+				ORDER BY id ASC LIMIT 1`, userID, u.ID).Scan(&assistantID)
 			if err != nil {
+				// 找不到关联助手消息：保留该对话条目，用占位说明替代结果，
+				// 保证最近 N 次对话都能带入，不因缺结果被丢弃。
+				entries = append(entries, RecentHistoryEntry{
+					UserContent: u.Content,
+					Result:      "（该对话无最终结果，且无步骤记录）",
+				})
 				continue
 			}
 		}
@@ -379,8 +440,8 @@ func GetRecentHistory(limit int) []RecentHistoryEntry {
 		var result string
 		var content sql.NullString
 		if err := d.QueryRow(`SELECT content FROM execution_logs
-			WHERE user_id = 'default' AND message_id = ? AND event_type = 'final_text'
-			ORDER BY id DESC LIMIT 1`, assistantID).Scan(&content); err == nil && content.Valid {
+			WHERE user_id = ? AND message_id = ? AND event_type = 'final_text'
+			ORDER BY id DESC LIMIT 1`, userID, assistantID).Scan(&content); err == nil && content.Valid {
 			result = content.String
 		} else {
 			// 回退到 chat_messages.content
@@ -388,8 +449,12 @@ func GetRecentHistory(limit int) []RecentHistoryEntry {
 				result = content.String
 			}
 		}
+		// 该对话没有最终结果时，改用该助手消息最近 5 个执行步骤拼接，保证最近 N 次对话都能带入。
 		if result == "" {
-			continue
+			result = getRecentStepsForHistory(userID, assistantID, 5)
+		}
+		if result == "" {
+			result = "（该对话无最终结果，且无步骤记录）"
 		}
 		entries = append(entries, RecentHistoryEntry{UserContent: u.Content, Result: result})
 	}
@@ -399,6 +464,94 @@ func GetRecentHistory(limit int) []RecentHistoryEntry {
 		entries[i], entries[j] = entries[j], entries[i]
 	}
 	return entries
+}
+
+// getRecentStepsForHistory 查询指定助手消息最近 limit 个执行步骤，拼接为可读文本。
+// 用于 GetRecentHistory 中「该对话没有最终结果」时的回退，返回空字符串表示无步骤。
+func getRecentStepsForHistory(userID string, assistantID int64, limit int) string {
+	if assistantID <= 0 || limit <= 0 {
+		return ""
+	}
+	if userID == "" {
+		userID = "default"
+	}
+	d := db.MustGet()
+	rows, err := d.Query(`SELECT event_type, round, tool_name, tool_args, result, content, error
+		FROM execution_logs
+		WHERE user_id = ? AND message_id = ?
+		  AND event_type IN ('action', 'observation', 'think', 'error')
+		ORDER BY id DESC LIMIT ?`, userID, assistantID, limit)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+
+	type stepInfo struct {
+		eventType string
+		round     int
+		toolName  string
+		toolArgs  string
+		result    string
+		content   string
+		errMsg    string
+	}
+	var steps []stepInfo
+	for rows.Next() {
+		var s stepInfo
+		var toolName, toolArgs, result, content, errMsg sql.NullString
+		if scanErr := rows.Scan(&s.eventType, &s.round, &toolName, &toolArgs, &result, &content, &errMsg); scanErr != nil {
+			continue
+		}
+		if toolName.Valid {
+			s.toolName = toolName.String
+		}
+		if toolArgs.Valid {
+			s.toolArgs = toolArgs.String
+		}
+		if result.Valid {
+			s.result = result.String
+		}
+		if content.Valid {
+			s.content = content.String
+		}
+		if errMsg.Valid {
+			s.errMsg = errMsg.String
+		}
+		steps = append(steps, s)
+	}
+	if len(steps) == 0 {
+		return ""
+	}
+
+	// 反转为时间正序
+	for i, j := 0, len(steps)-1; i < j; i, j = i+1, j-1 {
+		steps[i], steps[j] = steps[j], steps[i]
+	}
+
+	var b strings.Builder
+	b.WriteString("（该对话无最终结果，以下为该对话最近步骤）\n")
+	for i, s := range steps {
+		fmt.Fprintf(&b, "%d. ", i+1)
+		switch s.eventType {
+		case "action":
+			fmt.Fprintf(&b, "工具调用 %s", s.toolName)
+			if s.toolArgs != "" {
+				fmt.Fprintf(&b, " 参数: %s", s.toolArgs)
+			}
+			b.WriteString("\n")
+		case "observation":
+			fmt.Fprintf(&b, "工具结果 %s", s.toolName)
+			if s.result != "" {
+				fmt.Fprintf(&b, ": %s", s.result)
+			}
+			b.WriteString("\n")
+		case "think":
+			fmt.Fprintf(&b, "思考: %s\n", s.content)
+		case "error":
+			fmt.Fprintf(&b, "错误: %s\n", s.errMsg)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // GetPreviousStepInfo 获取用户消息之前关联的助手消息的最新步骤信息（用于服务重启恢复）。
@@ -807,6 +960,7 @@ func GetSessionExecutionLogs() ([]ExecutionLog, error) {
 }
 
 // GetExecutionLogsByMessage 获取指定消息的执行日志明细（历史回看"查看推理过程"按需加载）
+// 限制最多返回 500 条日志，避免单条消息日志过多导致内存溢出/黑屏。
 func GetExecutionLogsByMessage(messageID int64) ([]ExecutionLog, error) {
 	d := db.MustGet()
 
@@ -814,6 +968,8 @@ func GetExecutionLogsByMessage(messageID int64) ([]ExecutionLog, error) {
 	// 前端只绑定最新一条，若只按单条 message_id 查询，会看不到更早碎片里的步骤。
 	// 这里在同一父用户消息下、且有多条助手消息时，合并返回全部助手消息的执行日志（按 id 升序），
 	// 保证步骤连续展示。parent_id 缺失（旧数据）时退化为只查单条，避免误合并。
+	// 行数过多时按 id 倒序返回最近 500 条（历史回看关注最新执行），避免一次性返回全部导致内存爆炸。
+	const maxLogsPerMessage = 500
 	var parentID int64
 	_ = d.QueryRow(`SELECT COALESCE(user_message_id, 0) FROM assistant_messages WHERE id = ?`,
 		messageID).Scan(&parentID)
@@ -827,12 +983,14 @@ func GetExecutionLogsByMessage(messageID int64) ([]ExecutionLog, error) {
 			FROM execution_logs
 			WHERE user_id = 'default' AND message_id IN (
 				SELECT id FROM assistant_messages WHERE user_message_id = ?
-			) ORDER BY id ASC`, parentID)
+			)
+			ORDER BY id DESC LIMIT ?`, parentID, maxLogsPerMessage)
 	} else {
 		rows, err = d.Query(`SELECT id, message_id, event_type, round, content, tool_name, tool_args, description,
 			status, result, error, total_rounds, started_at, completed_at, created_at,
 			result_stored, result_summary, result_keywords, result_files, result_meta
-			FROM execution_logs WHERE user_id = 'default' AND message_id = ? ORDER BY id ASC`, messageID)
+			FROM execution_logs WHERE user_id = 'default' AND message_id = ?
+			ORDER BY id DESC LIMIT ?`, messageID, maxLogsPerMessage)
 	}
 	if err != nil {
 		return nil, err
@@ -866,6 +1024,12 @@ func GetExecutionLogsByMessage(messageID int64) ([]ExecutionLog, error) {
 		fillToolResultFields(&l, resultStored, resultSummary, resultKeywords, resultFiles, resultMeta)
 		out = append(out, l)
 	}
+
+	// 查询时用 id DESC + LIMIT 只取最近 500 条；返回给前端前反转为 id 升序，
+	// 保证步骤按执行先后顺序连续展示（否则会显示成倒序）。
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
 	return out, rows.Err()
 }
 
@@ -884,11 +1048,12 @@ func fillToolResultFields(l *ExecutionLog, stored sql.NullInt64, summary, keywor
 
 // GetFinalTexts 获取会话内所有消息的最终回答文本（messageId -> finalText），
 // 用于补全内容为空的历史助手消息。
+// 限制最多返回 1000 条，避免大量历史消息导致内存溢出。
 func GetFinalTexts() (map[string]string, error) {
 	d := db.MustGet()
 	rows, err := d.Query(`SELECT message_id, content FROM execution_logs
 		WHERE user_id = 'default' AND event_type = 'final_text' AND content IS NOT NULL
-		ORDER BY id ASC`)
+		ORDER BY id DESC LIMIT 1000`)
 	if err != nil {
 		return nil, err
 	}
@@ -1163,6 +1328,12 @@ func SearchExecutionLogsBySession(query string, limit int, roundTo int, excludeM
 	}
 	d := db.MustGet()
 
+	// 【OOM 修复】候选集在 SQL 层先用 LIMIT 截断，避免 execution_logs 表不断增长时整表拉进内存触发 OOM。
+	candidateLimit := DefaultCandidateLimit
+	if candidateLimit < limit*2 {
+		candidateLimit = limit * 2
+	}
+
 	sqlStr := `SELECT id, message_id, event_type, round, content, tool_name, tool_args,
 		result, error, created_at,
 		result_stored, result_summary, result_keywords, result_files, result_meta
@@ -1176,7 +1347,8 @@ func SearchExecutionLogsBySession(query string, limit int, roundTo int, excludeM
 		sqlStr += " AND (message_id IS NULL OR message_id != ?)"
 		args = append(args, excludeMsgID)
 	}
-	sqlStr += " ORDER BY id DESC"
+	sqlStr += " ORDER BY id DESC LIMIT ?"
+	args = append(args, candidateLimit)
 
 	rows, err := d.Query(sqlStr, args...)
 	if err != nil {
@@ -1310,13 +1482,20 @@ type ChatMessageHit struct {
 func searchMsgs(keywords []string, limit int, excludeMsgID int64) []ChatMessageHit {
 
 	d := db.MustGet()
+
+	// 【OOM 修复】候选集在 SQL 层先用 LIMIT 截断，避免 chat_messages 表不断增长时整表拉进内存触发 OOM。
+	candidateLimit := DefaultCandidateLimit
+	if candidateLimit < limit*2 {
+		candidateLimit = limit * 2
+	}
 	sqlStr := "SELECT id, role, content, created_at FROM chat_messages WHERE user_id = 'default'"
 	args := []any{}
 	if excludeMsgID > 0 {
 		sqlStr += " AND id != ?"
 		args = append(args, excludeMsgID)
 	}
-	sqlStr += " ORDER BY id DESC"
+	sqlStr += " ORDER BY id DESC LIMIT ?"
+	args = append(args, candidateLimit)
 
 	rows, err := d.Query(sqlStr, args...)
 	if err != nil {
@@ -1412,6 +1591,195 @@ func SearchChatUnified(query string, limit int, includeCurrent bool) ([]ChatMess
 // 说明：以下函数不做任何关键词过滤，直接读取全部候选记录，供 service 层
 // 的混合语义检索（向量 + 关键词）统一打分；关键词过滤/向量召回的判定在
 // service/memory_search.go 中完成。
+
+
+// ==================== 混合语义检索用的「候选读取」（有上限） ====================
+//
+// 历史实现 ListChatMessagesAll / ListExecutionLogsAll 会把整张表读进内存并对
+// 全部记录做向量化：数据量一旦上千（execution_logs 每次对话会新增几十条），
+// 一次 searchMemory(scope=chat) 就要发几百次 embedding HTTP 请求，搜索卡死数分钟。
+//
+// 这里改为「有上限的候选集合」：
+//   1) 先用关键词 SQL LIKE 预筛，命中久远内容（不受时间窗口限制）；
+//   2) 命中不足 limit 时，再补最近的记录（保证最新的内容一定能被语义检索到）；
+//   3) 总数严格不超过 limit，使后续向量化开销有界。
+
+// DefaultCandidateLimit searchMemory 候选条数上限（chat 消息 / 执行步骤各自）
+const DefaultCandidateLimit = 50
+
+// escapeLike 转义 LIKE 模式中的通配符与转义符（配合 ESCAPE '\\' 使用）
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, "\\", "\\\\")
+	s = strings.ReplaceAll(s, "%", "\\%")
+	s = strings.ReplaceAll(s, "_", "\\_")
+	return s
+}
+
+// likePattern 生成 %kw% 形式的 LIKE 参数（全小写，与 LOWER(col) 匹配）
+func likePattern(kw string) string {
+	return "%" + escapeLike(strings.ToLower(kw)) + "%"
+}
+
+// ListChatMessagesCandidates 读取对话消息候选（有上限，避免全表 + 全量向量化）。
+// keywords 非空时先做关键词 SQL 预筛（可命中久远内容），不足 limit 时用最近记录补足。
+func ListChatMessagesCandidates(keywords []string, limit int, excludeMsgID int64) []ChatMessageHit {
+	if limit <= 0 {
+		limit = DefaultCandidateLimit
+	}
+	d := db.MustGet()
+	baseWhere := "user_id = 'default'"
+	baseArgs := []any{}
+	if excludeMsgID > 0 {
+		baseWhere += " AND id != ?"
+		baseArgs = append(baseArgs, excludeMsgID)
+	}
+
+	out := []ChatMessageHit{}
+	seen := map[int64]bool{}
+	scan := func(sqlStr string, args []any, max int) {
+		if max <= 0 {
+			return
+		}
+		rows, err := d.Query(sqlStr, append(append([]any{}, args...), max)...)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var h ChatMessageHit
+			var content sql.NullString
+			if err := rows.Scan(&h.MessageID, &h.Role, &content, &h.CreatedAt); err != nil {
+				continue
+			}
+			if content.Valid {
+				h.Content = content.String
+			}
+			if h.Content == "" || seen[h.MessageID] {
+				continue
+			}
+			seen[h.MessageID] = true
+			out = append(out, h)
+		}
+	}
+
+	const msgCols = "SELECT id, role, content, created_at FROM chat_messages WHERE "
+	if len(keywords) > 0 {
+		conds := make([]string, 0, len(keywords))
+		args := append([]any{}, baseArgs...)
+		for _, kw := range keywords {
+			conds = append(conds, "LOWER(content) LIKE ? ESCAPE '\\'")
+			args = append(args, likePattern(kw))
+		}
+		sqlStr := msgCols + baseWhere + " AND (" + strings.Join(conds, " OR ") + ") ORDER BY id DESC LIMIT ?"
+		scan(sqlStr, args, limit)
+	}
+
+	if len(out) < limit {
+		sqlStr := msgCols + baseWhere + " ORDER BY id DESC LIMIT ?"
+		scan(sqlStr, baseArgs, limit-len(out))
+	}
+	return out
+}
+
+// ListExecutionLogsCandidates 读取执行步骤候选（有上限，避免全表 + 全量向量化）。
+func ListExecutionLogsCandidates(keywords []string, limit int, excludeMsgID int64) []StepHit {
+	if limit <= 0 {
+		limit = DefaultCandidateLimit
+	}
+	d := db.MustGet()
+	baseWhere := "user_id = 'default'"
+	baseArgs := []any{}
+	if excludeMsgID > 0 {
+		baseWhere += " AND (message_id IS NULL OR message_id != ?)"
+		baseArgs = append(baseArgs, excludeMsgID)
+	}
+
+	out := []StepHit{}
+	seen := map[int64]bool{}
+	scan := func(sqlStr string, args []any, max int) {
+		if max <= 0 {
+			return
+		}
+		rows, err := d.Query(sqlStr, append(append([]any{}, args...), max)...)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var h StepHit
+			var messageID sql.NullInt64
+			var content, toolName, toolArgs, result, errText sql.NullString
+			var resultStored sql.NullInt64
+			var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
+			if err := rows.Scan(&h.ID, &messageID, &h.EventType, &h.Round, &content, &toolName,
+				&toolArgs, &result, &errText, &h.CreatedAt,
+				&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta); err != nil {
+				continue
+			}
+			if seen[h.ID] {
+				continue
+			}
+			seen[h.ID] = true
+			if messageID.Valid {
+				h.MessageID = messageID.Int64
+			}
+			if content.Valid {
+				h.Content = content.String
+			}
+			if toolName.Valid {
+				h.ToolName = toolName.String
+			}
+			if toolArgs.Valid {
+				h.ToolArgs = toolArgs.String
+			}
+			if result.Valid {
+				h.Result = result.String
+			}
+			if errText.Valid {
+				h.Error = errText.String
+			}
+			if resultStored.Valid {
+				v := resultStored.Int64 != 0
+				h.ResultStored = &v
+			}
+			if resultSummary.Valid {
+				h.ResultSummary = resultSummary.String
+			}
+			if resultKeywords.Valid {
+				h.ResultKeywords = resultKeywords.String
+			}
+			if resultFiles.Valid {
+				h.ResultFiles = resultFiles.String
+			}
+			if resultMeta.Valid {
+				h.ResultMeta = resultMeta.String
+			}
+			out = append(out, h)
+		}
+	}
+
+	const stepCols = `SELECT id, message_id, event_type, round, content, tool_name, tool_args,
+		result, error, created_at,
+		result_stored, result_summary, result_keywords, result_files, result_meta
+		FROM execution_logs WHERE `
+	if len(keywords) > 0 {
+		conds := make([]string, 0, len(keywords))
+		args := append([]any{}, baseArgs...)
+		for _, kw := range keywords {
+			p := likePattern(kw)
+			conds = append(conds, "(LOWER(content) LIKE ? ESCAPE '\\' OR LOWER(tool_name) LIKE ? ESCAPE '\\' OR LOWER(result) LIKE ? ESCAPE '\\' OR LOWER(error) LIKE ? ESCAPE '\\' OR LOWER(result_summary) LIKE ? ESCAPE '\\')")
+			args = append(args, p, p, p, p, p)
+		}
+		sqlStr := stepCols + baseWhere + " AND (" + strings.Join(conds, " OR ") + ") ORDER BY id DESC LIMIT ?"
+		scan(sqlStr, args, limit)
+	}
+
+	if len(out) < limit {
+		sqlStr := stepCols + baseWhere + " ORDER BY id DESC LIMIT ?"
+		scan(sqlStr, baseArgs, limit-len(out))
+	}
+	return out
+}
 
 // ListChatMessagesAll 读取全部对话消息候选（供混合语义检索打分）。
 // excludeMsgID > 0 时排除指定消息。
@@ -1566,7 +1934,8 @@ type UserTaskItem struct {
 
 // ListUserTasks 返回某用户下全部「用户消息任务」。
 // 每个用户输入 = 一个任务，附带其第一条 assistant 回复、执行步骤数（roundCount）、归属（project）、备注（remark）、时间。
-func ListUserTasks(userID string) ([]UserTaskItem, error) {
+// limit > 0 时仅返回最近 limit 条（按 id 倒序）；limit <= 0 表示不限制（如清空历史全量删除场景）。
+func ListUserTasks(userID string, limit int) ([]UserTaskItem, error) {
 	d := db.MustGet()
 	uid := userID
 	// 空串或 "*" 表示返回全部用户的任务（去 session 后按任务维度，不限定某用户）
@@ -1590,6 +1959,10 @@ func ListUserTasks(userID string) ([]UserTaskItem, error) {
 		args = append(args, uid)
 	}
 	query += ` ORDER BY m.id DESC`
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
 	rows, err := d.Query(query, args...)
 	if err != nil {
 		return nil, err

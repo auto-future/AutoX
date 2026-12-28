@@ -36,7 +36,7 @@ type ChatParams struct {
 	Model       string
 	UseMCP      bool
 	GeneralMode bool
-	UserID   string
+	UserID      string
 	MessageID   int64 // 可选：指定已有的消息 ID（作为任务标识）
 }
 
@@ -80,7 +80,6 @@ func accumulateUsage(dst, src *Usage) {
 	dst.CompletionTokens += src.CompletionTokens
 	dst.TotalTokens += src.TotalTokens
 }
-
 
 // ======================== 系统提示词 ========================
 
@@ -225,6 +224,17 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 	archivedStepCount := 0 // 已归档的步骤消息条数（累计）
 	archivedRoundTo := 0   // 已归档步骤的最大轮次
 
+	// 首轮历史注入的记账变量：
+	// 第一轮请求时把最近 N 次任务拼成的历史记录前置到 user 消息，
+	// 该轮 LLM 调用完成后立即把该消息覆盖回纯用户输入，避免历史长期占用上下文。
+	firstUserIdx := -1
+	pureUserContent := ""
+	// recentHistory 由调用方传入（ChatStream 已按 userID 拉取最近 5 次任务）；
+	// 传入为空时在此按 userID 兜底生成。
+	if strings.TrimSpace(recentHistory) == "" {
+		recentHistory = buildHistoryBlock(userID)
+	}
+
 	// ── 预计算 toolsBlock（循环内压缩后注入） ──
 	var toolsBlock string
 	if len(tools) > 0 {
@@ -341,7 +351,6 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 	// 工具结果识别（AnalyzeToolResult）调用 LLM 的用量，同样计入本轮/本次消耗。
 	var analyzeUsage Usage
 
-
 	// executeStep 执行单个 step 并返回观测结果。
 	// 这是一个纯函数，提取出来方便在流式回调中调用。
 	executeStep := func(r int, step ParsedStep) (observation string, isFinish bool, finishOutput string) {
@@ -384,7 +393,11 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 				emitAgent(AgentEvent{Type: "final_text", Round: r, Content: output})
 				return fmt.Sprintf("[finish_task] %s", observation), true, output
 			}
-			return "[finish_task] 任务已结束，请输出最终回答。", true, ""
+			// finish_task 的 output 为空：不终止循环，而是把提示回填给 LLM，
+			// 要求它重新调用 finish_task 并给出最终回答。
+			// 否则会 break 退出但没有任何 final_text，外层将错误地走「阶段二非 agent 兜底」，
+			// 表现为「没调用 finish_task 就结束」。
+			return "[finish_task] 检测到你调用了 finish_task 但没有给出 output。请重新调用 finish_task，并在 output 中填写完整的最终回答。", false, ""
 		}
 
 		// ── wait_for：分段休眠 + 检查点，仅按指定时长等待 ──
@@ -500,9 +513,6 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		return fmt.Sprintf("[%s] %s", funcName, observationText), false, ""
 	}
 
-
-
-
 	for {
 		// 显式停止：停止按钮触发 taskCancel 后，在下一轮开始前退出循环。
 		select {
@@ -516,14 +526,29 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 
 		round++
 
+		// ── 首轮：把历史对话记录前置拼进 user 消息（与当前用户输入一起发送）──
+		//
+		// 只在第 1 轮注入，且与该轮 LLM 调用完成后立刻覆盖回纯用户输入，
+		// 避免历史记录在后续每一轮中反复占用上下文、拖慢任务。
+		if round == 1 {
+			if n := len(working); n > 0 && working[n-1].Role == "user" {
+				if s, ok := working[n-1].Content.(string); ok {
+					firstUserIdx = n - 1
+					pureUserContent = s
+					if strings.TrimSpace(recentHistory) != "" {
+						working[n-1].Content = recentHistory + s
+					}
+				}
+			}
+		}
+
 		// ── 动态注入：读取信箱中的待处理消息 ──
 		if injected := DrainTaskMailbox(mboxID); len(injected) > 0 {
 
 			for _, msg := range injected {
-				working = append(working, ChatMessage{
-					Role:    "user",
-					Content: TruncateToolResult(fmt.Sprintf("[系统通知 - %s]\n%s", msg.Source, msg.Content)),
-				})
+				// 用 appendUserMessage 追加，保证不会出现连续两条 user 消息。
+				working = appendUserMessage(working, TruncateToolResult(fmt.Sprintf("%s\n【系统通知 · 第%d轮 - %s】\n%s",
+					roundMarker(round), round, msg.Source, msg.Content)))
 				emitAgent(AgentEvent{
 					Type: "observation", Round: round,
 					Tool: "mailbox:" + msg.Source, Result: msg.Content,
@@ -553,10 +578,17 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			})
 		}
 
-		// ── 压缩后始终注入最新的 system prompt + recentHistory + tools 作为第一条消息 ──
+		// ── 压缩后始终注入最新的 system prompt + tools 作为第一条消息 ──
+		//
+		// 系统提示词只包含：智能体提示词、工作目录、当前系统时间、工具清单。
+		// 最近历史对话不再注入系统提示词（改由首轮 user 消息携带，见下）。
 		if toolsBlock != "" {
-			prompt := buildSystemPrompt()
-			working[0] = ChatMessage{Role: "system", Content: prompt + recentHistory + toolsBlock}
+			prompt := buildSystemPrompt() + currentTimeBlock()
+			if len(working) > 0 && working[0].Role == "system" {
+				working[0] = ChatMessage{Role: "system", Content: prompt + toolsBlock}
+			} else {
+				working = append([]ChatMessage{{Role: "system", Content: prompt + toolsBlock}}, working...)
+			}
 		}
 
 		// ── 流式调用 LLM，实时解析 step 块并即时执行 ──
@@ -610,14 +642,67 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 					return
 				}
 				observations = append(observations, fmt.Sprintf(
-					"[step_parse_error] %s\n请根据该错误信息修正 step JSON 格式并继续输出合法 step；如果任务尚未完成，不要调用 finish_task。",
+					"[step_parse_error] %s\n请根据该错误信息修正 step 格式，并继续输出合法的 TOON 格式 step（示例：第一行 name: 工具名，第二行 input:，随后用 2 空格缩进写 key: value；多行文本用双引号包裹，换行写成反斜杠 n 转义；不要使用 JSON 花括号）；如果任务尚未完成，不要调用 finish_task。",
 					errMsg,
 				))
 			},
 		)
 
+		// ── finalizeRound 本轮流结束时的收尾（幂等）──
+		//
+		// 职责：
+		//  1. Flush 累积解析器，把最后一个未闭合的 step 块也执行掉；
+		//  2. 把本轮 LLM 输出作为 assistant 消息写回上下文（带轮次标识）。
+		//
+		// 幂等调用的原因：部分网关不发送 `data: [DONE]`，chunk.Done 可能永远不到达。
+		// 若只依赖 chunk.Done，assistant 消息会缺失，导致下一轮出现连续 user 消息，
+		// 工具执行结果被上游丢弃（表现为「工具结果没返回给 LLM」）。
+		roundFinalized := false
+		finalizeRound := func() {
+			if roundFinalized {
+				return
+			}
+			roundFinalized = true
+
+			accum.Flush()
+			full := fullContent.String()
+
+			mu.Lock()
+			hasSteps := len(observations) > 0
+			mu.Unlock()
+
+			if strings.TrimSpace(full) == "" {
+				// 本轮没有任何文本输出：如果也没有执行任何 step，说明上游异常空响应，
+				// 回填一条提示让 LLM 重新生成；如果执行过 step，则只补一条最简 assistant
+				// 占位，保证角色交替（真实观测在随后的 user 消息里）。
+				thoughtJSON, _ := json.Marshal("未收到LLM响应，content是空的，请重新生成")
+				thinkBlock := fmt.Sprintf("```step\n{\"name\":\"think\",\"input\":{\"thought\":%s}}\n```", thoughtJSON)
+				working = appendAssistantMessage(working, roundMarker(round)+"\n"+thinkBlock)
+				return
+			}
+
+			if !hasSteps {
+				thoughtJSON, _ := json.Marshal(full)
+				thinkBlock := fmt.Sprintf("```step\n{\"name\":\"think\",\"input\":{\"thought\":%s}}\n```", thoughtJSON)
+				working = appendAssistantMessage(working, roundMarker(round)+"\n"+thinkBlock)
+				return
+			}
+			working = appendAssistantMessage(working, roundMarker(round)+"\n"+full)
+		}
+
+
 		// 发起流式请求
 		streamErr := WithRetry(fmt.Sprintf("Agent-R%d", round), func() error {
+			// 重试重置：WithRetry 可能重跑本次流式请求，必须清空上次尝试累积的状态，
+			// 否则会出现「文本重复累积 / 同一 step 被执行两次」。
+			fullContent.Reset()
+			mu.Lock()
+			observations = nil
+			finishCalled = false
+			mu.Unlock()
+			roundFinalized = false
+			accum.Reset()
+
 			return client.ChatStreamWithOptions(ctx, working, streamOpts, func(chunk StreamChunk) error {
 				// 停止按钮触发 cancel 后立即中断流式读取，避免继续等待 LLM 输出。
 				if ctx.Err() != nil {
@@ -634,24 +719,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 					streamUsage.TotalTokens += chunk.Usage.TotalTokens
 				}
 				if chunk.Done {
-					accum.Flush()
-					full := fullContent.String()
-					if strings.TrimSpace(full) != "" {
-						mu.Lock()
-						hasSteps := len(observations) > 0
-						mu.Unlock()
-						if !hasSteps {
-							thoughtJSON, _ := json.Marshal(full)
-							thinkBlock := fmt.Sprintf("```step\n{\"name\":\"think\",\"input\":{\"thought\":%s}}\n```", thoughtJSON)
-							working = append(working, ChatMessage{Role: "assistant", Content: thinkBlock})
-						} else {
-							working = append(working, ChatMessage{Role: "assistant", Content: full})
-						}
-					} else {
-						thoughtJSON, _ := json.Marshal("未收到LLM响应，content是空的，请重新生成")
-						thinkBlock := fmt.Sprintf("```step\n{\"name\":\"think\",\"input\":{\"thought\":%s}}\n```", thoughtJSON)
-						working = append(working, ChatMessage{Role: "assistant", Content: thinkBlock})
-					}
+					finalizeRound()
 					// 不再向 streamDone 写入；ChatStreamWithOptions 返回即代表流结束。
 					return nil
 				}
@@ -666,6 +734,13 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// ChatStreamWithOptions 是同步调用，返回即代表本轮流已结束（正常结束或异常/取消结束）。
 		// 之前这里单独等待 streamDone；当停止请求取消 HTTP 流时，不会再收到 [DONE]，
 		// 导致主 goroutine 永久卡在 <-streamDone，这是流式改造后停止任务失效的根因。
+		// 兜底收尾：部分网关不发送 data: [DONE]，chunk.Done 可能永远不到达。
+		// 这里在流正常返回后补一次 finalizeRound（幂等，已收尾则无操作），
+		// 确保「最后一个 step 被执行 + assistant 消息写回上下文」。
+		if streamErr == nil && ctx.Err() == nil {
+			finalizeRound()
+		}
+
 
 		// 记录 token 用量：本轮对话流过结束后，把本轮 usage 与工具结果识别 usage 一并记入账本。
 		// 识别调用（AnalyzeToolResultWithUsage）每轮可能触发多次，此前完全漏账。
@@ -705,10 +780,16 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			fmt.Printf("[Agent] ✗ 第 %d 轮 LLM 流式调用失败: %v\n", round, streamErr)
 			emitAgent(AgentEvent{Type: "error", Round: round, Tool: "llm_api",
 				Error: "LLM 流式调用失败: " + streamErr.Error()})
-			working = append(working, ChatMessage{
-				Role:    "user",
-				Content: fmt.Sprintf("【系统提示】上一轮 LLM 调用失败（%s）。请继续执行任务：若尚未完成，输出 step 块继续；只有任务真正完成时才调用 finish_task。", streamErr.Error()),
-			})
+			// 关键修复：本轮已经执行成功的工具结果必须先回填给 LLM，
+			// 否则流式失败时这一轮的工具结果会被整个丢弃（LLM 看不到任何观测）。
+			if len(observations) > 0 {
+				working = appendUserMessage(working, fmt.Sprintf(
+					"%s\n【工具执行结果 · 第%d轮】\n\n%s",
+					roundMarker(round), round, TruncateObservations(observations)))
+			}
+			working = appendUserMessage(working, fmt.Sprintf(
+				"%s\n【系统提示】上一轮 LLM 调用失败（%s）。请继续执行任务：若尚未完成，输出 step 块继续；只有任务真正完成时才调用 finish_task。",
+				roundMarker(round), streamErr.Error()))
 			continue
 		}
 
@@ -728,6 +809,12 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			}
 		}
 
+		// ── 首轮结束：把被历史记录改写过的 user 消息覆盖回纯用户输入 ──
+		// 历史只在第一次 LLM 调用时出现；该次调用完成后立即还原。
+		if round == 1 && firstUserIdx >= 0 && firstUserIdx < len(working) {
+			working[firstUserIdx].Content = pureUserContent
+		}
+
 		// 如果调用了 finish_task，退出主循环
 		if finishCalled {
 			fmt.Printf("[Agent] 🏁 finish_task 已调用，准备退出循环\n")
@@ -735,11 +822,13 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		}
 
 		// ── 反思：把本轮所有步骤的执行结果合并成一条 user 消息回填给 LLM ──
+		//
+		// 带轮次标识 + 唯一序号，方便模型区分「这是第几轮、第几步」的结果；
+		// 用 appendUserMessage 追加可保证 role 交替，避免连续 user 消息被网关丢弃。
 		if len(observations) > 0 {
-			working = append(working, ChatMessage{
-				Role:    "user",
-				Content: TruncateToolResult("【工具执行结果】\n\n" + strings.Join(observations, "\n\n")),
-			})
+			working = appendUserMessage(working, fmt.Sprintf(
+				"%s\n【工具执行结果 · 第%d轮】\n\n%s",
+				roundMarker(round), round, TruncateObservations(observations)))
 		}
 	}
 
@@ -838,10 +927,11 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	}
 
 	systemPrompt := buildSystemPrompt()
-	recentHistory := buildRecentHistory(params.UserID, MaxRecentHistoryEntries)
+	// 最近历史对话不再注入系统提示词，改为在第一轮作为 user 消息的前置内容发送，
+	// 且该轮 LLM 调用完成后立即覆盖回纯用户输入（见 agentLoop）。
+	recentHistory := buildHistoryBlock(params.UserID)
 	if recentHistory != "" {
-		systemPrompt += recentHistory
-		fmt.Printf("[Chat Stream] ✓ 已注入最近 %d 次对话历史到系统提示词\n", strings.Count(recentHistory, "### 对话"))
+		fmt.Printf("[Chat Stream] ✓ 已准备最近任务历史（首轮随用户输入发送，%d 字符）\n", len([]rune(recentHistory)))
 	}
 
 	evalNote := ""
@@ -969,11 +1059,11 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 			}
 			if params.UserID != "" {
 				sid := params.UserID
-				time.AfterFunc(10*time.Minute, func() { RemoveLiveTask(sid) })
+				time.AfterFunc(1*time.Minute, func() { RemoveLiveTask(sid) })
 			}
 			if messageID > 0 {
 				mid := fmt.Sprintf("%d", messageID)
-				time.AfterFunc(10*time.Minute, func() { RemoveLiveTaskByID(mid) })
+				time.AfterFunc(1*time.Minute, func() { RemoveLiveTaskByID(mid) })
 			}
 		}()
 
@@ -1018,6 +1108,22 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 			return
 		}
 
+		// 智能体模式守卫：agentLoop 正常返回只有两种情况——finish_task 触发退出，
+		// 或停止按钮取消（已在上方拦截）。若走到这里说明 LLM 没有产出 final_text，
+		// 绝不能再用「阶段二非 agent 模式」偷偷补一次回答然后结束，
+		// 否则表现为「没有调用 finish_task 就直接结束」。此时直接以 done 收尾并记录原因，
+		// 让前端明确感知是异常结束，而不是被伪装成正常完成。
+		if hasAgent && !hasTextOutput {
+			fmt.Printf("[Chat Stream] ⚠ agentLoop 结束但未收到 final_text（未 successful finish_task），不再走非 agent 兜底\n")
+			emit(StreamEvent{Type: "agent", Data: &AgentEvent{
+				Type:  "error",
+				Error: "智能体循环结束但未收到 finish_task 的最终回答（可能被异常中断）。请重新发送任务或点击停止后重试。",
+			}})
+			flushContent(streamedText)
+			emit(StreamEvent{Type: "done", Reason: "stopped"})
+			return
+		}
+
 		var comp CompressResult
 		finalMessages, comp = EnsureContextWithinLimit(finalMessages, nil, 0, 0)
 		if comp.Compressed {
@@ -1030,7 +1136,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		}
 
 		var usage *Usage
-		// text 事件合并：模型跑得快时 chunk 一秒上百个，逐个 emit 会让 SSE 写 + 
+		// text 事件合并：模型跑得快时 chunk 一秒上百个，逐个 emit 会让 SSE 写 +
 		// PushLiveEvent 广播 + 前端渲染都跟着洪峰跑。这里累积到 100 字符或
 		// 距上次发射超过 60ms 才推送一次，用户观感几乎无差别，量级降 10~50 倍。
 		pendingText := ""

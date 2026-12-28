@@ -150,6 +150,26 @@ func TruncateToolResult(result string) string {
 	return out
 }
 
+// TruncateObservations 把本轮多个工具执行结果拼成回填上下文的一段文本。
+//
+// 关键点：必须【逐条】截断后再拼接，不能拼接后整体截断。
+// 否则某个超长工具结果会把预算吃光，导致本轮后续工具结果被整体截掉，
+// LLM 看不到后面的观测（表现为「工具执行结果没有返回给 LLM」）。
+func TruncateObservations(observations []string) string {
+	if len(observations) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(observations))
+	for _, obs := range observations {
+		if strings.TrimSpace(obs) == "" {
+			continue
+		}
+		parts = append(parts, TruncateToolResult(obs))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+
 // ======================== 归档 ========================
 
 // archiveResult 归档结果
