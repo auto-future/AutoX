@@ -35,7 +35,7 @@ import (
 )
 
 // Version 版本号（构建时可通过 -ldflags 覆盖）
-var Version = "2.0.0-go"
+var Version = "3.0.0-go"
 
 func main() {
 	var (

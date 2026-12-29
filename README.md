@@ -3,7 +3,7 @@
   <h1>AutoX</h1>
   <p><strong>Autonomous Code Management Platform · AI-Powered Developer Assistant</strong></p>
   <p>
-    <img src="https://img.shields.io/badge/version-2.0.0--desktop-blue" alt="Version">
+    <img src="https://img.shields.io/badge/version-3.0.0--desktop-blue" alt="Version">
     <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go">
     <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js&logoColor=white" alt="Vue">
     <img src="https://img.shields.io/badge/Wails-2.10-purple?logo=wails&logoColor=white" alt="Wails">
