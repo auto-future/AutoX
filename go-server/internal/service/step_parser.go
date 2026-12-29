@@ -541,10 +541,16 @@ func parseFenceLine(line string) (bool, string, bool) {
 }
 
 // parseFenceLineInJSONContext 在已知上一行结束时是否处于 JSON 字符串中的前提下，
-// 扫描当前行：只有在 JSON 字符串外出现的 ``` 才是真正的 fence 边界。
+// 扫描当前行：只有在 JSON 字符串外、且位于行首（无缩进）的 ``` 才是真正的 fence 边界。
 // 这样 finish_task.output 里内嵌的 markdown 代码块不会被误判为 step 结束。
+//
+// 无缩进限制的原因：TOON 格式下 output: | 的块标量正文是缩进的，正文里的 ``` 代码围栏
+// 必然带缩进；而真正的 step 结束 fence 一定在行首。若不判断缩进，TOON 输出会在
+// 正文的第一个 ``` 处被提前截断，导致 finish_task.output 只剩下 "|"。
 func parseFenceLineInJSONContext(line string, inString bool) (bool, string, bool, bool) {
 	escaped := false
+	sawLeadingSpace := false
+	sawNonSpace := false
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 
@@ -563,9 +569,16 @@ func parseFenceLineInJSONContext(line string, inString bool) (bool, string, bool
 		}
 
 		if c == ' ' || c == '\t' {
+			if !sawNonSpace {
+				sawLeadingSpace = true
+			}
 			continue
 		}
 		if c == '`' && i+2 < len(line) && line[i+1] == '`' && line[i+2] == '`' {
+			// 缩进的 ``` 属于块标量正文/内嵌 markdown 代码块，不是 step 结束边界。
+			if sawLeadingSpace {
+				return false, "", false, inString
+			}
 			rest := strings.TrimSpace(line[i+3:])
 			fields := strings.Fields(rest)
 			lang := ""
@@ -574,6 +587,7 @@ func parseFenceLineInJSONContext(line string, inString bool) (bool, string, bool
 			}
 			return true, lang, lang == "", inString
 		}
+		sawNonSpace = true
 		if c == '"' {
 			inString = true
 		}

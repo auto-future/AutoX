@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -128,5 +129,90 @@ input:
 	content := mcpInputs["content"].(string)
 	if content != "第一行\n第二行" {
 		t.Fatalf("期望 content=第一行\\n第二行，得到 %q", content)
+	}
+}
+
+// 测试 finish_task 的 output 使用 YAML 块标量 `|` 语法（本次修复的核心场景）。
+// 修复前：output 只会被解析成字面量 "|"，正文全部丢失（前端只显示一个竖线）。
+func TestParseToonStep_BlockScalarOutput(t *testing.T) {
+	raw := "name: finish_task\n" +
+		"input:\n" +
+		"  output: |\n" +
+		"    ## 检查结果报告\n" +
+		"\n" +
+		"    ### 一、改造情况\n" +
+		"\n" +
+		"    ```java\n" +
+		"    some code\n" +
+		"    ```\n" +
+		"\n" +
+		"    结束。\n"
+	items, err := ParseToonStep(raw)
+	if err != nil {
+		t.Fatalf("ParseToonStep 失败: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("期望 1 个 step，得到 %d", len(items))
+	}
+	input := items[0]["input"].(map[string]any)
+	out, ok := input["output"].(string)
+	if !ok {
+		t.Fatalf("output 不是字符串: %T", input["output"])
+	}
+	if out == "|" {
+		t.Fatalf("output 仍被解析成字面量 '|'，块标量正文丢失")
+	}
+	if !strings.Contains(out, "检查结果报告") {
+		t.Fatalf("output 缺少正文首行，实际: %q", out)
+	}
+	if !strings.Contains(out, "```java") {
+		t.Fatalf("output 缺少内嵌代码块，实际: %q", out)
+	}
+	if !strings.Contains(out, "结束。") {
+		t.Fatalf("output 缺少正文末尾，实际: %q", out)
+	}
+}
+
+// 测试流式累积器：finish_task 的块标量 output 中含有缩进的 ``` 代码块时，
+// fence 不应被提前关闭（否则 output 会被截断）。
+func TestStreamStep_BlockScalarWithInnerFence(t *testing.T) {
+	var got []ParsedStep
+	var parseErrs []string
+	acc := NewStreamStepAccumulatorWithParseError(
+		func(s ParsedStep) { got = append(got, s) },
+		func(text string) {},
+		func(e string) { parseErrs = append(parseErrs, e) },
+	)
+
+	content := "```step\n" +
+		"name: finish_task\n" +
+		"input:\n" +
+		"  output: |\n" +
+		"    第一段\n" +
+		"\n" +
+		"    ```java\n" +
+		"    code here\n" +
+		"    ```\n" +
+		"\n" +
+		"    最后一段\n" +
+		"```\n"
+	// 逐字符喂入，模拟流式 chunk 拆分。
+	for _, ch := range content {
+		acc.Feed(string(ch))
+	}
+	acc.Flush()
+
+	if len(parseErrs) > 0 {
+		t.Fatalf("解析报错: %v", parseErrs)
+	}
+	if len(got) != 1 {
+		t.Fatalf("期望 1 个 step，得到 %d", len(got))
+	}
+	out, _ := got[0].Input["output"].(string)
+	if !strings.Contains(out, "第一段") || !strings.Contains(out, "最后一段") {
+		t.Fatalf("output 被截断，实际: %q", out)
+	}
+	if !strings.Contains(out, "```java") {
+		t.Fatalf("output 缺少内嵌代码块，实际: %q", out)
 	}
 }

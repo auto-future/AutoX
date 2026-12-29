@@ -25,13 +25,15 @@ import (
 // toonParser 解析 TOON 文本为 map[string]any / []any / 基本类型
 
 type toonLine struct {
-	content string
-	indent  int
+	content   string
+	indent    int
+	origIndex int // 对应原始文本行号，供块标量(|/>）收集空行用
 }
 
 type toonParseCtx struct {
-	lines     []toonLine
-	pos       int
+	lines      []toonLine
+	rawLines   []string // 原始按行切分的文本（含空行，保留 \r 已剥离）
+	pos        int
 	indentSize int
 }
 
@@ -44,6 +46,7 @@ func ParseToon(toon string) any {
 	// 按行切分
 	rawLines := strings.Split(toon, "\n")
 	parsedLines := make([]toonLine, 0, len(rawLines))
+	normalizedRaw := make([]string, 0, len(rawLines))
 
 	for i, raw := range rawLines {
 		// 去除末尾回车
@@ -52,6 +55,8 @@ func ParseToon(toon string) any {
 		if i == 0 {
 			raw = strings.TrimPrefix(raw, "\uFEFF")
 		}
+		// 保留原始行（含空行），供块标量收集正文用
+		normalizedRaw = append(normalizedRaw, raw)
 
 		// 计算缩进（只统计前导空格）
 		indent := 0
@@ -66,7 +71,7 @@ func ParseToon(toon string) any {
 			continue
 		}
 
-		parsedLines = append(parsedLines, toonLine{content: content, indent: indent})
+		parsedLines = append(parsedLines, toonLine{content: content, indent: indent, origIndex: i})
 	}
 
 	if len(parsedLines) == 0 {
@@ -75,6 +80,7 @@ func ParseToon(toon string) any {
 
 	ctx := &toonParseCtx{
 		lines:      parsedLines,
+		rawLines:   normalizedRaw,
 		pos:        0,
 		indentSize: detectToonIndentSize(parsedLines),
 	}
@@ -115,6 +121,149 @@ func parseToonValue(ctx *toonParseCtx, parentIndent int) any {
 
 	// 默认解析为对象
 	return parseToonObject(ctx, parentIndent)
+}
+
+// isToonBlockScalarMarker 判断值是否为 YAML/TOON 块标量标记（|、|-、|+、>、>-、>+）。
+// 块标量表示「值在后续缩进行中」，是 finish_task.output 这类长文本的常见写法。
+func isToonBlockScalarMarker(v string) bool {
+	if v == "" {
+		return false
+	}
+	first := v[0]
+	if first != '|' && first != '>' {
+		return false
+	}
+	// 仅允许单字符或后跟 +/- 以及可选的数字（缩进提示），都视为块标量标记。
+	rest := v[1:]
+	rest = strings.TrimSpace(rest)
+	rest = strings.TrimRight(rest, "+-")
+	if rest == "" {
+		return true
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseToonBlockScalar 解析块标量正文。
+// marker 为 |（字面，保留换行）或 >（折叠，换行转空格）等标记；
+// keyLine 是声明该块标量的行（用于确定正文缩进基准）。
+// 返回正文文本（已去掉正文的公共缩进）。
+func parseToonBlockScalar(ctx *toonParseCtx, marker string, keyLine toonLine) string {
+	folded := strings.HasPrefix(marker, ">")
+	chomp := byte(0) // 0=clip(保留末尾单个换行), '-'=strip, '+'=keep
+	if strings.Contains(marker, "-") {
+		chomp = '-'
+	} else if strings.Contains(marker, "+") {
+		chomp = '+'
+	}
+
+	// 用原始行收集正文：从 keyLine 的下一行开始，直到遇到「非空且缩进 <= keyLine.indent」的行。
+	startOrig := keyLine.origIndex + 1
+	if startOrig >= len(ctx.rawLines) {
+		return ""
+	}
+
+	var bodyLines []string
+	blockIndent := -1
+	lastOrig := startOrig
+	for i := startOrig; i < len(ctx.rawLines); i++ {
+		raw := ctx.rawLines[i]
+		trimmedRight := strings.TrimRight(raw, " \t")
+		indent := 0
+		for indent < len(raw) && raw[indent] == ' ' {
+			indent++
+		}
+		content := strings.TrimSpace(raw)
+
+		if content == "" {
+			// 空行属于块标量正文（中间空行保留），继续往后看。
+			bodyLines = append(bodyLines, "")
+			lastOrig = i
+			continue
+		}
+
+		if indent <= keyLine.indent {
+			// 正文结束
+			break
+		}
+
+		if blockIndent < 0 {
+			blockIndent = indent
+		}
+		if indent < blockIndent {
+			blockIndent = indent
+		}
+		bodyLines = append(bodyLines, trimmedRight)
+		lastOrig = i
+	}
+
+	// 去掉正文的公共缩进
+	if blockIndent < 0 {
+		blockIndent = 0
+	}
+	for i, l := range bodyLines {
+		if len(l) >= blockIndent {
+			prefix := l[:blockIndent]
+			if strings.TrimSpace(prefix) == "" {
+				bodyLines[i] = l[blockIndent:]
+				continue
+			}
+		}
+		bodyLines[i] = strings.TrimLeft(l, " ")
+	}
+
+	// 去掉正文末尾的空行（chomp 处理时再回补）
+	for len(bodyLines) > 0 && strings.TrimSpace(bodyLines[len(bodyLines)-1]) == "" {
+		bodyLines = bodyLines[:len(bodyLines)-1]
+	}
+
+	// 推进解析游标：跳到 lastOrig 之后第一条「已解析行」或直接越过。
+	// ctx.lines 中行的 origIndex 是有序的，找到第一个 origIndex > lastOrig 的位置。
+	for ctx.pos < len(ctx.lines) && ctx.lines[ctx.pos].origIndex <= lastOrig {
+		ctx.pos++
+	}
+
+	var text string
+	if folded {
+		// 折叠：相邻非空行用空格连接，空行保留为换行
+		var b strings.Builder
+		prevEmpty := true
+		for _, l := range bodyLines {
+			if strings.TrimSpace(l) == "" {
+				b.WriteString("\n")
+				prevEmpty = true
+				continue
+			}
+			if !prevEmpty {
+				b.WriteString(" ")
+			}
+			b.WriteString(l)
+			prevEmpty = false
+		}
+		text = b.String()
+	} else {
+		text = strings.Join(bodyLines, "\n")
+	}
+
+	switch chomp {
+	case '-':
+		text = strings.TrimRight(text, "\n")
+	case '+':
+		if len(bodyLines) > 0 {
+			text += "\n"
+		}
+	default:
+		text = strings.TrimRight(text, "\n")
+		if len(bodyLines) > 0 {
+			text += "\n"
+		}
+	}
+
+	return text
 }
 
 // parseToonObject 解析对象
@@ -172,6 +321,9 @@ func parseToonObject(ctx *toonParseCtx, parentIndent int) map[string]any {
 		} else if valueStr == "[]" {
 			// 空数组
 			result[key] = []any{}
+		} else if isToonBlockScalarMarker(valueStr) {
+			// YAML/TOON 块标量：output: | 或 >，正文是后续更深的缩进行
+			result[key] = parseToonBlockScalar(ctx, valueStr, line)
 		} else if strings.HasSuffix(valueStr, ":") {
 			// 如 foo[2]{a,b}: 或 foo[2]:
 			arr := parseToonArrayHeader(ctx, line.indent)

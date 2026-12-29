@@ -1864,8 +1864,8 @@ export function useChatTask() {
       }
       const fromDb: AgentStepEvent[] = logs
         .filter((l: any) => l.eventType !== 'final_text')
-        // 后端按 id DESC 返回最近 500 条，这里恢复为 id ASC（推理过程正序展示）
-        .reverse()
+        // 后端 GetExecutionLogsByMessage 已按 id 升序返回（内部先 DESC LIMIT 500 再反转），
+        // 无需 reverse：再反转会让步骤倒序展示，且 observation 先于 action 入列、找不到对应卡片而退化为纯文本。
         .map((l: any) => ({
           type: l.eventType,
           round: l.round,
