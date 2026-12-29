@@ -328,6 +328,9 @@ func parseToonObject(ctx *toonParseCtx, parentIndent int) map[string]any {
 			// 如 foo[2]{a,b}: 或 foo[2]:
 			arr := parseToonArrayHeader(ctx, line.indent)
 			result[key] = arr
+		} else if toonQuotedStringOpen(valueStr) {
+			// 跨行双引号字符串：LLM 在引号内直接写真实换行（而非 \n 转义）
+			result[key] = parseToonMultilineQuotedString(ctx, valueStr, line)
 		} else {
 			// 普通值
 			result[key] = parseToonScalar(valueStr)

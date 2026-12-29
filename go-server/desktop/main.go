@@ -358,8 +358,15 @@ func setupLogging() {
 	if err != nil {
 		return
 	}
-	// 同时写入日志文件和 stderr（从终端启动时可见）
-	log.SetOutput(io.MultiWriter(f, os.Stderr))
+	// 保存原始 stderr，供从命令行启动桌面版时在终端回显日志
+	realStderr := os.Stderr
+	// 桌面 GUI 无控制台：service 层用 fmt.Printf（写 os.Stdout）打印工具调用记录，
+	// 若不重定向会直接丢失（finish_task 等工具调用记录进不了 desktop.log）。
+	// 这里把 stdout/stderr 都指向日志文件，保证这些记录也落盘。
+	os.Stdout = f
+	os.Stderr = f
+	// log 包输出同时写日志文件和原始 stderr（从终端启动时可见）
+	log.SetOutput(io.MultiWriter(f, realStderr))
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 	log.Printf("========== 桌面版启动 v%s ==========", Version)
 

@@ -263,6 +263,8 @@ function mergeEvents(events: AgentStepEvent[]): AgentStepEvent[] {
       }
       continue
     }
+    // think 事件若内容为空（trim 后）则丢弃，避免渲染出空白思考卡片
+    if (ev.type === 'think' && !(ev.content || '').trim()) continue
     out.push(ev)
   }
   return out

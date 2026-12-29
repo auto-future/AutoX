@@ -370,8 +370,12 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// ── think：记录思考 ──
 		if funcName == "think" {
 			thought, _ := funcArgs["thought"].(string)
+			thought = strings.TrimSpace(thought)
 			fmt.Printf("[Agent] 💭 思考: %s\n", thought)
-			emitAgent(AgentEvent{Type: "think", Round: r, Content: thought})
+			// 空思考（thought 为空或仅空白）不推送 think 事件，避免前端出现空白思考卡片。
+			if thought != "" {
+				emitAgent(AgentEvent{Type: "think", Round: r, Content: thought})
+			}
 			return "[think] 思考已记录", false, ""
 		}
 
@@ -632,7 +636,10 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 				if finished {
 					return
 				}
-				emitAgent(AgentEvent{Type: "think", Round: round, Content: text})
+				// 最外层防御：去除首尾空白，空内容不推送 think，避免前端出现空白思考卡片。
+				if trimmed := strings.TrimSpace(text); trimmed != "" {
+					emitAgent(AgentEvent{Type: "think", Round: round, Content: trimmed})
+				}
 			},
 			// onParseError: step JSON 解析失败时收集错误，并作为下一轮输入回填给 LLM，避免主循环卡住。
 			func(errMsg string) {
