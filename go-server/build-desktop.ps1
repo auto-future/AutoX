@@ -11,12 +11,12 @@
     .\build-desktop.ps1
     .\build-desktop.ps1 -SkipFrontend
     .\build-desktop.ps1 -SkipInstaller
-    .\build-desktop.ps1 -Version 2.1.0
+    .\build-desktop.ps1 -Version 3.0.0
 #>
 param(
     [switch]$SkipFrontend,
     [switch]$SkipInstaller,
-    [string]$Version = '1.0.0',
+    [string]$Version = '3.0.0',
     [switch]$Debug
 )
 

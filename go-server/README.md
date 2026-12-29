@@ -1,6 +1,6 @@
 # AutoX 后端服务文档
 
-> 🌐 官方网站: **[autox.io](https://autox.io)** | 项目主页: [github.com/auto-future/AutoX](https://github.com/auto-future/AutoX)
+> 🌐 官方网站: **[auto-future.github.io/autox-doc-web](https://auto-future.github.io/autox-doc-web)** | 项目主页: [github.com/auto-future/AutoX](https://github.com/auto-future/AutoX)
 >
 > 本文档面向后端开发者与运维人员。普通用户请从项目根目录 [README.md](../README.md) 开始。
 >
@@ -45,7 +45,7 @@ cd desktop\build\bin
 ```powershell
 .\build-desktop.ps1 -SkipFrontend      # 跳过前端构建（复用已有 dist）
 .\build-desktop.ps1 -SkipInstaller     # 跳过 Inno Setup 安装包生成
-.\build-desktop.ps1 -Version 2.1.0     # 指定版本号
+.\build-desktop.ps1 -Version 3.0.0     # 指定版本号
 .\build-desktop.ps1 -Debug             # 开启 Wails DevTools
 ```
 
@@ -382,7 +382,7 @@ data: [DONE]
 .\build-desktop.ps1 -SkipInstaller
 
 # 指定版本号
-.\build-desktop.ps1 -Version 2.1.0
+.\build-desktop.ps1 -Version 3.0.0
 ```
 
 前置依赖：

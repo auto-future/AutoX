@@ -17,16 +17,18 @@ import (
 )
 
 var (
-	once sync.Once
+	mu   sync.Mutex
 	conn *sql.DB
 	err  error
 )
 
 // Get 返回数据库单例（首次调用时初始化表结构）。
 func Get() (*sql.DB, error) {
-	once.Do(func() {
+	mu.Lock()
+	defer mu.Unlock()
+	if conn == nil {
 		conn, err = open()
-	})
+	}
 	return conn, err
 }
 
@@ -37,6 +39,26 @@ func MustGet() *sql.DB {
 		panic(e)
 	}
 	return d
+}
+
+// Reload 关闭当前数据库连接并切换到 config.DataDir 指向的新数据目录重新打开。
+// 用于「数据目录」保存后立即生效（初始配置向导 / 设置页修改数据目录，无需重启）。
+// 注意：调用方需确保此时无进行中的查询（首次启动配置向导阶段是安全的）。
+func Reload() error {
+	mu.Lock()
+	defer mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+		conn = nil
+	}
+	err = nil
+	d, e := open()
+	if e != nil {
+		err = e
+		return e
+	}
+	conn = d
+	return nil
 }
 
 func open() (*sql.DB, error) {

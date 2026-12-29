@@ -108,6 +108,9 @@ func Init() {
 	_ = os.MkdirAll(DataDir, 0o755)
 }
 
+// SetDataDir 运行时切换数据目录（设置页 / 初始配置向导保存后立即生效）。
+func SetDataDir(dir string) { DataDir = dir }
+
 // SetDataRoot 运行时更新数据存储默认根目录（设置页保存后立即生效）。
 func SetDataRoot(dir string) { DataRoot = dir }
 

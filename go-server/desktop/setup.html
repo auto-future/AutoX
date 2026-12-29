@@ -209,7 +209,7 @@
     <!-- 1. 数据目录 -->
     <div class="card" id="card-datadir">
       <div class="card-title"><span class="dot"></span>数据目录</div>
-      <div class="card-desc">数据库、向量索引、对话历史等用户数据的存放位置。修改后需重启生效。</div>
+      <div class="card-desc">数据库、向量索引、对话历史等用户数据的存放位置。保存后立即生效。</div>
       <div class="field">
         <label>数据存储路径</label>
         <input type="text" id="dataDirInput" placeholder="留空使用默认位置" />
@@ -526,13 +526,7 @@ async function completeSetup() {
   const btn = document.getElementById('enterBtn')
   const spinner = document.getElementById('enterSpinner')
 
-  // 如果在 setup 中修改了数据目录，提示用户需要重启
-  if (needRestart) {
-    if (!confirm('数据目录已修改，需要重启应用才能生效。\n\n点击"确定"将标记配置完成并导航到主界面，但新数据目录将在下次启动时生效。\n点击"取消"返回继续配置。')) {
-      return
-    }
-  }
-
+  // 数据目录保存时已即时生效（后端重连数据库），进入主界面即使用新目录，无需重启。
   if (btn) btn.disabled = true
   if (spinner) spinner.classList.remove('hidden')
 

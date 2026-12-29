@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue" alt="License">
   </p>
   <p>
-    🌐 <a href="https://autox.io"><strong>autox.io</strong></a> — Official Website & Documentation
+    🌐 <a href="https://auto-future.github.io/autox-doc-web"><strong>auto-future.github.io/autox-doc-web</strong></a> — Official Website & Documentation
   </p>
   <p>
     <b>English</b> · <a href="README.zh-CN.md">中文</a>

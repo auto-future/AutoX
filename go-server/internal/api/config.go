@@ -359,6 +359,8 @@ func handleSystemConfigPut(w http.ResponseWriter, r *http.Request) {
 
 	boot := config.LoadBootstrap()
 	needRestart := false
+	dataDirChanged := false
+	newDataDir := ""
 
 	if body.DefaultWorkspace != nil {
 		ws := strings.TrimSpace(*body.DefaultWorkspace)
@@ -403,6 +405,7 @@ func handleSystemConfigPut(w http.ResponseWriter, r *http.Request) {
 		if dir == "" {
 			// 空值表示恢复默认（<AppDir>/.data）
 			boot.DataDir = ""
+			newDataDir = filepath.Join(config.AppDir, ".data")
 		} else {
 			abs, err := filepath.Abs(dir)
 			if err != nil {
@@ -421,8 +424,9 @@ func handleSystemConfigPut(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = os.Remove(probe)
 			boot.DataDir = abs
+			newDataDir = abs
 		}
-		needRestart = true
+		dataDirChanged = true
 	}
 
 	if body.ToolResultLLM != nil {
@@ -433,6 +437,17 @@ func handleSystemConfigPut(w http.ResponseWriter, r *http.Request) {
 	if err := config.SaveBootstrap(boot); err != nil {
 		writeError(w, http.StatusInternalServerError, "保存配置失败: "+err.Error())
 		return
+	}
+
+	// 数据目录变更：立即切换运行时数据目录并重连数据库，无需重启即可生效。
+	// （初始配置向导阶段尚无进行中的查询，切换安全；设置页修改同理。）
+	if dataDirChanged {
+		config.SetDataDir(newDataDir)
+		if err := db.Reload(); err != nil {
+			writeError(w, http.StatusInternalServerError, "切换数据目录失败: "+err.Error())
+			return
+		}
+		needRestart = false
 	}
 
 	state := getSystemConfig()

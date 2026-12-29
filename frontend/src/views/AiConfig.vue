@@ -175,14 +175,6 @@
                 message="当前数据目录来自环境变量 ACM_DATA_DIR"
                 description="尚未在界面配置「数据库存储位置」，因此使用了环境变量 ACM_DATA_DIR。在此处保存配置后将优先使用界面配置的路径，环境变量会被忽略。"
               />
-              <a-alert
-                v-if="sys.dataDirNeedRestart"
-                type="info"
-                show-icon
-                class="sys-alert"
-                message="数据库存储位置已修改，重启后生效"
-                description="数据目录在进程启动时确定，修改后需重启服务（桌面版请关闭后重新打开）。重启后新位置若为空目录，需要重新扫描/分析项目。"
-              />
               <a-input
                 v-model:value="form.dataDir"
                 placeholder="留空使用默认位置（应用目录下的 .data）"
@@ -192,7 +184,7 @@
               >
                 <template #prefix><DatabaseOutlined style="color: #bfbfbf" /></template>
               </a-input>
-              <div class="sys-hint">修改后需重启服务生效。目录必须可写，保存时会自动校验。</div>
+              <div class="sys-hint">保存后立即生效。目录必须可写，保存时会自动校验。</div>
             </a-spin>
           </section>
 
@@ -687,15 +679,10 @@ async function saveSystemConfig() {
       toolResultLLM: form.toolResultLLM,
     })
     Object.assign(sys, res.config)
-    sys.dataDirNeedRestart = res.needRestart
     if (res.config.defaultWorkspace) {
       localStorage.setItem('ai-chat-workspace-path', res.config.defaultWorkspace)
     }
-    if (res.needRestart) {
-      message.warning('已保存，数据库存储位置将在重启后生效')
-    } else {
-      message.success('设置已保存')
-    }
+    message.success('设置已保存，数据目录已即时生效')
   } catch (e: any) {
     const detail = e?.response?.data?.error || e?.message || String(e)
     message.error('保存失败: ' + detail)
