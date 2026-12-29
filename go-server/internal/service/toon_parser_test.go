@@ -110,6 +110,7 @@ func TestTryPushStep_JSONEqualsStillCompatible(t *testing.T) {
 		t.Fatalf("期望 name=think，得到 %q", steps[0].Name)
 	}
 }
+
 // 测试 TOON 多行文本（\n 转义引号字符串）解析——write_file 的 content 参数场景
 func TestParseToonStep_MultilineString(t *testing.T) {
 	raw := `
@@ -214,5 +215,72 @@ func TestStreamStep_BlockScalarWithInnerFence(t *testing.T) {
 	}
 	if !strings.Contains(out, "```java") {
 		t.Fatalf("output 缺少内嵌代码块，实际: %q", out)
+	}
+}
+
+// 测试 think 的 thought 裸值多行续写（不带引号、不带块标量）——
+// LLM 常在 thought 后直接换行续写多行思考，修复前只有首行被保留、其余行丢失。
+func TestParseToonStep_ThinkMultilineBareThought(t *testing.T) {
+	raw := "name: think\n" +
+		"input:\n" +
+		"  thought: 这是第一行思考\n" +
+		"  这是第二行思考\n" +
+		"  还有第三行\n"
+	items, err := ParseToonStep(raw)
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	input := items[0]["input"].(map[string]any)
+	thought, ok := input["thought"].(string)
+	if !ok {
+		t.Fatalf("thought 不是字符串: %T", input["thought"])
+	}
+	if !strings.Contains(thought, "这是第一行思考") ||
+		!strings.Contains(thought, "这是第二行思考") ||
+		!strings.Contains(thought, "还有第三行") {
+		t.Fatalf("thought 多行内容丢失: %q", thought)
+	}
+}
+
+// 测试裸值单行后紧跟新 key 时不被误合并（有冒号的行是新 key）。
+func TestParseToonStep_ThinkBareValueNotSwallowNextKey(t *testing.T) {
+	raw := "name: executeTool\n" +
+		"input:\n" +
+		"  mcp_tool_name: read_file\n" +
+		"  mcp_inputs:\n" +
+		"    path: D:\\test.go\n"
+	items, err := ParseToonStep(raw)
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	input := items[0]["input"].(map[string]any)
+	if input["mcp_tool_name"] != "read_file" {
+		t.Fatalf("mcp_tool_name 被破坏: %#v", input["mcp_tool_name"])
+	}
+	mcpInputs, ok := input["mcp_inputs"].(map[string]any)
+	if !ok {
+		t.Fatalf("mcp_inputs 不是对象: %T", input["mcp_inputs"])
+	}
+	if mcpInputs["path"] != "D:\\test.go" {
+		t.Fatalf("path 被破坏: %#v", mcpInputs["path"])
+	}
+}
+
+// 测试单行裸值时类型推断不被破坏（数字仍是数字、布尔仍是布尔）。
+func TestParseToonStep_BareScalarTypePreserved(t *testing.T) {
+	raw := "name: think\n" +
+		"input:\n" +
+		"  retry: 3\n" +
+		"  done: false\n"
+	items, err := ParseToonStep(raw)
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	input := items[0]["input"].(map[string]any)
+	if v, ok := input["retry"].(int64); !ok || v != 3 {
+		t.Fatalf("retry 类型被破坏: %#v (%T)", input["retry"], input["retry"])
+	}
+	if v, ok := input["done"].(bool); !ok || v != false {
+		t.Fatalf("done 类型被破坏: %#v (%T)", input["done"], input["done"])
 	}
 }

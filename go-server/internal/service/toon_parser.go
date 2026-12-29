@@ -332,14 +332,14 @@ func parseToonObject(ctx *toonParseCtx, parentIndent int) map[string]any {
 			// 跨行双引号字符串：LLM 在引号内直接写真实换行（而非 \n 转义）
 			result[key] = parseToonMultilineQuotedString(ctx, valueStr, line)
 		} else {
-			// 普通值
-			result[key] = parseToonScalar(valueStr)
+			// 普通值：先尝试收集无冒号的续行（LLM 常在裸值后直接换行续写，
+			// 例如 think 的 thought 多行内容），有续行则合并为字符串，否则保持原标量类型。
+			result[key] = parseToonBareValue(ctx, valueStr, line)
 		}
 	}
 
 	return result
 }
-
 
 // parseToonArrayHeader 解析数组头行（含表格数组、列表数组、原始数组）
 func parseToonArrayHeader(ctx *toonParseCtx, parentIndent int) any {
@@ -834,5 +834,14 @@ func ParseToonStep(raw string) ([]map[string]any, error) {
 	} else {
 		return nil, fmt.Errorf("step 必须是 TOON 对象或对象数组")
 	}
-	if len(items) == 0 { return nil, fmt.Errorf("TOON step 无有效对象") }; for _, m := range items { name := firstString(m, "name", "tool"); if name == "" { return nil, fmt.Errorf("TOON step 缺少 name 字段") } }; return items, nil
+	if len(items) == 0 {
+		return nil, fmt.Errorf("TOON step 无有效对象")
+	}
+	for _, m := range items {
+		name := firstString(m, "name", "tool")
+		if name == "" {
+			return nil, fmt.Errorf("TOON step 缺少 name 字段")
+		}
+	}
+	return items, nil
 }

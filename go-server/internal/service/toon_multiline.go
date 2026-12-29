@@ -63,3 +63,82 @@ func parseToonMultilineQuotedString(ctx *toonParseCtx, firstValue string, keyLin
 
 	return unescapeToonString(sb.String())
 }
+
+// toonBareContinuationLine 判断一行（已去缩进的内容）是否可视为上一个裸值的续行。
+// 续行条件：非空、非注释、非列表项、不含未加引号的冒号（即不是新的 key: value）。
+func toonBareContinuationLine(content string) bool {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return false
+	}
+	if strings.HasPrefix(content, "#") {
+		return false
+	}
+	if strings.HasPrefix(content, "- ") || content == "-" {
+		return false
+	}
+	if findToonUnquotedColon(content) >= 0 {
+		return false
+	}
+	return true
+}
+
+// parseToonBareValue 解析普通裸标量值；若该值后面紧跟「无冒号的续行」
+// （LLM 常在裸值后直接换行续写，例如 think 的 thought 多行内容），
+// 则把这些续行合并进 value 并返回字符串；否则回退到标量类型解析。
+func parseToonBareValue(ctx *toonParseCtx, firstValue string, keyLine toonLine) any {
+	// 从 keyLine 下一行开始探测：跳过开头的空行，看第一行非空内容是否为续行。
+	start := keyLine.origIndex + 1
+	i := start
+	for i < len(ctx.rawLines) && strings.TrimSpace(ctx.rawLines[i]) == "" {
+		i++
+	}
+	if i >= len(ctx.rawLines) {
+		return parseToonScalar(firstValue)
+	}
+
+	raw := ctx.rawLines[i]
+	indent := 0
+	for indent < len(raw) && raw[indent] == ' ' {
+		indent++
+	}
+	content := strings.TrimSpace(raw)
+
+	// 必须是续行：缩进不少于 keyLine 且无冒号（不是新 key）。
+	if indent < keyLine.indent || !toonBareContinuationLine(content) {
+		return parseToonScalar(firstValue)
+	}
+
+	// 收集所有连续的续行，直到遇到非续行行（空行/新 key/注释/列表项/缩进回退）。
+	var sb strings.Builder
+	sb.WriteString(firstValue)
+	lastOrig := keyLine.origIndex
+	for j := start; j < len(ctx.rawLines); j++ {
+		r := ctx.rawLines[j]
+		tr := strings.TrimSpace(r)
+		if tr == "" {
+			// 遇空行停止续行收集（保守，避免吞掉后续独立内容）。
+			break
+		}
+		ind := 0
+		for ind < len(r) && r[ind] == ' ' {
+			ind++
+		}
+		if ind < keyLine.indent {
+			break
+		}
+		if !toonBareContinuationLine(tr) {
+			break
+		}
+		sb.WriteByte('\n')
+		sb.WriteString(tr)
+		lastOrig = j
+	}
+
+	// 推进解析游标，跳过已合并的续行。
+	for ctx.pos < len(ctx.lines) && ctx.lines[ctx.pos].origIndex <= lastOrig {
+		ctx.pos++
+	}
+
+	return sb.String()
+}
