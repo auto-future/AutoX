@@ -160,6 +160,12 @@ jobs:
             echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV
           fi
 
+      - name: Generate Windows icon
+        shell: bash
+        run: |
+          python -m pip install --upgrade Pillow
+          python go-server/desktop/generate_ico.py
+
       - name: Build desktop
         working-directory: go-server/desktop
         shell: bash

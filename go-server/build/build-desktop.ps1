@@ -27,6 +27,18 @@ New-Item -ItemType Directory -Force -Path $destDir | Out-Null
 Copy-Item -Recurse -Force "$projectRoot\frontend\dist\*" $destDir
 Write-Host "前端产物已复制到: $destDir" -ForegroundColor Green
 
+# 步骤 2.5：生成 Windows 图标 (icon.ico)
+Write-Host "[2.5/3] 生成 Windows 图标..." -ForegroundColor Yellow
+Set-Location "$projectRoot\go-server\desktop"
+$result = python generate_ico.py 2>&1
+Write-Host $result
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "图标生成失败!" -ForegroundColor Red
+    exit 1
+}
+Write-Host "图标生成完成!" -ForegroundColor Green
+
+
 # 步骤 3：Wails 构建
 Write-Host "[3/3] Wails 构建桌面端..." -ForegroundColor Yellow
 Set-Location "$projectRoot\go-server\desktop"

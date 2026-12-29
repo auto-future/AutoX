@@ -77,6 +77,18 @@ Copy-Item (Join-Path $FrontendDist '*') $EmbedDist -Recurse -Force
 $fileCount = (Get-ChildItem $EmbedDist -Recurse -File).Count
 Write-Host "  Copied $fileCount files -> $EmbedDist" -ForegroundColor Green
 
+# -- 2.5 generate Windows icon (icon.ico) --
+Write-Host "  Generating Windows icon..." -ForegroundColor Yellow
+Push-Location $DesktopDir
+try {
+    python generate_ico.py
+    if ($LASTEXITCODE -ne 0) { throw "icon generation failed" }
+} finally {
+    Pop-Location
+}
+Write-Host "  Icon generated" -ForegroundColor Green
+
+
 # -- 3. wails build --
 Write-Host "[3/$totalSteps] wails build..." -ForegroundColor Yellow
 Push-Location $DesktopDir

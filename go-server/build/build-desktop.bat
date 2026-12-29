@@ -27,6 +27,17 @@ xcopy /e /y "%PROJECT%\frontend\dist\*" "%DEST%\" >> %LOG% 2>&1
 echo Copy OK >> %LOG%
 
 echo. >> %LOG%
+echo [2.5/3] Generating Windows icon... >> %LOG%
+cd /d %PROJECT%\go-server\desktop
+call python generate_ico.py >> %LOG% 2>&1
+if %ERRORLEVEL% neq 0 (
+    echo ICON GENERATION FAILED >> %LOG%
+    exit /b 1
+)
+echo Icon generation OK >> %LOG%
+
+
+echo. >> %LOG%
 echo [3/3] Wails build... >> %LOG%
 cd /d %PROJECT%\go-server\desktop
 call wails build -clean -platform windows/amd64 >> %LOG% 2>&1
