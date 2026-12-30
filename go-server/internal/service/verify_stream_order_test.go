@@ -30,12 +30,12 @@ func TestVerify_AgentLoopEventOrder(t *testing.T) {
 		switch round {
 		case 1:
 			payload = "第一段思考\n\n" +
-				"```step\n{\"name\":\"think\",\"input\":{\"thought\":\"第一次思考\"}}\n```\n\n" +
+				"```step\nname: think\ninput:\n  thought: 第一次思考\n```\n\n" +
 				"第二段思考\n\n" +
-				"```step\n{\"name\":\"think\",\"input\":{\"thought\":\"第二次思考\"}}\n```\n\n" +
+				"```step\nname: think\ninput:\n  thought: 第二次思考\n```\n\n" +
 				"第三段思考"
 		default:
-			payload = "```step\n{\"name\":\"finish_task\",\"input\":{\"output\":\"完成\"}}\n```\n"
+			payload = "```step\nname: finish_task\ninput:\n  output: 完成\n```\n"
 		}
 
 		// 逐字符推送，模拟最小 chunk

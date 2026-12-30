@@ -47,10 +47,10 @@ func TestVerify_MultipleToolResultsReachLLM(t *testing.T) {
 		var payload string
 		if cur == 1 {
 			for i := 0; i < 3; i++ {
-				payload += fmt.Sprintf("```step\n{\"name\":\"executeTool\",\"input\":{\"mcp_tool_name\":\"read_file\",\"mcp_inputs\":{\"path\":\"f%d.txt\"},\"description\":\"读取 f%d\"}}\n```\n", i, i)
+				payload += fmt.Sprintf("```step\nname: executeTool\ninput:\n  mcp_tool_name: read_file\n  mcp_inputs:\n    path: f%d.txt\n  description: 读取 f%d\n```\n", i, i)
 			}
 		} else {
-			payload = "```step\n{\"name\":\"finish_task\",\"input\":{\"output\":\"done\"}}\n```\n"
+			payload = "```step\nname: finish_task\ninput:\n  output: done\n```\n"
 		}
 		for _, r := range payload {
 			fmt.Fprint(w, sseContentDelta(string(r)))

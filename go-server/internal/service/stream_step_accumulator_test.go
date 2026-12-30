@@ -16,7 +16,9 @@ func TestStreamStepAccumulatorTemp_ParseStepCharByChar(t *testing.T) {
 
 	stream := "先思考一下\n" +
 		"```step\n" +
-		"{\"name\":\"searchMemory\",\"input\":{\"query\":\"AutoX\"}}\n" +
+		"name: searchMemory\n" +
+		"input:\n" +
+		"  query: AutoX\n" +
 		"```\n" +
 		"结束"
 
@@ -49,7 +51,7 @@ func TestStreamStepAccumulatorTemp_ParseStepWhenNoTrailingNewline(t *testing.T) 
 		func(s string) { texts = append(texts, s) },
 	)
 
-	stream := "```step\n{\"name\":\"finish_task\",\"input\":{\"output\":\"ok\"}}\n```"
+	stream := "```step\nname: finish_task\ninput:\n  output: ok\n```"
 	for _, r := range stream {
 		acc.Feed(string(r))
 	}
@@ -84,7 +86,7 @@ func TestStreamStepAccumulator_TextFlushedBeforeEachStep(t *testing.T) {
 
 	stream := "先说明一下\n" +
 		"```json\n{\"a\":1}\n```\n" +
-		"```step\n{\"name\":\"searchMemory\",\"input\":{\"query\":\"AutoX\"}}\n```\n" +
+		"```step\nname: searchMemory\ninput:\n  query: AutoX\n```\n" +
 		"再说明一下\n" +
 		"```go\nfmt.Println(\"hello\")\n```\n" +
 		"结束"
@@ -148,7 +150,9 @@ func TestStreamStepAccumulator_FinishTaskMarkdownWithInnerFencesKeptIntact(t *te
 	// 模拟 LLM 不严格转义换行：finish_task.output 内部包含真实 markdown 代码围栏。
 	// 旧逻辑会在 output 内部的 ``` 处提前关闭 step fence，导致最终 markdown 被切成 text/think。
 	stream := "```step\n" +
-		"{\"name\":\"finish_task\",\"input\":{\"output\":\"# 标题\n\n```json\n{\\\"ok\\\":true}\n```\n\n## 总结\n完成。\"}}\n" +
+		"name: finish_task\n" +
+		"input:\n" +
+		"  output: \"# 标题\\n\\n```json\\n{\\\"ok\\\":true}\\n```\\n\\n## 总结\\n完成。\"\n" +
 		"```\n"
 
 	for _, r := range stream {
@@ -218,7 +222,7 @@ func TestStreamStepAccumulator_ThinkTextWithoutBareFenceDelimiters(t *testing.T)
 	stream := "```\n" +
 		"我正在分析这个问题\n" +
 		"```\n" +
-		"```step\n{\"name\":\"searchMemory\",\"input\":{\"query\":\"AutoX\"}}\n```\n"
+		"```step\nname: searchMemory\ninput:\n  query: AutoX\n```\n"
 
 	for _, r := range stream {
 		acc.Feed(string(r))
@@ -259,13 +263,13 @@ func TestStreamStepAccumulator_BareFencesBeforeEveryToolCallRemoved(t *testing.T
 	stream := "```\n" +
 		"分析第一段\n" +
 		"```\n" +
-		"```step\n{\"name\":\"searchMemory\",\"input\":{\"query\":\"AutoX\"}}\n```\n" +
+		"```step\nname: searchMemory\ninput:\n  query: AutoX\n```\n" +
 		"```\n" +
 		"分析第二段\n" +
 		"```\n" +
 		"```json\n{\"ok\":true}\n```\n" +
 		"```\n" +
-		"```step\n{\"name\":\"finish_task\",\"input\":{\"output\":\"done\"}}\n```\n" +
+		"```step\nname: finish_task\ninput:\n  output: done\n```\n" +
 		"```\n"
 
 	for _, r := range stream {

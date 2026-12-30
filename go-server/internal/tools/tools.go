@@ -1,4 +1,4 @@
-﻿package tools
+package tools
 
 import (
 	"context"
@@ -123,7 +123,7 @@ func ToolSpecs() []service.ToolSpec {
 					"properties": map[string]any{
 						"output": map[string]any{
 							"type":        "string",
-							"description": "最终产出，即任务完成后的最终结果内容（不是总结，而是最终交付物）",
+							"description": "最终产出，即任务完成后的最终结果内容，markdown格式，图表可用mamerid块展示",
 						},
 					},
 					"required": []string{"output"},

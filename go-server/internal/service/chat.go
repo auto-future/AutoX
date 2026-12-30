@@ -641,7 +641,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 					emitAgent(AgentEvent{Type: "think", Round: round, Content: trimmed})
 				}
 			},
-			// onParseError: step JSON 解析失败时收集错误，并作为下一轮输入回填给 LLM，避免主循环卡住。
+			// onParseError: step TOON 解析失败时收集错误，并作为下一轮输入回填给 LLM，避免主循环卡住。
 			func(errMsg string) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -682,21 +682,18 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 				// 本轮没有任何文本输出：如果也没有执行任何 step，说明上游异常空响应，
 				// 回填一条提示让 LLM 重新生成；如果执行过 step，则只补一条最简 assistant
 				// 占位，保证角色交替（真实观测在随后的 user 消息里）。
-				thoughtJSON, _ := json.Marshal("未收到LLM响应，content是空的，请重新生成")
-				thinkBlock := fmt.Sprintf("```step\n{\"name\":\"think\",\"input\":{\"thought\":%s}}\n```", thoughtJSON)
+				thinkBlock := BuildToonStepBlock("think", map[string]any{"thought": "未收到LLM响应，content是空的，请重新生成"})
 				working = appendAssistantMessage(working, roundMarker(round)+"\n"+thinkBlock)
 				return
 			}
 
 			if !hasSteps {
-				thoughtJSON, _ := json.Marshal(full)
-				thinkBlock := fmt.Sprintf("```step\n{\"name\":\"think\",\"input\":{\"thought\":%s}}\n```", thoughtJSON)
+				thinkBlock := BuildToonStepBlock("think", map[string]any{"thought": full})
 				working = appendAssistantMessage(working, roundMarker(round)+"\n"+thinkBlock)
 				return
 			}
 			working = appendAssistantMessage(working, roundMarker(round)+"\n"+full)
 		}
-
 
 		// 发起流式请求
 		streamErr := WithRetry(fmt.Sprintf("Agent-R%d", round), func() error {
@@ -747,7 +744,6 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		if streamErr == nil && ctx.Err() == nil {
 			finalizeRound()
 		}
-
 
 		// 记录 token 用量：本轮对话流过结束后，把本轮 usage 与工具结果识别 usage 一并记入账本。
 		// 识别调用（AnalyzeToolResultWithUsage）每轮可能触发多次，此前完全漏账。

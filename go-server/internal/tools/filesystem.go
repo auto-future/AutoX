@@ -143,7 +143,7 @@ func ReadFile(path string, startLine, endLine *int) (string, error) {
 
 // normalizeContentForWrite 把 LLM 传入的 content 归一化成可直接落盘的正确文本。
 //
-// 处理两类换行符问题（都来自 LLM 生成的 step JSON 里换行符转义层数不对）：
+// 处理两类换行符问题（都来自 LLM 生成的 step TOON 里换行符转义层数不对）：
 //  1. 整篇被多转义：content 里没有真实换行符，却充满字面量 \\n（反斜杠+n）。
 //     判定：不含 0x0A 且含 "\\n" → 整体做一次反转义（\\n→换行、\\t→Tab、\\r→回车、\\"→"、\\\\→\\）。
 //  2. 换行风格与目标文件不一致：已有真实换行但与目标文件原有 EOL（CRLF/LF）不同 → 统一为原 EOL。
@@ -155,7 +155,7 @@ func normalizeContentForWrite(path, content string) (string, string) {
 	// ① 整篇被多转义：没有真实换行，却有字面量 "\\n"
 	if content != "" && !strings.ContainsRune(content, '\n') && strings.Contains(content, "\\n") {
 		content = unescapeLiteralOnce(content)
-		notes = append(notes, "content 中的字面量 \\n 已还原为真实换行符（JSON 转义层数过多）")
+		notes = append(notes, "content 中的字面量 \\n 已还原为真实换行符（TOON 转义层数过多）")
 	}
 
 	// 所有 content 先统一成 LF 内部表示，再按目标 EOL 输出，避免 CRLF/LF 混合

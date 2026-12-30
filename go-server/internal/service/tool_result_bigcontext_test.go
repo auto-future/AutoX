@@ -41,9 +41,9 @@ func TestVerify_BigToolResultReachesLLMContext(t *testing.T) {
 		flusher, _ := w.(http.Flusher)
 		var payload string
 		if cur == 1 {
-			payload = "```step\n{\"name\":\"executeTool\",\"input\":{\"mcp_tool_name\":\"read_file\",\"mcp_inputs\":{\"path\":\"big.txt\"},\"description\":\"读取大文件\"}}\n```\n"
+			payload = "```step\nname: executeTool\ninput:\n  mcp_tool_name: read_file\n  mcp_inputs:\n    path: big.txt\n  description: 读取大文件\n```\n"
 		} else {
-			payload = "```step\n{\"name\":\"finish_task\",\"input\":{\"output\":\"done\"}}\n```\n"
+			payload = "```step\nname: finish_task\ninput:\n  output: done\n```\n"
 		}
 		for _, r := range payload {
 			fmt.Fprint(w, sseContentDelta(string(r)))

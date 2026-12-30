@@ -25,9 +25,9 @@ func TestVerify_ToolResultReachesLLMContext(t *testing.T) {
 	})
 
 	var (
-		mu      sync.Mutex
-		round   int
-		bodies  []string
+		mu     sync.Mutex
+		round  int
+		bodies []string
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,9 +43,9 @@ func TestVerify_ToolResultReachesLLMContext(t *testing.T) {
 
 		var payload string
 		if cur == 1 {
-			payload = "```step\n{\"name\":\"executeTool\",\"input\":{\"mcp_tool_name\":\"read_file\",\"mcp_inputs\":{\"path\":\"a.txt\"},\"description\":\"读取 a.txt\"}}\n```\n"
+			payload = "```step\nname: executeTool\ninput:\n  mcp_tool_name: read_file\n  mcp_inputs:\n    path: a.txt\n  description: 读取 a.txt\n```\n"
 		} else {
-			payload = "```step\n{\"name\":\"finish_task\",\"input\":{\"output\":\"done\"}}\n```\n"
+			payload = "```step\nname: finish_task\ninput:\n  output: done\n```\n"
 		}
 
 		for _, r := range payload {
