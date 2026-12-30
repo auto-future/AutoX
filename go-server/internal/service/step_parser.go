@@ -257,6 +257,20 @@ func isStepLang(lang string) bool {
 	return strings.EqualFold(strings.TrimSpace(lang), "step")
 }
 
+// isThinkRaw 判断解析失败的 step 原文是否属于 think 思考步骤。
+// think 的 thought 内容若含未转义的多行文本，会导致 TOON 解析失败；
+// 这种情况内容不能丢，应作为 think 文本原样保留，而不是当作格式错误回填。
+// 解析失败拿不到 name 字段，因此按原文首行是否为 name: think 做轻量判断。
+func isThinkRaw(raw string) bool {
+	first := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(first, '\n'); idx >= 0 {
+		first = first[:idx]
+	}
+	first = strings.TrimSpace(first)
+	rest := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(first), "name:"))
+	return rest == "think" || strings.HasPrefix(rest, "think")
+}
+
 // closeFence 关闭当前 fence：step 块立即执行，其他代码块作为普通文本聚合。
 func (a *StreamStepAccumulator) closeFence() {
 	raw := strings.TrimSpace(a.fenceBuf.String())
@@ -265,8 +279,12 @@ func (a *StreamStepAccumulator) closeFence() {
 		if raw != "" {
 			var steps []ParsedStep
 			if errMsg := tryPushStep(raw, &steps); errMsg != "" {
-				// 解析失败时不再把 step 原始内容写入 allTextBuf（否则会作为 think 泄漏到前端），
-				// 仅统一交给 onParseError 回调（上层回填给 LLM 自我纠正，前端不展示）。
+				// 统一规范：任何 step 解析失败（含 think 与其他工具）都「外部包裹一层 think」。
+				// 整个自主智能体统一为「要么执行工具、要么 think」，错误信息也走 think 包装：
+				// 1) 失败原文作为 think 文本保留（前端展示 + 随 assistant 消息进入上下文）；
+				// 2) 回调 onParseError(errMsg)，上层把错误原因也以 think 包装进上下文，不再走格式错误回填渠道。
+				a.allTextBuf.WriteString(raw)
+				a.allTextBuf.WriteByte('\n')
 				if a.onParseError != nil {
 					a.onParseError(errMsg)
 				}

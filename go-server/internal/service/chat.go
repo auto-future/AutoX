@@ -599,6 +599,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		var (
 			mu           sync.Mutex
 			observations []string
+			parseErrorMsgs []string
 
 			fullContent  strings.Builder
 			streamUsage  *Usage
@@ -641,17 +642,15 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 					emitAgent(AgentEvent{Type: "think", Round: round, Content: trimmed})
 				}
 			},
-			// onParseError: step TOON 解析失败时收集错误，并作为下一轮输入回填给 LLM，避免主循环卡住。
+			// onParseError: step TOON 解析失败时收集错误，统一「外部包裹一层 think」——
+			// 错误信息不再作为工具结果（observations）回填，而是以 think 包装进入上下文。
 			func(errMsg string) {
 				mu.Lock()
 				defer mu.Unlock()
 				if finishCalled {
 					return
 				}
-				observations = append(observations, fmt.Sprintf(
-					"[step_parse_error] %s\n请根据该错误信息修正 step 格式，并继续输出合法的 TOON 格式 step（示例：第一行 name: 工具名，第二行 input:，随后用 2 空格缩进写 key: value；多行文本用双引号包裹，换行写成反斜杠 n 转义；不要使用 JSON 花括号）；如果任务尚未完成，不要调用 finish_task。",
-					errMsg,
-				))
+				parseErrorMsgs = append(parseErrorMsgs, errMsg)
 			},
 		)
 
@@ -688,11 +687,31 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			}
 
 			if !hasSteps {
-				thinkBlock := BuildToonStepBlock("think", map[string]any{"thought": full})
+				// 无成功 step 执行时，full 可能只是解析失败的 step 原文；
+				// 若存在解析错误，把错误原因一并以 think 形式追加，让 LLM 明确知道自己格式错了。
+				thought := full
+				if len(parseErrorMsgs) > 0 {
+					mu.Lock()
+					errs := append([]string(nil), parseErrorMsgs...)
+					mu.Unlock()
+					thought = full + "；以下 step 解析失败，已按 think 保留：" + strings.Join(errs, "；")
+				}
+				thinkBlock := BuildToonStepBlock("think", map[string]any{"thought": thought})
 				working = appendAssistantMessage(working, roundMarker(round)+"\n"+thinkBlock)
 				return
 			}
-			working = appendAssistantMessage(working, roundMarker(round)+"\n"+full)
+			// 解析失败的 step 统一「外部包裹一层 think」进入上下文：失败原文已在 full 中，
+			// 这里再把错误原因以 think 形式追加，LLM 下一轮可见「哪些 step 解析失败 + 原因」。
+			if len(parseErrorMsgs) > 0 {
+				mu.Lock()
+				errs := append([]string(nil), parseErrorMsgs...)
+				mu.Unlock()
+				thought := "以下 step 解析失败，已按 think 保留：" + strings.Join(errs, "；")
+				parseErrThink := BuildToonStepBlock("think", map[string]any{"thought": thought})
+				working = appendAssistantMessage(working, roundMarker(round)+"\n"+full+"\n"+parseErrThink)
+			} else {
+				working = appendAssistantMessage(working, roundMarker(round)+"\n"+full)
+			}
 		}
 
 		// 发起流式请求
@@ -702,6 +721,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			fullContent.Reset()
 			mu.Lock()
 			observations = nil
+			parseErrorMsgs = nil
 			finishCalled = false
 			mu.Unlock()
 			roundFinalized = false

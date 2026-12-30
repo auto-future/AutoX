@@ -203,9 +203,13 @@ func TestStreamStepAccumulator_ParseErrorCallbackCollected(t *testing.T) {
 	if strings.TrimSpace(parseErrors[0]) == "" {
 		t.Fatalf("parse error callback got empty message")
 	}
-	// 解析失败不应把 step 原始内容聚合进 think 文本（否则会带着 step 指令泄漏到前端）。
-	if len(texts) != 0 {
-		t.Fatalf("parse error must NOT be aggregated into think text; texts=%q", texts)
+	// 统一规范：解析失败也「外部包裹一层 think」，原始内容作为 think 文本保留，
+	// 前端展示 + 进入上下文，不再单独丢弃。
+	if len(texts) != 1 {
+		t.Fatalf("parse error should be aggregated into think text exactly once; texts=%q", texts)
+	}
+	if !strings.Contains(strings.Join(texts, "\n"), "not-json") {
+		t.Fatalf("parse error raw content lost in think text; texts=%q", texts)
 	}
 }
 
@@ -324,5 +328,66 @@ func TestStreamStepAccumulator_BareFencesBeforeEveryToolCallRemoved(t *testing.T
 	}
 	if strings.Contains(joined, "searchMemory") || strings.Contains(joined, "finish_task") {
 		t.Fatalf("unexpected step content leaked into text: %q", joined)
+	}
+}
+
+// TestIsThinkRaw 校验解析失败的 step 原文是否被识别为 think 思考。
+func TestIsThinkRaw(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"标准 think", "name: think\ninput:\n  thought: 内容", true},
+		{"无空格 name:think", "name:think\ninput:\n  thought: 内容", true},
+		{"首行直接 think", "think\ninput:\n  thought: 内容", true},
+		{"工具 step", "name: executeTool\ninput:\n  mcp_tool_name: xx", false},
+		{"finish_task", "name: finish_task\ninput:\n  output: ok", false},
+		{"空内容", "", false},
+		{"其他 name", "name: searchMemory\ninput:\n  query: x", false},
+	}
+	for _, c := range cases {
+		if got := isThinkRaw(c.raw); got != c.want {
+			t.Fatalf("%s: isThinkRaw(%q) = %v, want %v", c.name, c.raw, got, c.want)
+		}
+	}
+}
+
+// TestStreamStepAccumulator_ThinkParseErrorKeptAsText 校验 think 的 step 解析失败时，
+// 思考原文不能丢：应原样聚合进 think 文本（进入上下文/前端），而不是当作格式错误回填丢弃。
+func TestStreamStepAccumulator_ThinkParseErrorKeptAsText(t *testing.T) {
+	var steps []ParsedStep
+	var texts []string
+	var parseErrors []string
+
+	acc := NewStreamStepAccumulatorWithParseError(
+		func(s ParsedStep) { steps = append(steps, s) },
+		func(s string) { texts = append(texts, s) },
+		func(errMsg string) { parseErrors = append(parseErrors, errMsg) },
+	)
+
+	// 首行是 name: think，但后续内容不是合法 TOON（自由文本），必然解析失败。
+	stream := "```step\nname: think\n这段思考内容没有按 TOON 格式组织\n```\n"
+
+	for _, r := range stream {
+		acc.Feed(string(r))
+	}
+	acc.Flush()
+
+	if len(steps) != 0 {
+		t.Fatalf("steps count = %d, want 0: %#v", len(steps), steps)
+	}
+	// 统一规范：think 解析失败也走 onParseError 回调（错误信息以 think 包装进入上下文），
+	// 不再区分 think 与其他工具；思考原文仍原样保留进 think 文本。
+	if len(parseErrors) != 1 {
+		t.Fatalf("think parse error should trigger parse error callback exactly once, got %d: %q", len(parseErrors), parseErrors)
+	}
+	// 思考原文必须原样保留进 think 文本，不能丢。
+	joined := strings.Join(texts, "\n")
+	if !strings.Contains(joined, "name: think") {
+		t.Fatalf("think raw content lost, texts=%q", texts)
+	}
+	if !strings.Contains(joined, "这段思考内容没有按 TOON 格式组织") {
+		t.Fatalf("think thought content lost, texts=%q", texts)
 	}
 }
