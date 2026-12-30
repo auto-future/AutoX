@@ -92,18 +92,9 @@ var (
 )
 
 // loadAgentPrompt 加载智能体系统提示词。
-// 优先读取外部文件 <项目根>/.data/prompts/agent_system.md（用户可编辑），
-// 不存在则使用编译时嵌入的默认版本。
+// 使用编译时嵌入的默认版本（go:embed agent_system.md）。
 func loadAgentPrompt() string {
 	agentPromptOnce.Do(func() {
-		path := filepath.Join(filepath.Dir(config.AppDir), ".data", "prompts", "agent_system.md")
-		if data, err := os.ReadFile(path); err == nil {
-			if content := strings.TrimSpace(string(data)); content != "" {
-				agentPromptCache = content
-				fmt.Printf("[Agent] 已加载外部系统提示词: %s (%d 字节)\n", path, len(data))
-				return
-			}
-		}
 		agentPromptCache = strings.TrimSpace(defaultAgentPrompt)
 		fmt.Printf("[Agent] 使用内嵌系统提示词 (%d 字节)\n", len(agentPromptCache))
 	})
