@@ -237,8 +237,9 @@ func CloseAllSSHClients() {
 }
 
 // executeSSHCommandOnClient 在一条复用 SSH 连接上执行单条命令。
+// timeout 为命令执行超时；超时后会强制关闭会话并返回超时错误。
 // 返回值 connectionProblem 表示错误是否可能来自连接失效，需要调用方重建连接后重试一次。
-func executeSSHCommandOnClient(client *ssh.Client, command string) (*SSHExecResult, bool) {
+func executeSSHCommandOnClient(client *ssh.Client, command string, timeout time.Duration) (*SSHExecResult, bool) {
 	session, err := client.NewSession()
 	if err != nil {
 		return &SSHExecResult{
@@ -253,7 +254,30 @@ func executeSSHCommandOnClient(client *ssh.Client, command string) (*SSHExecResu
 	session.Stdout = &stdout
 	session.Stderr = &stderr
 
-	runErr := session.Run(command)
+	type runOutcome struct {
+		runErr error
+	}
+	done := make(chan runOutcome, 1)
+	go func() {
+		done <- runOutcome{runErr: session.Run(command)}
+	}()
+
+	var runErr error
+	select {
+	case o := <-done:
+		runErr = o.runErr
+	case <-time.After(timeout):
+		// 超过最长等待时间：强制关闭会话中断远端命令，并返回超时结果。
+		// 关闭 session 会让后台的 session.Run 返回，goroutine 随即退出，不泄漏。
+		_ = session.Signal(ssh.SIGKILL)
+		_ = session.Close()
+		return &SSHExecResult{
+			Output:   stdout.String(),
+			Error:    fmt.Sprintf("命令执行超时（超过 %s）", timeout),
+			ExitCode: -1,
+		}, false
+	}
+
 	exitCode := 0
 	resultErr := stderr.String()
 
@@ -283,8 +307,28 @@ func executeSSHCommandOnClient(client *ssh.Client, command string) (*SSHExecResu
 	}, false
 }
 
+// sshDefaultTimeout 默认命令执行超时：2 分钟。
+const sshDefaultTimeout = 120 * time.Second
+
+// sshMaxTimeout 最大命令执行超时：3 分钟。
+const sshMaxTimeout = 180 * time.Second
+
+// resolveSSHTimeout 将外部传入的秒数换算为执行超时。
+// 规则：<=0 使用默认值（120s）；>180 截断为上限（180s）；其余按秒换算。
+func resolveSSHTimeout(seconds int) time.Duration {
+	if seconds <= 0 {
+		return sshDefaultTimeout
+	}
+	d := time.Duration(seconds) * time.Second
+	if d > sshMaxTimeout {
+		return sshMaxTimeout
+	}
+	return d
+}
+
 // ExecuteSSHCommand 执行 SSH 命令
-func ExecuteSSHCommand(serverID int64, command, sessionID string) (*SSHExecResult, error) {
+func ExecuteSSHCommand(serverID int64, command, sessionID string, timeoutSeconds int) (*SSHExecResult, error) {
+	timeout := resolveSSHTimeout(timeoutSeconds)
 	server, err := dao.GetServer(serverID)
 	if err != nil {
 		return nil, err
@@ -320,7 +364,7 @@ func ExecuteSSHCommand(serverID int64, command, sessionID string) (*SSHExecResul
 		return nil, err
 	}
 
-	result, connectionProblem := executeSSHCommandOnClient(client, command)
+	result, connectionProblem := executeSSHCommandOnClient(client, command, timeout)
 	if connectionProblem {
 		// 连接可能已被远端关闭：失效旧连接，重建后最多重试一次。
 		fmt.Printf("[SSH] 缓存连接执行失败，尝试重建连接: %s\n", key)
@@ -329,7 +373,7 @@ func ExecuteSSHCommand(serverID int64, command, sessionID string) (*SSHExecResul
 		if err != nil {
 			return nil, err
 		}
-		result, connectionProblem = executeSSHCommandOnClient(client, command)
+		result, connectionProblem = executeSSHCommandOnClient(client, command, timeout)
 		if connectionProblem {
 			fmt.Printf("[SSH] 重建连接后执行仍失败: %s\n", key)
 		}

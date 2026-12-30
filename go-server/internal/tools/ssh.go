@@ -11,10 +11,11 @@ import (
 // ======================== Input Structs ========================
 
 type SSHExecuteInput struct {
-	ServerId   int    `json:"serverId,omitempty" jsonschema:"服务器ID"`
-	ServerName string `json:"serverName,omitempty" jsonschema:"服务器名称（与serverId二选一）"`
-	Command    string `json:"command" jsonschema:"要执行的远程命令"`
-	SessionId  string `json:"sessionId,omitempty" jsonschema:"SSH 会话ID（复用连接）"`
+	ServerId       int    `json:"serverId,omitempty" jsonschema:"服务器ID"`
+	ServerName     string `json:"serverName,omitempty" jsonschema:"服务器名称（与serverId二选一）"`
+	Command        string `json:"command" jsonschema:"要执行的远程命令"`
+	SessionId      string `json:"sessionId,omitempty" jsonschema:"SSH 会话ID（复用连接）"`
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty" jsonschema:"命令执行超时时间，单位【秒】，默认120（即2分钟），最大180（即3分钟），超过上限按3分钟处理。注意：预估执行时间比较长的命令，请改用后台/异步方式执行（如 nohup ... & 或通过 shell 工具的 background 模式），避免阻塞等待"`
 }
 
 type SSHTestInput struct {
@@ -76,7 +77,7 @@ func handleSSHExecute(in SSHExecuteInput) (string, error) {
 			return fmt.Sprintf("未找到名为 \"%s\" 的服务器", in.ServerName), nil
 		}
 	}
-	result, err := service.ExecuteSSHCommand(int64(serverID), in.Command, in.SessionId)
+	result, err := service.ExecuteSSHCommand(int64(serverID), in.Command, in.SessionId, in.TimeoutSeconds)
 	if err != nil {
 		return fmt.Sprintf("SSH 执行失败: %v", err), nil
 	}

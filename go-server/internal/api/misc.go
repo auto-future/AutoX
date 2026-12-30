@@ -269,8 +269,9 @@ func handleServerExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Command   string `json:"command"`
-		SessionID string `json:"sessionId"`
+		Command        string `json:"command"`
+		SessionID      string `json:"sessionId"`
+		TimeoutSeconds int    `json:"timeoutSeconds"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -285,7 +286,7 @@ func handleServerExecute(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "服务器不存在")
 		return
 	}
-	result, err := service.ExecuteSSHCommand(id, body.Command, body.SessionID)
+	result, err := service.ExecuteSSHCommand(id, body.Command, body.SessionID, body.TimeoutSeconds)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"error": err.Error(), "output": "", "exitCode": -1,
