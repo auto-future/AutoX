@@ -52,14 +52,14 @@ func clipHistoryText(s string, max int) string {
 //
 // 规则：有最终结果的使用最终结果；无结果的回退为该任务最近 5 条 step。
 // 返回空字符串表示没有历史（首次使用）。
-func buildHistoryBlock(userID string) string {
-	entries := dao.GetRecentHistoryByUser(userID, HistoryTaskLimit)
+func buildHistoryBlock(userID string, messageID int64) string {
+	entries := dao.GetRecentHistoryExcluding(userID, messageID, HistoryTaskLimit)
 	if len(entries) == 0 {
 		return ""
 	}
 
 	var b strings.Builder
-	b.WriteString("## 历史对话记录（最近 ")
+	b.WriteString("## 历史对话记录（按时间从早到晚的执行顺序，最近 ")
 	b.WriteString(fmt.Sprintf("%d", len(entries)))
 	b.WriteString(" 次任务，仅供背景参考，不要重复已完成的工作；当前任务以下方【当前用户输入】为准）\n")
 	for i, e := range entries {

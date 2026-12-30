@@ -357,7 +357,6 @@ func GetLogSummaryForMessages(messageIDs []int64) (map[string]LogSummaryItem, er
 	return out, sr.Err()
 }
 
-
 // RecentHistoryEntry 最近对话历史条目（用户输入 + 助手结果）
 type RecentHistoryEntry struct {
 	UserContent string
@@ -450,6 +449,96 @@ func GetRecentHistoryByUser(userID string, limit int) []RecentHistoryEntry {
 			}
 		}
 		// 该对话没有最终结果时，改用该助手消息最近 5 个执行步骤拼接，保证最近 N 次对话都能带入。
+		if result == "" {
+			result = getRecentStepsForHistory(userID, assistantID, 5)
+		}
+		if result == "" {
+			result = "（该对话无最终结果，且无步骤记录）"
+		}
+		entries = append(entries, RecentHistoryEntry{UserContent: u.Content, Result: result})
+	}
+
+	// 反转为时间正序
+	for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
+		entries[i], entries[j] = entries[j], entries[i]
+	}
+	return entries
+}
+
+// GetRecentHistoryExcluding 获取指定用户最近 N 次用户输入及其结果，并排除指定消息。
+// excludeID 为当前正在处理的用户输入自身，用于避免历史记录里混入本次输入。
+// 结果按时间正序返回；无最终结果的任务回退为该任务最近 5 条执行步骤。
+func GetRecentHistoryExcluding(userID string, excludeID int64, limit int) []RecentHistoryEntry {
+	if limit <= 0 {
+		return nil
+	}
+	if userID == "" {
+		userID = "default"
+	}
+	d := db.MustGet()
+
+	// 最近 N 条用户消息（按时间倒序）；排除当前正在处理的用户输入自身
+	query := "SELECT id, content FROM chat_messages WHERE user_id = ? AND role = 'user' AND content != ''"
+	args := []any{userID}
+	if excludeID > 0 {
+		query += " AND id <> ?"
+		args = append(args, excludeID)
+	}
+	query += " ORDER BY id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := d.Query(query, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	type userMsg struct {
+		ID      int64
+		Content string
+	}
+	var users []userMsg
+	for rows.Next() {
+		var m userMsg
+		var content sql.NullString
+		if err := rows.Scan(&m.ID, &content); err != nil {
+			continue
+		}
+		if content.Valid {
+			m.Content = content.String
+		}
+		users = append(users, m)
+	}
+	rows.Close()
+
+	if len(users) == 0 {
+		return nil
+	}
+
+	// 对每条用户消息，通过 parent_id 直接查找关联的助手消息
+	entries := make([]RecentHistoryEntry, 0, len(users))
+	for _, u := range users {
+		var assistantID int64
+		err := d.QueryRow("SELECT id FROM chat_messages WHERE parent_id = ? AND role = 'assistant' ORDER BY id ASC LIMIT 1", u.ID).Scan(&assistantID)
+		if err != nil {
+			err = d.QueryRow("SELECT id FROM chat_messages WHERE user_id = ? AND id > ? AND role = 'assistant' ORDER BY id ASC LIMIT 1", userID, u.ID).Scan(&assistantID)
+			if err != nil {
+				entries = append(entries, RecentHistoryEntry{
+					UserContent: u.Content,
+					Result:      "（该对话无最终结果，且无步骤记录）",
+				})
+				continue
+			}
+		}
+
+		var result string
+		var content sql.NullString
+		if err := d.QueryRow("SELECT content FROM execution_logs WHERE user_id = ? AND message_id = ? AND event_type = 'final_text' ORDER BY id DESC LIMIT 1", userID, assistantID).Scan(&content); err == nil && content.Valid {
+			result = content.String
+		} else {
+			if err := d.QueryRow("SELECT content FROM chat_messages WHERE id = ?", assistantID).Scan(&content); err == nil && content.Valid {
+				result = content.String
+			}
+		}
 		if result == "" {
 			result = getRecentStepsForHistory(userID, assistantID, 5)
 		}
@@ -1592,7 +1681,6 @@ func SearchChatUnified(query string, limit int, includeCurrent bool) ([]ChatMess
 // 的混合语义检索（向量 + 关键词）统一打分；关键词过滤/向量召回的判定在
 // service/memory_search.go 中完成。
 
-
 // ==================== 混合语义检索用的「候选读取」（有上限） ====================
 //
 // 历史实现 ListChatMessagesAll / ListExecutionLogsAll 会把整张表读进内存并对
@@ -1889,7 +1977,6 @@ func ListExecutionLogsAll(excludeMsgID int64) []StepHit {
 	}
 	return out
 }
-
 
 // UpdateMessageProjectRemark 写入用户输入的项目归属与备注（持久化，供历史查询）。
 func UpdateMessageProjectRemark(messageID int64, project, remark string) error {

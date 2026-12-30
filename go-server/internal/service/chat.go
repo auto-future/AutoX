@@ -232,7 +232,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 	// recentHistory 由调用方传入（ChatStream 已按 userID 拉取最近 5 次任务）；
 	// 传入为空时在此按 userID 兜底生成。
 	if strings.TrimSpace(recentHistory) == "" {
-		recentHistory = buildHistoryBlock(userID)
+		recentHistory = buildHistoryBlock(userID, messageID)
 	}
 
 	// ── 预计算 toolsBlock（循环内压缩后注入） ──
@@ -932,7 +932,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 	systemPrompt := buildSystemPrompt()
 	// 最近历史对话不再注入系统提示词，改为在第一轮作为 user 消息的前置内容发送，
 	// 且该轮 LLM 调用完成后立即覆盖回纯用户输入（见 agentLoop）。
-	recentHistory := buildHistoryBlock(params.UserID)
+	recentHistory := buildHistoryBlock(params.UserID, messageID)
 	if recentHistory != "" {
 		fmt.Printf("[Chat Stream] ✓ 已准备最近任务历史（首轮随用户输入发送，%d 字符）\n", len([]rune(recentHistory)))
 	}
