@@ -109,3 +109,28 @@ func appendAssistantMessage(working []ChatMessage, content string) []ChatMessage
 	}
 	return append(working, ChatMessage{Role: "assistant", Content: content})
 }
+
+// extractUserInput 从消息列表中提取最后一条 user 消息的纯文本内容（用户原始输入）。
+// 用于将用户原始输入注入系统提示词，确保 LLM 始终能看到最初始的用户指令，
+// 不被后续每轮循环拼装的历史记录、工具结果等内容干扰或覆盖。
+func extractUserInput(messages []ChatMessage) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "user" {
+			if s, ok := messages[i].Content.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// userInputBlock 生成「用户原始输入」区块，用于注入系统提示词。
+// 用户原始输入是任务最开始那条用户消息，而不是每轮循环拼装的输入。
+func userInputBlock(userInput string) string {
+	if userInput == "" {
+		return ""
+	}
+	return "\n\n## 用户原始输入\n" + userInput
+}

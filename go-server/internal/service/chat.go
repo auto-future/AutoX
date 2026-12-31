@@ -219,7 +219,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 	// 第一轮请求时把最近 N 次任务拼成的历史记录前置到 user 消息，
 	// 该轮 LLM 调用完成后立即把该消息覆盖回纯用户输入，避免历史长期占用上下文。
 	firstUserIdx := -1
-	pureUserContent := ""
+	pureUserContent := extractUserInput(messages)
 	// recentHistory 由调用方传入（ChatStream 已按 userID 拉取最近 5 次任务）；
 	// 传入为空时在此按 userID 兜底生成。
 	if strings.TrimSpace(recentHistory) == "" {
@@ -575,10 +575,10 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 
 		// ── 压缩后始终注入最新的 system prompt + tools 作为第一条消息 ──
 		//
-		// 系统提示词只包含：智能体提示词、工作目录、当前系统时间、工具清单。
+		// 系统提示词包含：智能体提示词、工作目录、当前系统时间、用户原始输入、工具清单。
 		// 最近历史对话不再注入系统提示词（改由首轮 user 消息携带，见下）。
 		if toolsBlock != "" {
-			prompt := buildSystemPrompt() + currentTimeBlock()
+			prompt := buildSystemPrompt() + currentTimeBlock() + userInputBlock(pureUserContent)
 			if len(working) > 0 && working[0].Role == "system" {
 				working[0] = ChatMessage{Role: "system", Content: prompt + toolsBlock}
 			} else {
@@ -588,8 +588,8 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 
 		// ── 流式调用 LLM，实时解析 step 块并即时执行 ──
 		var (
-			mu           sync.Mutex
-			observations []string
+			mu             sync.Mutex
+			observations   []string
 			parseErrorMsgs []string
 
 			fullContent  strings.Builder
@@ -940,7 +940,7 @@ func ChatStream(ctx context.Context, params ChatParams) (*ChatStreamResult, erro
 		toolSpecs = toolSpecsProvider()
 	}
 
-	systemPrompt := buildSystemPrompt()
+	systemPrompt := buildSystemPrompt() + userInputBlock(extractUserInput(params.Messages))
 	// 最近历史对话不再注入系统提示词，改为在第一轮作为 user 消息的前置内容发送，
 	// 且该轮 LLM 调用完成后立即覆盖回纯用户输入（见 agentLoop）。
 	recentHistory := buildHistoryBlock(params.UserID, messageID)

@@ -1,8 +1,10 @@
 package service
 
 import (
-	"github.com/toon-format/toon-go"
+	"strings"
 	"testing"
+
+	"github.com/toon-format/toon-go"
 )
 
 // 测试基础 TOON 格式解析：name: value 的形式（使用空格缩进）
@@ -145,5 +147,56 @@ func TestToonGo_DecodeTypeContract(t *testing.T) {
 	}
 	if _, ok := v.(map[string]any); !ok {
 		t.Fatalf("期望 map[string]any，实际 %T", v)
+	}
+}
+
+// 测试 think 的 thought 含未转义真实换行（多行）时能被正确解析，
+// 不再因多行文本导致 TOON 解析失败、内容丢失。
+func TestParseToonStep_ThinkMultiline(t *testing.T) {
+	raw := "name: think\ninput:\n  thought: 第一行\n第二行\n第三行\n"
+	items, err := ParseToonStep(raw)
+	if err != nil {
+		t.Fatalf("ParseToonStep 失败: %v", err)
+	}
+	input := items[0]["input"].(map[string]any)
+	thought := input["thought"].(string)
+	if thought != "第一行\n第二行\n第三行" {
+		t.Fatalf("thought 多行内容丢失，期望 第一行/第二行/第三行，得到 %q", thought)
+	}
+}
+
+// 测试 finish_task 的 output 含未转义真实换行（多行 markdown）时完整保留。
+func TestParseToonStep_FinishTaskMultiline(t *testing.T) {
+	raw := "name: finish_task\ninput:\n  output: \"# 标题\n\n正文第一段\n\n正文第二段\"\n"
+	items, err := ParseToonStep(raw)
+	if err != nil {
+		t.Fatalf("ParseToonStep 失败: %v", err)
+	}
+	input := items[0]["input"].(map[string]any)
+	output := input["output"].(string)
+	if !strings.Contains(output, "正文第二段") {
+		t.Fatalf("output 多行被截断，得到 %q", output)
+	}
+}
+
+// 测试 finish_task 的 output 为「裸值 + 多行 markdown」（不带引号）时，
+// 多行内容（标题/空行/表格）能通过裸值多行收集被完整保留，
+// 且会被重新包裹为引号字符串后正确解码。
+func TestParseToonStep_FinishTaskBareMultilineMarkdown(t *testing.T) {
+	raw := "name: finish_task\ninput:\n  output: 已检查服务器请求分布情况\n  ## 架构概览\n\n  | 组件 | 说明 |\n  | ---- | ---- |\n  | A | 正常 |\n"
+	items, err := ParseToonStep(raw)
+	if err != nil {
+		t.Fatalf("ParseToonStep 失败: %v", err)
+	}
+	input := items[0]["input"].(map[string]any)
+	output := input["output"].(string)
+	if !strings.Contains(output, "## 架构概览") {
+		t.Fatalf("output 丢失标题，得到 %q", output)
+	}
+	if !strings.Contains(output, "| 组件 | 说明 |") {
+		t.Fatalf("output 丢失表格，得到 %q", output)
+	}
+	if !strings.Contains(output, "已检查服务器请求分布情况") {
+		t.Fatalf("output 丢失首行，得到 %q", output)
 	}
 }
