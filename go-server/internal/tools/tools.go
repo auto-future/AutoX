@@ -54,7 +54,7 @@ func ToolSpecs() []service.ToolSpec {
 			Type: "function",
 			Function: service.FunctionDef{
 				Name:        "searchMemory",
-				Description: "多维度搜索工具，支持搜索当前对话的历史记录、其他会话的历史步骤、可用工具、服务器列表、数据库连接列表、项目变更记录。通过 scope 参数指定搜索范围，默认搜索全部。scope=chat 只查当前对话（本会话）；scope=history 查其他会话的历史用户输入步骤（跨会话经验复用）；也可用 cross_session=true 让 chat 走跨会话模式。两者严格区分，互不混淆。scope=projects 检索项目变更记录（向量语义+关键词混合），可用 project_id 限定单个项目。结果分页返回、不截断：返回内容末尾会给出本页信息与下一页 offset，需要完整内容时按 next offset 继续调用即可取全量。",
+				Description: "多维度搜索工具，支持搜索当前对话的历史记录、其他会话的历史用户输入与步骤记录、可用工具、服务器列表、数据库连接列表、项目变更记录。通过 scope 参数指定搜索范围，默认搜索全部。scope=chat 只查当前对话（本会话）；scope=history-user-input 查其他会话的历史用户输入（任务输入）；scope=history-step 查其他会话的历史步骤记录（可用 message_id 按用户输入 ID 精确回查，或关键词全量检索）；也可用 cross_session=true 让 chat 走跨会话模式。scope=projects 检索项目变更记录（向量语义+关键词混合），可用 project_id 限定单个项目。结果分页返回、不截断：返回内容末尾会给出本页信息与下一页 offset，需要完整内容时按 next offset 继续调用即可取全量；history 系列 scope 固定返回前 50 条。",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -64,8 +64,8 @@ func ToolSpecs() []service.ToolSpec {
 						},
 						"scope": map[string]any{
 							"type":        "string",
-							"enum":        []string{"all", "chat", "history", "tools", "servers", "databases", "projects"},
-							"description": "搜索范围：all=全部, chat=当前对话的消息与执行步骤（本会话）, history=其他会话的历史用户输入步骤（跨会话）, tools=可用工具列表, servers=服务器列表, databases=数据库连接列表, projects=项目变更记录（向量语义+关键词混合检索，可用 project_id 限定单个项目）",
+							"enum":        []string{"all", "chat", "history", "history-user-input", "history-step", "tools", "servers", "databases", "projects"},
+							"description": "搜索范围：all=全部, chat=当前对话的消息与执行步骤（本会话）, history=其他会话的历史用户输入与步骤（跨会话，前50条）, history-user-input=其他会话的历史用户输入（任务输入）, history-step=其他会话的历史步骤记录（支持 message_id 精确回查或关键词全量检索，前50条）, tools=可用工具列表, servers=服务器列表, databases=数据库连接列表, projects=项目变更记录（向量语义+关键词混合检索，可用 project_id 限定单个项目）",
 						},
 						"limit": map[string]any{
 							"type":        "number",
@@ -86,6 +86,10 @@ func ToolSpecs() []service.ToolSpec {
 						"project_id": map[string]any{
 							"type":        "number",
 							"description": "仅 scope=projects 时生效：限定在某项目内检索变更记录（0 或省略表示全部项目）。项目 ID 可通过 query_projects 查询获得",
+						},
+						"message_id": map[string]any{
+							"type":        "number",
+							"description": "仅 scope=history-step 时生效：按用户输入（任务）的消息 ID 精确回查该任务的完整步骤记录（0 或省略时走关键词全量检索）。该 ID 即 history-user-input 结果中的「消息 %d」编号",
 						},
 					},
 					"required": []string{"query"},

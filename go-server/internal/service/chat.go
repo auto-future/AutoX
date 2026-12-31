@@ -361,9 +361,9 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// ── think：记录思考 ──
 		if funcName == "think" {
 			thought, _ := funcArgs["thought"].(string)
-			thought = strings.TrimSpace(thought)
+			thought = stripRoundMarkers(thought)
 			fmt.Printf("[Agent] 💭 思考: %s\n", thought)
-			// 空思考（thought 为空或仅空白）不推送 think 事件，避免前端出现空白思考卡片。
+			// 空思考（thought 为空或仅空白，或仅剩轮次注释）不推送 think 事件，避免前端出现空白思考卡片。
 			if thought != "" {
 				emitAgent(AgentEvent{Type: "think", Round: r, Content: thought})
 			}
@@ -628,8 +628,8 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 				if finished {
 					return
 				}
-				// 最外层防御：去除首尾空白，空内容不推送 think，避免前端出现空白思考卡片。
-				if trimmed := strings.TrimSpace(text); trimmed != "" {
+				// 最外层防御：剥离轮次注释并去除首尾空白，空内容不推送 think，避免前端出现空白思考卡片。
+				if trimmed := stripRoundMarkers(text); trimmed != "" {
 					emitAgent(AgentEvent{Type: "think", Round: round, Content: trimmed})
 				}
 			},

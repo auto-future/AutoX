@@ -36,6 +36,10 @@ const (
 	// searchCandidatePad 候选量冗余：除当前页外多取这么多条，
 	// 保证 offset 增大时仍有足够候选可供切页（各 scope 的检索函数按 limit 截断）。
 	searchCandidatePad = 100
+
+	// maxHistoryLimit history 系列 scope（history-user-input / history-step / history）的
+	// 结果条数上限：分页返回前 50 条，每页 10 条。
+	maxHistoryLimit = 50
 )
 
 // searchItem 一条可独立分页的最小命中单元。
@@ -112,6 +116,10 @@ func handleSearchMemoryInner(args map[string]any, userID string) (string, error)
 	// project_id 仅在 scope=projects（及 all 的项目部分）时生效：限定在某项目内检索变更记录（0=全部项目）。
 	projectID := int64(intVal(args, "project_id"))
 
+	// message_id 仅在 scope=history-step 时生效：按 user input 的消息 ID 精确回查该任务的步骤记录。
+	// 未指定（<=0）时走关键词/语义全量检索。
+	messageID := int64(intVal(args, "message_id"))
+
 	// ---- 收集命中条目（不做任何裁剪） ----
 	var items []searchItem
 	switch scope {
@@ -122,7 +130,11 @@ func handleSearchMemoryInner(args map[string]any, userID string) (string, error)
 			items = collectChat(query, cand, includeCurrent)
 		}
 	case "history":
-		items = collectHistory(query, cand)
+		items = collectHistory(query, maxHistoryLimit)
+	case "history-user-input":
+		items = collectHistoryUserInput(query, maxHistoryLimit)
+	case "history-step":
+		items = collectHistoryStep(query, maxHistoryLimit, messageID)
 	case "tools":
 		items = collectTools(query, cand)
 	case "servers":
@@ -138,7 +150,7 @@ func handleSearchMemoryInner(args map[string]any, userID string) (string, error)
 		items = append(items, collectTools(query, cand)...)
 		items = append(items, collectProjects(query, cand, 0)...)
 	default:
-		return fmt.Sprintf("未知的搜索范围: %s（可选：all / chat / history / tools / servers / databases / projects）", scope), nil
+		return fmt.Sprintf("未知的搜索范围: %s（可选：all / chat / history / history-user-input / history-step / tools / servers / databases / projects）", scope), nil
 	}
 
 	if len(items) == 0 {
@@ -146,6 +158,8 @@ func handleSearchMemoryInner(args map[string]any, userID string) (string, error)
 			"all":       "全部范围",
 			"chat":      "当前对话历史",
 			"history":   "其他会话的步骤历史",
+			"history-user-input": "其他会话的历史用户输入",
+			"history-step":       "其他会话的历史步骤记录",
 			"tools":     "可用工具",
 			"servers":   "服务器",
 			"databases": "数据库连接",
@@ -734,6 +748,114 @@ func collectHistory(query string, cand int) []searchItem {
 	}
 	return items
 }
+// collectHistoryUserInput 仅检索历史用户输入（chat_messages 中 role=user 的任务输入）。
+// 供 scope=history-user-input 使用；分页返回前 50 条（由调用方传入 limit）。
+func collectHistoryUserInput(query string, limit int) []searchItem {
+	if limit <= 0 {
+		limit = maxHistoryLimit
+	}
+	msgs := service.SearchChatMessagesHybrid(query, limit, 0)
+	items := make([]searchItem, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Role != "user" {
+			continue
+		}
+		items = append(items, searchItem{
+			Scope:  "history-user-input",
+			Header: fmt.Sprintf("历史用户输入 · 消息 %d (%s)", m.MessageID, m.CreatedAt),
+			Body:   m.Content,
+		})
+	}
+	if len(items) == 0 {
+		return []searchItem{{
+			Scope:  "history-user-input",
+			Header: fmt.Sprintf("未在其他会话中找到与 %q 相关的历史用户输入。", query),
+		}}
+	}
+	return items
+}
+
+// collectHistoryStep 检索历史步骤记录（execution_logs）。
+// 支持两种模式：
+//   - messageID > 0：按 user input 的消息 ID 精确回查该任务的全部步骤（不分关键词，按 id 倒序）；
+//   - messageID <= 0：关键词/语义全量检索。
+// 供 scope=history-step 使用；分页返回前 50 条（由调用方传入 limit）。
+func collectHistoryStep(query string, limit int, messageID int64) []searchItem {
+	if limit <= 0 {
+		limit = maxHistoryLimit
+	}
+	var steps []dao.StepHit
+	if messageID > 0 {
+		steps = dao.ListExecutionLogsByMessageID(messageID, limit)
+	} else {
+		steps = service.SearchExecutionLogsHybrid(query, limit, 0)
+	}
+
+	stepLabel := func(t string) string {
+		switch t {
+		case "think":
+			return "思考"
+		case "action":
+			return "行动"
+		case "observation":
+			return "观察"
+		case "error":
+			return "错误"
+		case "tool_result":
+			return "工具结果"
+		case "final_text":
+			return "最终结果"
+		default:
+			return "事件"
+		}
+	}
+
+	items := make([]searchItem, 0, len(steps))
+	for _, s := range steps {
+		var body strings.Builder
+		if s.ToolName != "" {
+			fmt.Fprintf(&body, "工具: %s\n", s.ToolName)
+		}
+		if s.ToolArgs != "" {
+			fmt.Fprintf(&body, "参数: %s\n", s.ToolArgs)
+		}
+		if s.Content != "" {
+			fmt.Fprintf(&body, "内容: %s\n", s.Content)
+		}
+		if s.ResultSummary != "" {
+			fmt.Fprintf(&body, "结果摘要: %s\n", s.ResultSummary)
+		}
+		if s.Result != "" {
+			fmt.Fprintf(&body, "结果: %s\n", s.Result)
+		}
+		if s.Error != "" {
+			fmt.Fprintf(&body, "错误: %s\n", s.Error)
+		}
+		msgTag := ""
+		if s.MessageID > 0 {
+			msgTag = fmt.Sprintf(" · 消息 %d", s.MessageID)
+		}
+		items = append(items, searchItem{
+			Scope:  "history-step",
+			Header: fmt.Sprintf("历史步骤 · %s · 第 %d 轮%s (%s)", stepLabel(s.EventType), s.Round, msgTag, s.CreatedAt),
+			Body:   body.String(),
+		})
+	}
+	if len(items) == 0 {
+		if messageID > 0 {
+			return []searchItem{{
+				Scope:  "history-step",
+				Header: fmt.Sprintf("未找到消息 %d 对应的历史步骤记录。", messageID),
+			}}
+		}
+		return []searchItem{{
+			Scope:  "history-step",
+			Header: fmt.Sprintf("未在其他会话中找到与 %q 相关的历史步骤。", query),
+		}}
+	}
+	return items
+}
+
 
 // shortUserID 会话 ID 过长时截断展示，便于结果中区分来源会话。
 func shortUserID(id string) string {

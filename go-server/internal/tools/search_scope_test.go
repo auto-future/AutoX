@@ -44,3 +44,22 @@ func TestHandleSearchMemory_UnknownScope(t *testing.T) {
 		t.Fatalf("非法 scope 应被拒绝，实际: %s", out)
 	}
 }
+
+// TestHandleSearchMemory_HistorySplitScopes 验证 history-user-input / history-step 是合法 scope，
+// 且 history-step 支持 message_id 参数（不会被当成未知范围或报错）。
+func TestHandleSearchMemory_HistorySplitScopes(t *testing.T) {
+	cases := []map[string]any{
+		{"query": "部署", "scope": "history-user-input"},
+		{"query": "部署", "scope": "history-step"},
+		{"query": "部署", "scope": "history-step", "message_id": 12345},
+	}
+	for _, args := range cases {
+		out, err := handleSearchMemory(args, "sess-test")
+		if err != nil {
+			t.Fatalf("scope=%v 不应返回 error: %v", args["scope"], err)
+		}
+		if strings.Contains(out, "未知的搜索范围") {
+			t.Fatalf("scope=%v 未被识别为合法 scope: %s", args["scope"], out)
+		}
+	}
+}

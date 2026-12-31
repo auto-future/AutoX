@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -26,6 +27,18 @@ const (
 // roundMarker 生成轮次标识，写入消息内容，便于模型区分不同轮次的上下文。
 func roundMarker(round int) string {
 	return fmt.Sprintf("<!-- round:%d -->", round)
+}
+
+// roundMarkerRe 匹配轮次标识注释（<!-- round:N -->），忽略大小写与内部空白。
+var roundMarkerRe = regexp.MustCompile(`(?i)<!--\s*round\s*:\s*\d+\s*-->`)
+
+// stripRoundMarkers 剥离字符串中的轮次标识注释（<!-- round:N -->）并去除首尾空白。
+//
+// LLM 会模仿上下文中的 roundMarker 格式，把「<!-- round:N -->」当作 think/思考
+// 内容输出。这些注释对前端是无效 HTML（渲染后为空），直接推送会造成空白思考卡片。
+// 因此推送前先剥离，剥离后为空则不推送。
+func stripRoundMarkers(s string) string {
+	return strings.TrimSpace(roundMarkerRe.ReplaceAllString(s, ""))
 }
 
 // currentTimeBlock 当前系统时间注入块（系统提示词用）。

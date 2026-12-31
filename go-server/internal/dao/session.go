@@ -1868,6 +1868,76 @@ func ListExecutionLogsCandidates(keywords []string, limit int, excludeMsgID int6
 	}
 	return out
 }
+// ListExecutionLogsByMessageID 按 user input 消息 ID 查询该任务下的全部执行步骤（不回关键词过滤，按 id 倒序）。
+// messageID 即 history-user-input 检索结果中「消息 ID」，用于 history-step 精确回查某次任务的步骤记录。
+func ListExecutionLogsByMessageID(messageID int64, limit int) []StepHit {
+	if messageID <= 0 {
+		return []StepHit{}
+	}
+	if limit <= 0 {
+		limit = DefaultCandidateLimit
+	}
+	d := db.MustGet()
+	rows, err := d.Query(`SELECT id, message_id, event_type, round, content, tool_name, tool_args,
+		result, error, created_at,
+		result_stored, result_summary, result_keywords, result_files, result_meta
+		FROM execution_logs WHERE user_id = 'default' AND message_id = ? ORDER BY id DESC LIMIT ?`, messageID, limit)
+	if err != nil {
+		return []StepHit{}
+	}
+	defer rows.Close()
+
+	out := []StepHit{}
+	for rows.Next() {
+		var h StepHit
+		var mid sql.NullInt64
+		var content, toolName, toolArgs, result, errText sql.NullString
+		var resultStored sql.NullInt64
+		var resultSummary, resultKeywords, resultFiles, resultMeta sql.NullString
+		if err := rows.Scan(&h.ID, &mid, &h.EventType, &h.Round, &content, &toolName,
+			&toolArgs, &result, &errText, &h.CreatedAt,
+			&resultStored, &resultSummary, &resultKeywords, &resultFiles, &resultMeta); err != nil {
+			continue
+		}
+		if mid.Valid {
+			h.MessageID = mid.Int64
+		}
+		if content.Valid {
+			h.Content = content.String
+		}
+		if toolName.Valid {
+			h.ToolName = toolName.String
+		}
+		if toolArgs.Valid {
+			h.ToolArgs = toolArgs.String
+		}
+		if result.Valid {
+			h.Result = result.String
+		}
+		if errText.Valid {
+			h.Error = errText.String
+		}
+		if resultStored.Valid {
+			v := resultStored.Int64 != 0
+			h.ResultStored = &v
+		}
+		if resultSummary.Valid {
+			h.ResultSummary = resultSummary.String
+		}
+		if resultKeywords.Valid {
+			h.ResultKeywords = resultKeywords.String
+		}
+		if resultFiles.Valid {
+			h.ResultFiles = resultFiles.String
+		}
+		if resultMeta.Valid {
+			h.ResultMeta = resultMeta.String
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
 
 // ListChatMessagesAll 读取全部对话消息候选（供混合语义检索打分）。
 // excludeMsgID > 0 时排除指定消息。
