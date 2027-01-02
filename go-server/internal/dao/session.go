@@ -3,6 +3,7 @@ package dao
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -32,6 +33,7 @@ type Message struct {
 	ID          int64        `json:"id"`
 	Role        string       `json:"role"`
 	Content     any          `json:"content"`
+	ContentParts any         `json:"contentParts,omitempty"` // 多模态内容（图片等）的 JSON 数组
 	State       string       `json:"state"` // 消息状态：waiting/evaluating/running/done/failed
 	CreatedAt   string       `json:"createdAt"`
 	Attachments []Attachment `json:"attachments,omitempty"`
@@ -224,6 +226,97 @@ func CreateMessageWithParent(userID, role string, content *string, parentID int6
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// CreateUserMessageWithParts 创建用户消息，并写入多模态内容（content_parts JSON 数组）。
+// 用于把图片等非文本内容以 OpenAI message content 数组格式持久化，支持后续查询还原。
+func CreateUserMessageWithParts(userID string, text string, partsJSON string) (int64, error) {
+	d := db.MustGet()
+	var c any
+	if text != "" {
+		c = text
+	}
+	res, err := d.Exec(`INSERT INTO chat_messages (user_id, role, content, content_parts, state) VALUES (?, 'user', ?, ?, 'done')`,
+		userID, c, partsJSON)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// UpdateMessageParts 更新消息的多模态内容（content_parts）。
+// 优先更新 assistant_messages，不存在时回退 chat_messages。
+func UpdateMessageParts(messageID int64, partsJSON string) error {
+	d := db.MustGet()
+	res, err := d.Exec(`UPDATE assistant_messages SET content_parts = ? WHERE id = ?`, partsJSON, messageID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	_, err = d.Exec(`UPDATE chat_messages SET content_parts = ? WHERE id = ?`, partsJSON, messageID)
+	return err
+}
+
+// GetMessageParts 获取消息的多模态内容（content_parts JSON 字符串）。
+// 先查 assistant_messages，再查 chat_messages；无内容返回空字符串。
+func GetMessageParts(messageID int64) (string, error) {
+	d := db.MustGet()
+	var parts sql.NullString
+	if err := d.QueryRow(`SELECT content_parts FROM assistant_messages WHERE id = ?`, messageID).Scan(&parts); err == nil && parts.Valid {
+		return parts.String, nil
+	}
+	if err := d.QueryRow(`SELECT content_parts FROM chat_messages WHERE id = ?`, messageID).Scan(&parts); err != nil {
+		if err == sql.ErrNoRows {
+			return "", nil
+		}
+		return "", err
+	}
+	if parts.Valid {
+		return parts.String, nil
+	}
+	return "", nil
+}
+
+// ListImageMessages 查询指定用户包含图片（content_parts 中含 image_url）的消息，按 id 倒序。
+func ListImageMessages(userID string, limit int) ([]Message, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	d := db.MustGet()
+	rows, err := d.Query(`SELECT id, role, content, content_parts, state, created_at FROM chat_messages
+		WHERE user_id = ? AND content_parts IS NOT NULL AND content_parts LIKE '%image_url%'
+		ORDER BY id DESC LIMIT ?`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Message{}
+	for rows.Next() {
+		var m Message
+		var content, parts, state sql.NullString
+		if err := rows.Scan(&m.ID, &m.Role, &content, &parts, &state, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		if content.Valid {
+			m.Content = content.String
+		}
+		if parts.Valid {
+			var arr []map[string]any
+			if json.Unmarshal([]byte(parts.String), &arr) == nil {
+				m.Content = arr
+				m.ContentParts = arr
+			} else {
+				m.ContentParts = parts.String
+			}
+		}
+		if state.Valid {
+			m.State = state.String
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // GetLatestMessage 获取会话中指定角色的最新消息
@@ -2185,9 +2278,9 @@ func GetTaskDetail(messageID int64) (*SessionDetail, error) {
 	d := db.MustGet()
 	// 1. 用户消息
 	var m Message
-	var content, state, project, remark sql.NullString
-	err := d.QueryRow(`SELECT id, role, content, state, created_at, project, remark FROM chat_messages WHERE id = ? AND role = 'user'`, messageID).
-		Scan(&m.ID, &m.Role, &content, &state, &m.CreatedAt, &project, &remark)
+	var content, state, project, remark, parts sql.NullString
+	err := d.QueryRow(`SELECT id, role, content, content_parts, state, created_at, project, remark FROM chat_messages WHERE id = ? AND role = 'user'`, messageID).
+		Scan(&m.ID, &m.Role, &content, &parts, &state, &m.CreatedAt, &project, &remark)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -2196,6 +2289,14 @@ func GetTaskDetail(messageID int64) (*SessionDetail, error) {
 	}
 	if content.Valid {
 		m.Content = content.String
+	}
+	// content_parts 非空时还原为多模态内容数组（数组）
+	if parts.Valid && strings.TrimSpace(parts.String) != "" {
+		var arr []map[string]any
+		if json.Unmarshal([]byte(parts.String), &arr) == nil {
+			m.ContentParts = arr
+			m.Content = arr
+		}
 	}
 	m.State = "done"
 	if state.Valid {

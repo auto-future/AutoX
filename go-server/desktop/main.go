@@ -150,6 +150,7 @@ func main() {
 
 	service.SetToolSpecsProvider(tools.ToolSpecs)
 	service.SetToolCaller(tools.CallTool)
+	service.SetToolCallerOutput(tools.CallToolRich)
 
 	// ── 4.1 重置上次运行残留的进程状态 ──
 	service.ResetProjectProcessesOnBoot()

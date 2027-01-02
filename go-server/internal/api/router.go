@@ -156,6 +156,9 @@ func Router() http.Handler {
 	mux.HandleFunc("GET /api/message-queue/events/{userID}", handleQueueEvents)
 
 	mux.HandleFunc("DELETE /api/message-queue/{id}", handleMessageQueueDelete)
+	// 多模态内容（图片）消息存储与查询
+	mux.HandleFunc("GET /api/message-parts/{id}", handleMessageParts)
+	mux.HandleFunc("GET /api/image-messages", handleImageMessages)
 
 	// 智能体任务管理（多任务并行、LLM 评估、Token 监控）
 	mux.HandleFunc("GET /api/tasks", handleTasks)

@@ -1,11 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +20,9 @@ import (
 
 	"github.com/AutoX/go-server/internal/config"
 	"github.com/AutoX/go-server/internal/dao"
+	_ "golang.org/x/image/bmp"
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 )
 
 // ======================== 类型定义 ========================
@@ -167,37 +176,13 @@ func buildRecentHistory(userID string, limit int) string {
 
 // ======================== 消息构建 ========================
 
-// buildMessages 构建发送给 LLM 的消息列表
+// buildMessages 构建发送给 LLM 的消息列表。
+//
+// 具体格式转换逻辑统一在 message_format.go（多格式消息适配层）：
+// 按消息类型（纯文本 / 多模态 parts）与附件类型（image/audio/video/text/二进制）
+// 决定最终发送给 LLM 的 content 形态。
 func buildMessages(messages []ChatMessage, attachments []ChatAttachment, systemPrompt string) []ChatMessage {
-	out := []ChatMessage{{Role: "system", Content: systemPrompt}}
-
-	for i, m := range messages {
-		if i == len(messages)-1 && m.Role == "user" && len(attachments) > 0 {
-			parts := []map[string]any{}
-			if s, ok := m.Content.(string); ok && s != "" {
-				parts = append(parts, map[string]any{"type": "text", "text": s})
-			}
-			for _, att := range attachments {
-				if att.Type == "image" {
-					parts = append(parts, map[string]any{
-						"type": "image_url",
-						"image_url": map[string]any{
-							"url": "data:" + att.MimeType + ";base64," + att.Content,
-						},
-					})
-				} else {
-					parts = append(parts, map[string]any{
-						"type": "text",
-						"text": fmt.Sprintf("\n\n[附件: %s]\n```\n%s\n```", att.Name, att.Content),
-					})
-				}
-			}
-			out = append(out, ChatMessage{Role: m.Role, Content: parts})
-			continue
-		}
-		out = append(out, m)
-	}
-	return out
+	return BuildLLMMessages(messages, attachments, systemPrompt)
 }
 
 // ======================== 智能体循环 ========================
@@ -218,8 +203,14 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 	// 首轮历史注入的记账变量：
 	// 第一轮请求时把最近 N 次任务拼成的历史记录前置到 user 消息，
 	// 该轮 LLM 调用完成后立即把该消息覆盖回纯用户输入，避免历史长期占用上下文。
+	//
+	// pureUserContent 用 any 保存原始 Content（可能是 string，也可能是多模态
+	// parts 数组）——多格式消息下不能假设 user 消息一定是纯文本。
 	firstUserIdx := -1
-	pureUserContent := extractUserInput(messages)
+	var pureUserContent any = lastUserContent(messages)
+	if pureUserContent == nil {
+		pureUserContent = extractUserInput(messages)
+	}
 	// recentHistory 由调用方传入（ChatStream 已按 userID 拉取最近 5 次任务）；
 	// 传入为空时在此按 userID 兜底生成。
 	if strings.TrimSpace(recentHistory) == "" {
@@ -342,9 +333,9 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 	// 工具结果识别（AnalyzeToolResult）调用 LLM 的用量，同样计入本轮/本次消耗。
 	var analyzeUsage Usage
 
-	// executeStep 执行单个 step 并返回观测结果。
+	// executeStep 执行单个 step 并返回观测结果（内容消息：text / image）。
 	// 这是一个纯函数，提取出来方便在流式回调中调用。
-	executeStep := func(r int, step ParsedStep) (observation string, isFinish bool, finishOutput string) {
+	executeStep := func(r int, step ParsedStep) (observation ToolOutput, isFinish bool, finishOutput string) {
 		funcName := step.Name
 		funcArgs := step.Input
 		if funcArgs == nil {
@@ -367,7 +358,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			if thought != "" {
 				emitAgent(AgentEvent{Type: "think", Round: r, Content: thought})
 			}
-			return "[think] 思考已记录", false, ""
+			return TextOutput("[think] 思考已记录"), false, ""
 		}
 
 		// ── finish_task：终止智能体循环 ──
@@ -386,13 +377,13 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 
 			if strings.TrimSpace(output) != "" {
 				emitAgent(AgentEvent{Type: "final_text", Round: r, Content: output})
-				return fmt.Sprintf("[finish_task] %s", observation), true, output
+				return TextOutput(fmt.Sprintf("[finish_task] %s", observation)), true, output
 			}
 			// finish_task 的 output 为空：不终止循环，而是把提示回填给 LLM，
 			// 要求它重新调用 finish_task 并给出最终回答。
 			// 否则会 break 退出但没有任何 final_text，外层将错误地走「阶段二非 agent 兜底」，
 			// 表现为「没调用 finish_task 就结束」。
-			return "[finish_task] 检测到你调用了 finish_task 但没有给出 output。请重新调用 finish_task，并在 output 中填写完整的最终回答。", false, ""
+			return TextOutput("[finish_task] 检测到你调用了 finish_task 但没有给出 output。请重新调用 finish_task，并在 output 中填写完整的最终回答。"), false, ""
 		}
 
 		// ── wait_for：分段休眠 + 检查点，仅按指定时长等待 ──
@@ -448,7 +439,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 					pushProgress(fmt.Sprintf("检查点 #%d：任务已取消，wait_for 提前结束。", index))
 					result := "任务已取消，wait_for 提前结束。"
 					emitAgent(AgentEvent{Type: "observation", Round: r, Tool: "wait_for", Result: result})
-					return "[wait_for] " + result, false, ""
+					return TextOutput("[wait_for] " + result), false, ""
 				case <-time.After(slice):
 					elapsed := time.Since(start).Seconds()
 					pushProgress(fmt.Sprintf("检查点 #%d：已等待 %.0fs / %ds…", index, elapsed, totalSec))
@@ -457,7 +448,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 
 			result := fmt.Sprintf("等待完成（%d秒）。", totalSec)
 			emitAgent(AgentEvent{Type: "observation", Round: r, Tool: "wait_for", Result: result})
-			return "[wait_for] " + result, false, ""
+			return TextOutput("[wait_for] " + result), false, ""
 		}
 
 		// ── 核心工具（executeTool / searchMemory）：直接执行 ──
@@ -467,11 +458,13 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 				"2. 再 executeTool(mcp_tool_name: %q, mcp_inputs: { ...参数 })。", funcName, funcName)
 			fmt.Printf("[Agent] ⚠ 非核心工具被直接调用: %s\n", funcName)
 			emitAgent(AgentEvent{Type: "observation", Round: r, Tool: funcName, Result: hint})
-			return fmt.Sprintf("[%s] %s", funcName, hint), false, ""
+			return TextOutput(fmt.Sprintf("[%s] %s", funcName, hint)), false, ""
 		}
 
-		// 执行工具
-		result, err := callTool(funcName, funcArgs, userID, assistantMessageID)
+		// 执行工具（返回内容消息：text / image）
+		resultOut, err := invokeToolOutput(funcName, funcArgs, userID, assistantMessageID)
+		// 文本视图：用于结构化识别与日志（图片不展开 base64，只给占位描述）
+		result := resultOut.TextSummary()
 
 		// ── tool_result：对工具结果做结构化识别（关键词/状态/文件/操作类型/是否存储）──
 		// 识别结果以独立 step 形式写入 execution_logs 并推送给前端；
@@ -487,9 +480,10 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			fmt.Printf("[Agent] ✗ 失败: %s: %v\n", funcName, err)
 			emitAgent(AgentEvent{Type: "error", Round: r, Tool: funcName, Error: err.Error()})
 			emitAgent(AgentEvent{Type: "tool_result", Round: r, Tool: funcName, Result: meta.Summary, ToolResult: meta})
-			return fmt.Sprintf("[%s] 工具执行失败: %s", funcName, err.Error()), false, ""
+			return TextOutput(fmt.Sprintf("[%s] 工具执行失败: %s", funcName, err.Error())), false, ""
 		}
 		if strings.TrimSpace(result) == "" {
+			resultOut = TextOutput("工具无输出")
 			result = "工具无输出"
 			var anaUsage2 *Usage
 			meta, anaUsage2 = AnalyzeToolResultWithUsage(ctx, client, funcName, funcArgs, result, nil)
@@ -505,7 +499,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		emitAgent(AgentEvent{Type: "observation", Round: r, Tool: funcName, Result: observationText})
 		emitAgent(AgentEvent{Type: "tool_result", Round: r, Tool: funcName, Result: meta.Summary, ToolResult: meta})
 		fmt.Printf("[Agent] ⚡ 行动结果: %s %s (stored=%v)\n", funcName, observationText, meta.Stored)
-		return fmt.Sprintf("[%s] %s", funcName, observationText), false, ""
+		return withToolPrefix(funcName, observationText, resultOut), false, ""
 	}
 
 	for {
@@ -527,11 +521,19 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// 避免历史记录在后续每一轮中反复占用上下文、拖慢任务。
 		if round == 1 {
 			if n := len(working); n > 0 && working[n-1].Role == "user" {
-				if s, ok := working[n-1].Content.(string); ok {
-					firstUserIdx = n - 1
-					pureUserContent = s
-					if strings.TrimSpace(recentHistory) != "" {
+				firstUserIdx = n - 1
+				pureUserContent = working[n-1].Content
+				if strings.TrimSpace(recentHistory) != "" {
+					// 按消息类型前置历史：
+					//   - 纯文本 → 直接字符串拼接（保持旧行为，不引入 parts 开销）
+					//   - 多模态 parts → 在 parts 最前面插入一个 text part 承载历史，
+					//     图片等原生 part 保持不动（首轮还原时整体替换回原始 Content）。
+					if s, ok := working[n-1].Content.(string); ok {
 						working[n-1].Content = recentHistory + s
+					} else {
+						parts := NormalizeParts(working[n-1].Content)
+						histPart := map[string]any{"type": "text", "text": recentHistory}
+						working[n-1].Content = append([]map[string]any{histPart}, parts...)
 					}
 				}
 			}
@@ -578,7 +580,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// 系统提示词包含：智能体提示词、工作目录、当前系统时间、用户原始输入、工具清单。
 		// 最近历史对话不再注入系统提示词（改由首轮 user 消息携带，见下）。
 		if toolsBlock != "" {
-			prompt := buildSystemPrompt() + currentTimeBlock() + userInputBlock(pureUserContent)
+			prompt := buildSystemPrompt() + currentTimeBlock() + userInputBlock(PartsToPlainText(pureUserContent))
 			if len(working) > 0 && working[0].Role == "system" {
 				working[0] = ChatMessage{Role: "system", Content: prompt + toolsBlock}
 			} else {
@@ -589,7 +591,7 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// ── 流式调用 LLM，实时解析 step 块并即时执行 ──
 		var (
 			mu             sync.Mutex
-			observations   []string
+			observations   []ToolOutput
 			parseErrorMsgs []string
 
 			fullContent  strings.Builder
@@ -797,9 +799,8 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 			// 关键修复：本轮已经执行成功的工具结果必须先回填给 LLM，
 			// 否则流式失败时这一轮的工具结果会被整个丢弃（LLM 看不到任何观测）。
 			if len(observations) > 0 {
-				working = appendUserMessage(working, fmt.Sprintf(
-					"%s\n【工具执行结果 · 第%d轮】\n\n%s",
-					roundMarker(round), round, TruncateObservations(observations)))
+				working = appendUserMessageContent(working, ComposeObservationsContent(
+					fmt.Sprintf("%s\n【工具执行结果 · 第%d轮】", roundMarker(round), round), observations))
 			}
 			working = appendUserMessage(working, fmt.Sprintf(
 				"%s\n【系统提示】上一轮 LLM 调用失败（%s）。请继续执行任务：若尚未完成，输出 step 块继续；只有任务真正完成时才调用 finish_task。",
@@ -840,9 +841,8 @@ func agentLoop(ctx context.Context, client *LLMClient, messages []ChatMessage, t
 		// 带轮次标识 + 唯一序号，方便模型区分「这是第几轮、第几步」的结果；
 		// 用 appendUserMessage 追加可保证 role 交替，避免连续 user 消息被网关丢弃。
 		if len(observations) > 0 {
-			working = appendUserMessage(working, fmt.Sprintf(
-				"%s\n【工具执行结果 · 第%d轮】\n\n%s",
-				roundMarker(round), round, TruncateObservations(observations)))
+			working = appendUserMessageContent(working, ComposeObservationsContent(
+				fmt.Sprintf("%s\n【工具执行结果 · 第%d轮】", roundMarker(round), round), observations))
 		}
 	}
 
@@ -889,11 +889,55 @@ func coreToolDescription(name string, args map[string]any) string {
 }
 
 // callTool 调用工具（由 tools 包注入，避免循环依赖）
+// 旧签名：只返回纯文本结果，保留兼容。
 var callTool func(name string, args map[string]any, userID string, messageID *int64) (string, error)
 
-// SetToolCaller 注入工具调用实现
+// callToolOutput 调用工具并返回内容消息（text / image）。
+// 新签名优先使用：截屏等工具会返回 image 内容消息，由智能体在组装 message 时按类型处理。
+var callToolOutput func(name string, args map[string]any, userID string, messageID *int64) (ToolOutput, error)
+
+// SetToolCaller 注入工具调用实现（纯文本，兼容旧调用方）。
+//
+// 注入后会清空内容消息版实现，使调用统一回退到本次注入的纯文本实现；
+// 需要返回 image 内容消息时，随后调用 SetToolCallerOutput 覆盖即可。
 func SetToolCaller(fn func(name string, args map[string]any, userID string, messageID *int64) (string, error)) {
 	callTool = fn
+	callToolOutput = nil
+}
+
+// SetToolCallerOutput 注入返回内容消息的工具调用实现。
+// 若未注入，则回退到纯文本版 SetToolCaller。
+func SetToolCallerOutput(fn func(name string, args map[string]any, userID string, messageID *int64) (ToolOutput, error)) {
+	callToolOutput = fn
+}
+
+// invokeToolOutput 统一入口：优先内容消息版，回退纯文本版。
+func invokeToolOutput(name string, args map[string]any, userID string, messageID *int64) (ToolOutput, error) {
+	if callToolOutput != nil {
+		return callToolOutput(name, args, userID, messageID)
+	}
+	if callTool != nil {
+		s, err := callTool(name, args, userID, messageID)
+		return TextOutput(s), err
+	}
+	return TextOutput("工具调用未初始化"), nil
+}
+
+// withToolPrefix 把工具名作为前缀拼到文本上，并保留原始输出中的 image 内容，
+// 供智能体按 content 类型组装 message（text part + image_url part）。
+func withToolPrefix(name, observationText string, out ToolOutput) ToolOutput {
+	prefix := fmt.Sprintf("[%s] %s", name, observationText)
+	if !out.HasImage() {
+		return TextOutput(prefix)
+	}
+	contents := make([]ToolContent, 0, 2+len(out.Contents))
+	contents = append(contents, ToolContent{Type: ToolContentText, Text: prefix})
+	for _, c := range out.Contents {
+		if c.Type == ToolContentImage && c.Data != "" {
+			contents = append(contents, c)
+		}
+	}
+	return ToolOutput{Contents: contents}
 }
 
 // ======================== 流式对话 ========================
@@ -1210,22 +1254,26 @@ func SetToolSpecsProvider(fn func() []ToolSpec) {
 	toolSpecsProvider = fn
 }
 
-// ReadAttachment 读取上传文件为附件
-func ReadAttachment(filePath, originalName string) (*ChatAttachment, error) {
+// ReadAttachment 读取上传文件为附件。
+//
+// mimeType 为可选的上传客户端声明 MIME（如 "image/png"）。当文件名扩展名
+// 缺失或异常（如 .jfif/.heic/无扩展名）时，用 MIME 声明与内容魔数嗅探兜底
+// 判断图片，避免图片被误判成 text/plain 后二进制内容被当作文本塞进对话，
+// 导致“图片在调用 LLM 时丢失”。
+func ReadAttachment(filePath, originalName string, mimeType ...string) (*ChatAttachment, error) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, err
 	}
-	ext := strings.ToLower(filepath.Ext(originalName))
+	declaredMime := ""
+	if len(mimeType) > 0 {
+		declaredMime = strings.ToLower(strings.TrimSpace(mimeType[0]))
+	}
 
-	imageExts := map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".bmp": true}
-	if imageExts[ext] {
-		mime := "image/" + strings.TrimPrefix(ext, ".")
-		if ext == ".jpg" {
-			mime = "image/jpeg"
-		}
+	imageMime := detectImageMime(data, originalName, declaredMime)
+	if imageMime != "" {
 		return &ChatAttachment{
-			Name: originalName, Type: "image", MimeType: mime,
+			Name: originalName, Type: "image", MimeType: imageMime,
 			Content: base64Encode(data), Size: int64(len(data)),
 		}, nil
 	}
@@ -1237,4 +1285,204 @@ func ReadAttachment(filePath, originalName string) (*ChatAttachment, error) {
 		Name: originalName, Type: "file", MimeType: "text/plain",
 		Content: string(data), Size: int64(len(data)),
 	}, nil
+}
+
+// detectImageMime 判断文件是否为图片并返回其 MIME 类型；非图片返回空字符串。
+//
+// 判断优先级：
+//  1. 调用方声明的 MIME（前端上传时提供的 Content-Type / file.type）
+//  2. 内容魔数嗅探（http.DetectContentType），最可靠
+//  3. 文件名扩展名白名单（兜底）
+func detectImageMime(data []byte, originalName, declaredMime string) string {
+	if strings.HasPrefix(declaredMime, "image/") {
+		return declaredMime
+	}
+	if ct := http.DetectContentType(data); strings.HasPrefix(ct, "image/") {
+		return ct
+	}
+	ext := strings.ToLower(filepath.Ext(originalName))
+	imageExts := map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".bmp": true}
+	if imageExts[ext] {
+		if ext == ".jpg" {
+			return "image/jpeg"
+		}
+		return "image/" + strings.TrimPrefix(ext, ".")
+	}
+	return ""
+}
+
+// ======================== 多模态（图片）工具函数 ========================
+
+// BuildImagePartsJSON 把图片附件列表转成 OpenAI 多模态 content 数组的 JSON 字符串。
+// 每个图片附件生成一个 image_url part（data URL），文本附件生成 text part。
+// 返回的 JSON 可直接写入 chat_messages.content_parts / assistant_messages.content_parts。
+func BuildImagePartsJSON(text string, atts []ChatAttachment) string {
+	parts := []map[string]any{}
+	if text != "" {
+		parts = append(parts, map[string]any{"type": "text", "text": text})
+	}
+	for _, att := range atts {
+		if att.Type == "image" {
+			mime := att.MimeType
+			if mime == "" {
+				mime = "image/png"
+			}
+			parts = append(parts, map[string]any{
+				"type": "image_url",
+				"image_url": map[string]any{
+					"url": "data:" + mime + ";base64," + att.Content,
+				},
+			})
+		} else {
+			parts = append(parts, map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf("\n\n[附件: %s]\n```\n%s\n```", att.Name, att.Content),
+			})
+		}
+	}
+	b, err := json.Marshal(parts)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// maxImageEdge 图片发送给多模态模型前的单边最大像素数。
+// DeepSeek 限制单边最长 8192 像素（15 张及以上时降为 4096），这里取 8192。
+const maxImageEdge = 8192
+
+// jpegQuality 图片压缩后重新编码为 JPEG 的质量（1-100）。
+const jpegQuality = 85
+
+// compressImageIfNeeded 压缩图片，避免超大图或超长边导致多模态识别不准、请求超限。
+//
+// 策略：
+//  1. 解码图片（支持 jpeg/png/gif/webp/bmp）。
+//  2. 若最长边超过 maxImageEdge，等比缩放到限制内。
+//  3. 统一重新编码为 JPEG（大幅减小体积，对识别基本无影响）。
+//
+// 解码失败时（如损坏或异常格式）原样返回，不阻塞识别流程。
+// 返回值：压缩后的字节、最终 mimeType、错误。
+func compressImageIfNeeded(data []byte, origMime string) ([]byte, string, error) {
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return data, origMime, fmt.Errorf("图片解码失败，按原图发送: %w", err)
+	}
+
+	bounds := src.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 {
+		return data, origMime, nil
+	}
+
+	longEdge := w
+	if h > longEdge {
+		longEdge = h
+	}
+
+	// 统一走 JPEG 编码减小体积；若最长边超限则先等比缩放。
+	var dst image.Image = src
+	if longEdge > maxImageEdge {
+		scale := float64(maxImageEdge) / float64(longEdge)
+		nw := int(float64(w)*scale + 0.5)
+		nh := int(float64(h)*scale + 0.5)
+		if nw < 1 {
+			nw = 1
+		}
+		if nh < 1 {
+			nh = 1
+		}
+		rgba := image.NewRGBA(image.Rect(0, 0, nw, nh))
+		draw.CatmullRom.Scale(rgba, rgba.Bounds(), src, src.Bounds(), draw.Over, nil)
+		dst = rgba
+		fmt.Printf("[compressImage] 缩放 %dx%d -> %dx%d\n", w, h, nw, nh)
+	}
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: jpegQuality}); err != nil {
+		return data, origMime, fmt.Errorf("JPEG 编码失败，按原图发送: %w", err)
+	}
+	if buf.Len() >= len(data) {
+		// 压缩后反而变大（少见，例如极小的 jpg），保留原图。
+		fmt.Printf("[compressImage] 压缩后体积未减小(%d -> %d)，保留原图\n", len(data), buf.Len())
+		return data, origMime, nil
+	}
+	fmt.Printf("[compressImage] %d -> %d 字节, mime=%s\n", len(data), buf.Len(), "image/jpeg")
+	return buf.Bytes(), "image/jpeg", nil
+}
+
+
+// ReadImageFileByLLM 读取本地图片文件，在工具内部单独调用 LLM 多模态识别图片内容，
+// 返回图片内容与描述文本。输入：图片路径 + 可选提示词。
+func ReadImageFileByLLM(path, prompt string) (string, error) {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return "", errors.New("缺少图片文件路径 path")
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return "", fmt.Errorf("读取图片文件失败: %w", err)
+	}
+
+	// 推断原始 MIME 类型，作为压缩失败时的兜底。
+	mimeType := "image/png"
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".jpg", ".jpeg":
+		mimeType = "image/jpeg"
+	case ".gif":
+		mimeType = "image/gif"
+	case ".webp":
+		mimeType = "image/webp"
+	case ".bmp":
+		mimeType = "image/bmp"
+	}
+
+	// 先压缩图片，避免超大尺寸/体积导致识别不准或超出 DeepSeek 限制。
+	compressed, compressedMime, err := compressImageIfNeeded(data, mimeType)
+	if err != nil {
+		// 压缩失败不阻塞识别，打印日志后继续使用原图。
+		fmt.Printf("[ReadImageFileByLLM] 压缩图片失败，使用原图: %v\n", err)
+	} else {
+		data = compressed
+		if compressedMime != "" {
+			mimeType = compressedMime
+		}
+	}
+
+	if strings.TrimSpace(prompt) == "" {
+		prompt = "请识别这张图片的内容，并给出图片内容的详细描述。"
+	}
+	content := []map[string]any{
+		{"type": "text", "text": prompt},
+		{"type": "image_url", "image_url": map[string]any{"url": "data:" + mimeType + ";base64," + base64Encode(data)}},
+	}
+	client := NewLLMClient(GetAIConfig())
+	resp, err := client.Chat(context.Background(), []ChatMessage{{Role: "user", Content: content}})
+	if err != nil {
+		return "", fmt.Errorf("图片识别调用 LLM 失败: %w", err)
+	}
+	if resp == nil || strings.TrimSpace(resp.Content) == "" {
+		return "", errors.New("图片识别结果为空")
+	}
+	fmt.Printf("[ReadImageFileByLLM] resp: %+v\n", resp)
+	return resp.Content, nil
+}
+
+// BuildImagePartsFromQueueAttachments 把队列附件转成多模态 content parts JSON。
+// 入队后图片已落盘（URL 指向磁盘文件），这里按 URL 读回并生成 data URL parts，
+// 供写入 chat_messages.content_parts 持久化存储与后续查询。
+func BuildImagePartsFromQueueAttachments(userID string, text string, atts []dao.QueueAttachment) string {
+	if len(atts) == 0 {
+		if text == "" {
+			return ""
+		}
+		b, _ := json.Marshal([]map[string]any{{"type": "text", "text": text}})
+		return string(b)
+	}
+	raw, err := json.Marshal(atts)
+	if err != nil {
+		return ""
+	}
+	chatAtts := LoadQueueAttachments(userID, string(raw))
+	return BuildImagePartsJSON(text, chatAtts)
 }

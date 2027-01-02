@@ -61,7 +61,7 @@ func parseChatRequest(r *http.Request) (*chatRequestBody, []service.ChatAttachme
 					tmp.Close()
 					file.Close()
 
-					att, err := service.ReadAttachment(tmp.Name(), fh.Filename)
+					att, err := service.ReadAttachment(tmp.Name(), fh.Filename, fh.Header.Get("Content-Type"))
 					_ = os.Remove(tmp.Name())
 					if err != nil {
 						continue

@@ -184,8 +184,11 @@ func (p *McpPool) Disconnect(id string) {
 }
 
 // CallTool 在所有已连接的 MCP Server 中查找并调用指定工具。
-// 返回 (结果文本, serverName, error)。
-func (p *McpPool) CallTool(ctx context.Context, toolName string, args map[string]any) (string, string, error) {
+// 返回 (结果内容消息, serverName, error)。
+//
+// 结果按内容消息返回（ToolOutput）：文本与 image 内容都保留，
+// 由上层按内容类型组装 message，不再在此处把图片压成一句占位文本。
+func (p *McpPool) CallTool(ctx context.Context, toolName string, args map[string]any) (ToolOutput, string, error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
@@ -198,11 +201,11 @@ func (p *McpPool) CallTool(ctx context.Context, toolName string, args map[string
 			Arguments: args,
 		})
 		if err != nil {
-			return "", entry.server.Name, fmt.Errorf("MCP 调用失败 [%s]: %w", entry.server.Name, err)
+			return ToolOutput{}, entry.server.Name, fmt.Errorf("MCP 调用失败 [%s]: %w", entry.server.Name, err)
 		}
-		return mcpResultToText(result), entry.server.Name, nil
+		return mcpResultToOutput(result), entry.server.Name, nil
 	}
-	return "", "", fmt.Errorf("未找到工具 %q（已连接 %d 个 MCP Server）", toolName, len(p.sessions))
+	return ToolOutput{}, "", fmt.Errorf("未找到工具 %q（已连接 %d 个 MCP Server）", toolName, len(p.sessions))
 }
 
 // FindToolServer 查找拥有指定工具的 Server，返回 serverName（用于工具发现）
@@ -446,33 +449,86 @@ func (p *McpPool) hasTool(entry *mcpSessionEntry, toolName string) bool {
 	return false
 }
 
-// mcpResultToText 将 MCP CallToolResult 转为可读文本
+// mcpResultToText 将 MCP CallToolResult 转为可读文本（兼容旧调用，不含图片数据）
 func mcpResultToText(result *mcp.CallToolResult) string {
+	return mcpResultToOutput(result).TextSummary()
+}
+
+// mcpResultToOutput 将 MCP CallToolResult 转为 ToolOutput（保留 text 与 image 内容消息）
+func mcpResultToOutput(result *mcp.CallToolResult) ToolOutput {
 	if result == nil {
-		return "(无结果)"
+		return TextOutput("(无结果)")
+	}
+	contents := make([]ToolContent, 0, len(result.Content)+1)
+	if result.IsError {
+		contents = append(contents, ToolContent{Type: ToolContentText, Text: "MCP 工具错误:"})
+	}
+	for _, c := range result.Content {
+		if tc, ok := mcpContentToToolContent(c); ok {
+			contents = append(contents, tc)
+		}
+	}
+	if len(contents) == 0 {
+		return TextOutput("(空结果)")
 	}
 	if result.IsError {
-		parts := make([]string, 0)
-		for _, c := range result.Content {
-			if tc, ok := c.(*mcp.TextContent); ok {
-				parts = append(parts, tc.Text)
-			}
+		// 错误场景下把所有内容文本化（图片不展开）
+		return TextOutput(ToolOutput{Contents: contents}.TextSummary())
+	}
+	return ToolOutput{Contents: contents}
+}
+
+// mcpContentToToolContent 把 MCP 内容块转为 ToolContent。
+// image 内容保留 base64 与 MIME，供上层按内容类型组装 message。
+func mcpContentToToolContent(c mcp.Content) (ToolContent, bool) {
+	switch v := c.(type) {
+	case *mcp.TextContent:
+		return ToolContent{Type: ToolContentText, Text: v.Text}, true
+	case *mcp.ImageContent:
+		mime := v.MIMEType
+		if mime == "" {
+			mime = "image/png"
 		}
-		return "MCP 工具错误: " + strings.Join(parts, "\n")
-	}
-	parts := make([]string, 0, len(result.Content))
-	for _, c := range result.Content {
-		switch v := c.(type) {
-		case *mcp.TextContent:
-			parts = append(parts, v.Text)
-		default:
-			parts = append(parts, fmt.Sprintf("[%T content]", c))
+		return ToolContent{Type: ToolContentImage, Data: string(v.Data), MimeType: mime}, true
+	default:
+		txt := mcpContentToText(c)
+		if strings.TrimSpace(txt) == "" {
+			return ToolContent{}, false
 		}
+		return ToolContent{Type: ToolContentText, Text: txt}, true
 	}
-	if len(parts) == 0 {
-		return "(空结果)"
+}
+
+// mcpContentToText 把 MCP 返回的任意内容块转为可读文本。
+//
+// MCP 协议允许工具返回多种 content（text / image / audio / resource 等），
+// 统一在此处转换，避免非文本内容被丢弃或只显示类型名。
+func mcpContentToText(c mcp.Content) string {
+	switch v := c.(type) {
+	case *mcp.TextContent:
+		return v.Text
+	case *mcp.ImageContent:
+		mime := v.MIMEType
+		if mime == "" {
+			mime = "image/png"
+		}
+		return fmt.Sprintf("[图片内容 MIME=%s base64长度=%d字节]", mime, len(v.Data))
+	case *mcp.AudioContent:
+		mime := v.MIMEType
+		if mime == "" {
+			mime = "audio/wav"
+		}
+		return fmt.Sprintf("[音频内容 MIME=%s base64长度=%d字节]", mime, len(v.Data))
+	case *mcp.ResourceLink:
+		return fmt.Sprintf("[资源链接 %s] %s", v.URI, v.Name)
+	case *mcp.EmbeddedResource:
+		if v.Resource != nil {
+			return fmt.Sprintf("[内嵌资源 %s]", v.Resource.URI)
+		}
+		return "[内嵌资源]"
+	default:
+		return fmt.Sprintf("[%T content]", c)
 	}
-	return strings.Join(parts, "\n")
 }
 
 // schemaToMap 将 mcp.Tool.InputSchema (any 类型) 转为 map[string]any。

@@ -804,6 +804,7 @@ type ReadBinaryFileInput struct {
 	Encoding string `json:"encoding,omitempty" jsonschema:"输出编码: base64（默认）或 hex"`
 }
 
+
 type EditFileLinesInput struct {
 	Path      string `json:"path" jsonschema:"文件路径"`
 	StartLine int    `json:"startLine" jsonschema:"起始行号（从1开始）"`

@@ -84,6 +84,7 @@ func main() {
 	// 注入工具层（避免 service ↔ tools 循环依赖）
 	service.SetToolSpecsProvider(tools.ToolSpecs)
 	service.SetToolCaller(tools.CallTool)
+	service.SetToolCallerOutput(tools.CallToolRich)
 
 	// 工具调用传输模式：local（默认，内置工具走进程内直连）/ auto / mcp
 	toolMode := tools.ToolTransportMode()

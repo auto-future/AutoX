@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   role       TEXT NOT NULL,
   content    TEXT,
+  content_parts TEXT,  -- 多模态内容（图片等）的 JSON 数组（如 [{"type":"image_url",...}]）
   state      TEXT NOT NULL DEFAULT 'done',
   user_id    TEXT NOT NULL DEFAULT 'default',
   parent_id  INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,  -- 助手消息关联的用户消息 ID
@@ -135,6 +136,7 @@ CREATE TABLE IF NOT EXISTS assistant_messages (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   user_message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
   content         TEXT,
+  content_parts   TEXT,  -- 多模态内容（图片等）的 JSON 数组
   state           TEXT NOT NULL DEFAULT 'done',
   created_at      TEXT DEFAULT (datetime('now'))
 );
@@ -408,6 +410,9 @@ func initTables(d *sql.DB) error {
 	// 迁移：chat_messages 添加 project/remark 列（用户输入的评估归属与备注，持久化）
 	ensureColumn(d, "chat_messages", "project", "TEXT")
 	ensureColumn(d, "chat_messages", "remark", "TEXT")
+	// 迁移：chat_messages / assistant_messages 添加 content_parts 列（多模态内容，如图片 data URL）
+	ensureColumn(d, "chat_messages", "content_parts", "TEXT")
+	ensureColumn(d, "assistant_messages", "content_parts", "TEXT")
 	// 迁移：ai_providers 添加模型计价列（每百万 token 单价，0 表示未配置、不计费）
 	ensureColumn(d, "ai_providers", "input_price", "REAL DEFAULT 0")
 	ensureColumn(d, "ai_providers", "output_price", "REAL DEFAULT 0")

@@ -12,7 +12,7 @@ import (
 //   - 其他平台：当前不支持，返回明确错误信息
 //
 // 工具清单：
-//   screen_capture       截图（全屏或指定区域）保存为 PNG
+//   （截图能力已合并到 screen_recognize，见 screen_recognize.go）
 //   get_screen_size      获取主屏分辨率
 //   get_cursor_position  获取当前鼠标位置
 //   mouse_move           移动鼠标到指定坐标
@@ -20,6 +20,11 @@ import (
 //   mouse_scroll         鼠标滚轮滚动
 //   keyboard_type        输入文本（支持中文，基于 Unicode 注入）
 //   keyboard_press       按下组合键（如 ctrl+c / alt+tab / enter）
+//
+// 复合工具（鼠标操作 + 截屏 + 识别，一步完成，见 composite_screen.go）：
+//   mouse_move_recognize    移动鼠标 → 截屏 → 识别
+//   mouse_click_recognize   点击鼠标 → 截屏 → 识别
+//   mouse_scroll_recognize  滚动滚轮 → 截屏 → 识别
 
 // ======================== 键盘映射 ========================
 
@@ -95,7 +100,7 @@ func keyNameToVK(name string) (uint16, bool) {
 	if len(name) == 1 {
 		c := name[0]
 		if c >= 'a' && c <= 'z' {
-			return uint16(c-'a'+'A'), true
+			return uint16(c - 'a' + 'A'), true
 		}
 		if c >= 'A' && c <= 'Z' {
 			return uint16(c), true
@@ -134,14 +139,6 @@ func parseKeyCombo(keys string) ([]uint16, []uint16, error) {
 
 // ======================== 输入结构体 ========================
 
-type ScreenCaptureInput struct {
-	SavePath string `json:"save_path" jsonschema:"截图保存路径，PNG 格式（如 C:/shots/a.png 或相对路径）。目录不存在时会自动创建"`
-	X        int    `json:"x,omitempty" jsonschema:"截取区域左上角 X 坐标（屏幕像素），省略则整屏"`
-	Y        int    `json:"y,omitempty" jsonschema:"截取区域左上角 Y 坐标（屏幕像素），省略则整屏"`
-	Width    int    `json:"width,omitempty" jsonschema:"截取区域宽度（像素），省略则整屏"`
-	Height   int    `json:"height,omitempty" jsonschema:"截取区域高度（像素），省略则整屏"`
-}
-
 type MouseMoveInput struct {
 	X int `json:"x" jsonschema:"目标 X 坐标（屏幕像素）"`
 	Y int `json:"y" jsonschema:"目标 Y 坐标（屏幕像素）"`
@@ -175,25 +172,16 @@ type noArgs struct{}
 // ======================== 工具自注册 ========================
 
 func init() {
-	RegisterMcpTool("desktop", "screen_capture", "截图工具：截取整个屏幕或指定区域并保存为 PNG 文件，返回保存路径。适合需要查看当前桌面画面时先用本工具截图。", handleScreenCapture)
 	RegisterMcpTool("desktop", "get_screen_size", "获取主屏幕分辨率（宽 x 高，单位像素）。", handleGetScreenSize)
 	RegisterMcpTool("desktop", "get_cursor_position", "获取当前鼠标所在位置的坐标（屏幕像素）。", handleGetCursorPosition)
-	RegisterMcpTool("desktop", "mouse_move", "移动鼠标指针到指定屏幕坐标 (x, y)。", handleMouseMove)
-	RegisterMcpTool("desktop", "mouse_click", "在指定位置（或当前位置）执行鼠标点击，支持左/右/中键与多次点击。", handleMouseClick)
-	RegisterMcpTool("desktop", "mouse_scroll", "在指定位置（或当前位置）滚动鼠标滚轮。", handleMouseScroll)
+	RegisterMcpTool("desktop", "mouse_move", "移动鼠标指针到指定屏幕坐标 (x, y)。若移动后还需截屏识别，请直接用复合工具 mouse_move_recognize。", handleMouseMove)
+	RegisterMcpTool("desktop", "mouse_click", "在指定位置（或当前位置）执行鼠标点击，支持左/右/中键与多次点击。若点击后还需截屏识别，请直接用复合工具 mouse_click_recognize。", handleMouseClick)
+	RegisterMcpTool("desktop", "mouse_scroll", "在指定位置（或当前位置）滚动鼠标滚轮。若滚动后还需截屏识别，请直接用复合工具 mouse_scroll_recognize。", handleMouseScroll)
 	RegisterMcpTool("desktop", "keyboard_type", "向当前聚焦窗口输入一段文本（基于 Unicode 注入，支持中文）。", handleKeyboardType)
 	RegisterMcpTool("desktop", "keyboard_press", "按下组合键或功能键（如 ctrl+c、alt+tab、enter、f5、win+d 等）。", handleKeyboardPress)
 }
 
 // ======================== typed handlers ========================
-
-func handleScreenCapture(in ScreenCaptureInput) (string, error) {
-	if strings.TrimSpace(in.SavePath) == "" {
-		return "缺少必填参数: save_path（截图保存路径）", nil
-	}
-	savePath := ResolvePath(in.SavePath)
-	return desktopCaptureScreen(in.X, in.Y, in.Width, in.Height, savePath)
-}
 
 func handleGetScreenSize(_ noArgs) (string, error) {
 	w, h, err := desktopScreenSize()

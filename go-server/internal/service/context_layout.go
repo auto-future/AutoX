@@ -90,17 +90,27 @@ func buildHistoryBlock(userID string, messageID int64) string {
 // 若最后一条已经是 user，则把内容合并进去（用空行分隔），而不是新增一条，
 // 避免出现连续两条 user 消息——部分 OpenAI 兼容网关会把连续同角色消息
 // 合并为最后一条，导致工具执行结果被丢弃。
+//
+// 合并时统一走 MergeContent，兼容 string 与多模态 parts 两种 Content 形态。
 func appendUserMessage(working []ChatMessage, content string) []ChatMessage {
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return working
 	}
+	return appendUserMessageContent(working, content)
+}
+
+// appendUserMessageContent 向 working 追加 user 消息（内容可以是 string 或多模态 parts）。
+//
+// 智能体回填工具执行结果时，若结果里含 image 内容消息（截屏等），
+// 这里按消息类型直接把 parts 交给 OpenAI 多模态格式组装，LLM 便能看到图片。
+func appendUserMessageContent(working []ChatMessage, content any) []ChatMessage {
+	if DetectMessageKind(content) == MessageKindEmpty {
+		return working
+	}
 	if n := len(working); n > 0 && working[n-1].Role == "user" {
-		prev, ok := working[n-1].Content.(string)
-		if ok {
-			working[n-1].Content = strings.TrimSpace(prev) + "\n\n" + content
-			return working
-		}
+		working[n-1].Content = MergeContent(working[n-1].Content, content)
+		return working
 	}
 	return append(working, ChatMessage{Role: "user", Content: content})
 }
@@ -114,11 +124,8 @@ func appendAssistantMessage(working []ChatMessage, content string) []ChatMessage
 		return working
 	}
 	if n := len(working); n > 0 && working[n-1].Role == "assistant" {
-		prev, ok := working[n-1].Content.(string)
-		if ok {
-			working[n-1].Content = strings.TrimSpace(prev) + "\n\n" + content
-			return working
-		}
+		working[n-1].Content = MergeContent(working[n-1].Content, content)
+		return working
 	}
 	return append(working, ChatMessage{Role: "assistant", Content: content})
 }
@@ -126,18 +133,33 @@ func appendAssistantMessage(working []ChatMessage, content string) []ChatMessage
 // extractUserInput 从消息列表中提取最后一条 user 消息的纯文本内容（用户原始输入）。
 // 用于将用户原始输入注入系统提示词，确保 LLM 始终能看到最初始的用户指令，
 // 不被后续每轮循环拼装的历史记录、工具结果等内容干扰或覆盖。
+//
+// 兼容多格式消息：Content 既可以是纯文本 string，也可以是 OpenAI 多模态
+// parts 数组（此时仅提取其中 type=text 的片段，图片等非文本 part 被忽略）。
 func extractUserInput(messages []ChatMessage) string {
 	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == "user" {
-			if s, ok := messages[i].Content.(string); ok {
-				if trimmed := strings.TrimSpace(s); trimmed != "" {
-					return trimmed
-				}
-			}
+		if messages[i].Role != "user" {
+			continue
+		}
+		if text := PartsToPlainText(messages[i].Content); text != "" {
+			return text
 		}
 	}
 	return ""
 }
+
+// lastUserContent 返回最后一条 user 消息的原始 Content（保留 string / parts 形态）。
+// 与 extractUserInput 的区别：extractUserInput 只取纯文本，本函数用于在多格式消息
+// 场景下完整保留 user 消息的原始内容（例如首轮历史注入后需要还原）。
+func lastUserContent(messages []ChatMessage) any {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "user" && DetectMessageKind(messages[i].Content) != MessageKindEmpty {
+			return messages[i].Content
+		}
+	}
+	return nil
+}
+
 
 // userInputBlock 生成「用户原始输入」区块，用于注入系统提示词。
 // 用户原始输入是任务最开始那条用户消息，而不是每轮循环拼装的输入。

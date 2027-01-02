@@ -89,6 +89,12 @@ func handleMessageQueueCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = dao.CreateAttachment(messageID, a.Name, a.Type, a.MimeType, a.Size, suPtr)
 	}
+	// 把图片附件转成多模态 content_parts 持久化，支持图片消息存储与查询（GetMessageParts / ListImageMessages）
+	if partsJSON := service.BuildImagePartsFromQueueAttachments(body.UserID, body.Text, atts); partsJSON != "" {
+		if err := dao.UpdateMessageParts(messageID, partsJSON); err != nil {
+			log.Printf("[QueueAPI] 写入 content_parts 失败: messageID=%d, err=%v", messageID, err)
+		}
+	}
 	id, err := dao.CreateQueueItem(body.UserID, messageID, atts, maxOrder+1)
 	if err != nil {
 		log.Printf("[QueueAPI] 创建队列项失败: userId=%s, messageID=%d, err=%v", body.UserID, messageID, err)
@@ -183,4 +189,53 @@ func handleQueueEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// handleMessageParts 处理 GET /api/message-parts/{id}
+// 返回指定消息的多模态内容（content_parts JSON），用于图片消息查询。
+func handleMessageParts(w http.ResponseWriter, r *http.Request) {
+	idStr := r.PathValue("id")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "无效的消息 ID")
+		return
+	}
+	parts, err := dao.GetMessageParts(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var result any
+	if parts == "" {
+		result = []any{}
+	} else {
+		var arr []map[string]any
+		if json.Unmarshal([]byte(parts), &arr) == nil {
+			result = arr
+		} else {
+			result = parts
+		}
+	}
+	writeOK(w, map[string]any{"messageId": id, "contentParts": result})
+}
+
+// handleImageMessages 处理 GET /api/image-messages?userId=xxx&limit=50
+// 查询指定用户包含图片的消息（content_parts 中含 image_url），用于图片消息查询。
+func handleImageMessages(w http.ResponseWriter, r *http.Request) {
+	userID := r.URL.Query().Get("userId")
+	if userID == "" {
+		userID = "default"
+	}
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	msgs, err := dao.ListImageMessages(userID, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, msgs)
 }

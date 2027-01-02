@@ -180,20 +180,35 @@ func isKnownTool(name string) bool {
 	return false
 }
 
-// CallTool 调用工具（含统计记录）
+// CallTool 调用工具（含统计记录），返回文本结果。
+//
+// 兼容旧签名：图片等内容消息会被文本化摘要，适合「只要文本」的调用方。
+// 需要按消息类型组装的多模态内容请使用 CallToolRich。
 func CallTool(name string, args map[string]any, userID string, messageID *int64) (string, error) {
+	out, err := CallToolRich(name, args, userID, messageID)
+	if err != nil {
+		return "", err
+	}
+	if out.HasImage() {
+		return out.TextSummary(), nil
+	}
+	return out.PlainText(), nil
+}
+
+// CallToolRich 调用工具（含统计记录），返回内容消息（text / image）。
+func CallToolRich(name string, args map[string]any, userID string, messageID *int64) (service.ToolOutput, error) {
 	if name == "think" {
 		if s, ok := args["thought"].(string); ok {
-			return s, nil
+			return service.TextOutput(s), nil
 		}
-		return "", nil
+		return service.TextOutput(""), nil
 	}
 
 	// ── 工具名称校验：传入的工具名不存在时，直接返回"该工具不存在" ──
 	if !isKnownTool(name) {
 		fmt.Printf("[Tools] ✗ 工具不存在: %s\n", name)
-		return fmt.Sprintf("工具不存在: %s\n\n可用工具：%s\n请检查工具名称拼写，或改用 executeTool(mcp_tool_name: \"<工具名>\", mcp_inputs: {...})。",
-			name, strings.Join(knownTools, ", ")), nil
+		return service.TextOutput(fmt.Sprintf("工具不存在: %s\n\n可用工具：%s\n请检查工具名称拼写，或改用 executeTool(mcp_tool_name: \"<工具名>\", mcp_inputs: {...})。",
+			name, strings.Join(knownTools, ", "))), nil
 	}
 
 	effectiveName := name
@@ -207,6 +222,9 @@ func CallTool(name string, args map[string]any, userID string, messageID *int64)
 	result, err := callToolInner(name, args, userID)
 	duration := time.Since(start).Milliseconds()
 
+	// 判定用的文本：含图片时用文本摘要，避免把 base64 塞给判定 LLM。
+	judgeText := result.TextSummary()
+
 	// 是否成功的判定：由 LLM 直接返回 true/false（max_tokens=10），
 	// 不再使用关键字过滤（原 isFailureResult 已删除）。
 	//
@@ -216,13 +234,13 @@ func CallTool(name string, args map[string]any, userID string, messageID *int64)
 	if effectiveName == "searchMemory" {
 		success = err == nil
 	} else {
-		success = service.JudgeToolResultSuccess(context.Background(), currentJudgeClient(), effectiveName, args, result, err)
+		success = service.JudgeToolResultSuccess(context.Background(), currentJudgeClient(), effectiveName, args, judgeText, err)
 	}
 	errMsg := ""
 	if err != nil {
 		errMsg = err.Error()
 	} else if !success {
-		errMsg = result
+		errMsg = judgeText
 	}
 
 	_, _ = dao.RecordToolCall(dao.RecordToolCallParams{
@@ -240,16 +258,17 @@ func currentJudgeClient() *service.LLMClient {
 	return service.NewLLMClient(cfg)
 }
 
-func callToolInner(name string, args map[string]any, userID string) (string, error) {
+func callToolInner(name string, args map[string]any, userID string) (service.ToolOutput, error) {
 	switch name {
 	case "searchMemory":
-		return handleSearchMemory(args, userID)
+		s, err := handleSearchMemory(args, userID)
+		return service.TextOutput(s), err
 	case "wait_for":
-		return "wait_for 已由智能体内部处理", nil
+		return service.TextOutput("wait_for 已由智能体内部处理"), nil
 	case "executeTool":
 		return handleExecuteTool(args)
 	}
-	return fmt.Sprintf("工具不存在: %s\n\n可用工具：%s", name, strings.Join(knownTools, ", ")), nil
+	return service.TextOutput(fmt.Sprintf("工具不存在: %s\n\n可用工具：%s", name, strings.Join(knownTools, ", "))), nil
 }
 
 // ToolTransportMode 返回工具调用传输模式，由环境变量 ACM_TOOL_TRANSPORT 控制：
@@ -267,19 +286,32 @@ func ToolTransportMode() string {
 	return "local"
 }
 
-// handleExecuteTool 分发工具调用。
+// handleExecuteTool 分发工具调用（executeTool 工具的处理入口）。
 //
+// 统一委托给 InvokeAnyTool，使「内置工具直连」与「外部 MCP Server」
+// 两条接入方式收敛到同一个入口。
+func handleExecuteTool(args map[string]any) (service.ToolOutput, error) {
+	toolName, _ := args["mcp_tool_name"].(string)
+	if toolName == "" {
+		return service.TextOutput("缺少必填参数: mcp_tool_name（工具名称）"), nil
+	}
+	inputs, _ := args["mcp_inputs"].(map[string]any)
+	if inputs == nil {
+		inputs = make(map[string]any)
+	}
+	return InvokeAnyTool(toolName, inputs)
+}
+
+// InvokeAnyTool 统一的工具调用入口：内置工具（进程内直连）优先，
+// 外部 MCP Server 工具兜底。
+//
+// 传输模式由环境变量 ACM_TOOL_TRANSPORT 控制（local / auto / mcp）。
 // 关键设计：内置工具默认走「进程内直连」（localToolRegistry），
 // 不经过 MCP Server / JSON-RPC / session 这一层，因此 MCP 通信协议本身
 // 出 bug（序列化异常、session 断开、in-memory transport 阻塞等）时，
 // execute_command 等关键工具依然可用。
 // 仅当工具不在本地注册表中（即由远程 MCP Server 提供）才回落到 MCP Pool。
-func handleExecuteTool(args map[string]any) (string, error) {
-	toolName, _ := args["mcp_tool_name"].(string)
-	if toolName == "" {
-		return "缺少必填参数: mcp_tool_name（工具名称）", nil
-	}
-	inputs, _ := args["mcp_inputs"].(map[string]any)
+func InvokeAnyTool(toolName string, inputs map[string]any) (service.ToolOutput, error) {
 	if inputs == nil {
 		inputs = make(map[string]any)
 	}
@@ -288,13 +320,13 @@ func handleExecuteTool(args map[string]any) (string, error) {
 
 	// ── 1. 进程内直连（默认路径）──
 	if mode != "mcp" && HasLocalTool(toolName) {
-		result, found, err := InvokeLocalTool(toolName, inputs)
+		result, found, err := InvokeLocalToolOutput(toolName, inputs)
 		if found {
 			if err == nil {
 				return result, nil
 			}
 			if mode == "local" {
-				return fmt.Sprintf("工具 %s 执行失败 (local): %v", toolName, err), nil
+				return service.TextOutput(fmt.Sprintf("工具 %s 执行失败 (local): %v", toolName, err)), nil
 			}
 			// mode == "auto"：直连失败，记录后回落 MCP
 			fmt.Printf("[Tools] 本地直连 %s 失败，回落 MCP: %v\n", toolName, err)
@@ -306,7 +338,7 @@ func handleExecuteTool(args map[string]any) (string, error) {
 	defer cancel()
 	result, serverName, err := service.McpGetPool().CallTool(ctx, toolName, inputs)
 	if err != nil {
-		return fmt.Sprintf("工具 %s 调用失败 (%s): %v", toolName, serverName, err), nil
+		return service.TextOutput(fmt.Sprintf("工具 %s 调用失败 (%s): %v", toolName, serverName, err)), nil
 	}
 	return result, nil
 }

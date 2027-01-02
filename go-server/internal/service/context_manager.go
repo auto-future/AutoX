@@ -316,10 +316,49 @@ func EnsureContextWithinLimit(working []ChatMessage, tools []ToolSpec,
 		res.OriginalTokens, trigger, toolsTokens)
 
 	// ── 第 1 步：单条消息截断 ──
+	// 兼容多格式消息：除了纯文本 string，也要对多模态 parts 数组中的
+	// text part 做截断（图片等非文本 part 保持不变）。
 	for i := range working {
-		if s, ok := working[i].Content.(string); ok {
-			if out, truncated := truncateContent(s, MaxSingleMessageChars); truncated {
+		switch v := working[i].Content.(type) {
+		case string:
+			if out, truncated := truncateContent(v, MaxSingleMessageChars); truncated {
 				working[i].Content = out
+				res.TruncatedMsgs++
+			}
+		case []map[string]any:
+			changed := false
+			for _, p := range v {
+				if t, _ := p["type"].(string); t != "text" {
+					continue
+				}
+				if s, _ := p["text"].(string); s != "" {
+					if out, truncated := truncateContent(s, MaxSingleMessageChars); truncated {
+						p["text"] = out
+						changed = true
+					}
+				}
+			}
+			if changed {
+				res.TruncatedMsgs++
+			}
+		case []any:
+			changed := false
+			for _, raw := range v {
+				p, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if t, _ := p["type"].(string); t != "text" {
+					continue
+				}
+				if s, _ := p["text"].(string); s != "" {
+					if out, truncated := truncateContent(s, MaxSingleMessageChars); truncated {
+						p["text"] = out
+						changed = true
+					}
+				}
+			}
+			if changed {
 				res.TruncatedMsgs++
 			}
 		}

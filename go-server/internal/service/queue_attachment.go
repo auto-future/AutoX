@@ -52,24 +52,31 @@ func sanitizeSessionDir(userID string) string {
 	return s
 }
 
-// extFromNameOrMime 推断文件扩展名：优先用原始文件名，其次用 MIME。
+// extFromNameOrMime 推断落盘文件扩展名：优先用 MIME（前端/后端权威类型），
+// 文件名扩展名仅作兜底且须在白名单内，避免 .jfif/.heic 等非常规扩展名导致
+// 图片落盘扩展名错误、后续读回时被误判为文本。
 func extFromNameOrMime(name, mimeType string) string {
-	if ext := filepath.Ext(name); ext != "" {
-		return ext
+	if mt := strings.ToLower(strings.TrimSpace(mimeType)); mt != "" {
+		switch mt {
+		case "image/png":
+			return ".png"
+		case "image/jpeg", "image/jpg":
+			return ".jpg"
+		case "image/gif":
+			return ".gif"
+		case "image/webp":
+			return ".webp"
+		case "image/bmp":
+			return ".bmp"
+		case "text/plain":
+			return ".txt"
+		}
 	}
-	switch strings.ToLower(mimeType) {
-	case "image/png":
-		return ".png"
-	case "image/jpeg", "image/jpg":
-		return ".jpg"
-	case "image/gif":
-		return ".gif"
-	case "image/webp":
-		return ".webp"
-	case "image/bmp":
-		return ".bmp"
-	case "text/plain":
-		return ".txt"
+	if ext := strings.ToLower(filepath.Ext(name)); ext != "" {
+		imageExts := map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".bmp": true, ".txt": true}
+		if imageExts[ext] {
+			return ext
+		}
 	}
 	return ".bin"
 }
@@ -167,7 +174,7 @@ func LoadQueueAttachments(userID string, rawJSON string) []ChatAttachment {
 		if a.URL != "" {
 			abs := resolveQueueAttachmentPath(a.URL)
 			if abs != "" {
-				if att, err := ReadAttachment(abs, a.Name); err == nil {
+				if att, err := ReadAttachment(abs, a.Name, a.MimeType); err == nil {
 					// ReadAttachment 推断出的 mime 可能与入队时不同，以入队 MIME 为准（更准确）
 					if a.MimeType != "" {
 						att.MimeType = a.MimeType

@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"sort"
 
+	"github.com/AutoX/go-server/internal/service"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -36,7 +37,8 @@ type toolEntry struct {
 	// localFn 进程内直连调用函数：入参是 AI function calling 传来的原始 map，
 	// 直接调用 typed handler，不经过 MCP 传输层 / JSON-RPC / session。
 	// 用于「关键工具非 MCP 方式」：MCP 通信层异常时工具依然可用。
-	localFn func(map[string]any) (string, error)
+	// 返回内容消息（ToolOutput），可能包含 text / image 两种 content。
+	localFn func(map[string]any) (service.ToolOutput, error)
 }
 
 // mcpToolRegistry 全局工具注册表，各域文件 init() 追加条目
@@ -44,14 +46,26 @@ var mcpToolRegistry []toolEntry
 
 // localToolRegistry 进程内直连注册表：工具名 → 直连调用函数。
 // 与 mcpToolRegistry 同步填充；只在 init() 阶段写入，运行期只读，因此无需加锁。
-var localToolRegistry = make(map[string]func(map[string]any) (string, error))
+var localToolRegistry = make(map[string]func(map[string]any) (service.ToolOutput, error))
 
-// RegisterMcpTool 注册一个 MCP 工具到指定分组的注册表。
+// RegisterMcpTool 注册一个 MCP 工具到指定分组的注册表（返回纯文本）。
 // group 决定该工具属于哪个 MCP Server（如 "shell", "filesystem", "chain"）。
 //
 // 同时注册一份「进程内直连」调用函数到 localToolRegistry：
 // 该路径不做 JSON-RPC 编解码、不依赖 MCP session，MCP 通信层出问题时仍可调用。
 func RegisterMcpTool[In any](group, name, desc string, fn func(In) (string, error)) {
+	RegisterMcpContentTool(group, name, desc, func(in In) (service.ToolOutput, error) {
+		text, err := fn(in)
+		return service.TextOutput(text), err
+	})
+}
+
+// RegisterMcpContentTool 注册一个返回「内容消息」的 MCP 工具。
+//
+// 与 RegisterMcpTool 的区别：handler 返回 service.ToolOutput，
+// 可以携带 image 类型的 content 消息（例如截屏工具直接返回截图，
+// 由上层智能体按消息类型组装 message 交给 LLM 识别）。
+func RegisterMcpContentTool[In any](group, name, desc string, fn func(In) (service.ToolOutput, error)) {
 	local := localAdapter(fn)
 	mcpToolRegistry = append(mcpToolRegistry, toolEntry{
 		group:   group,
@@ -81,9 +95,12 @@ func RegisterPathTool[In any](group, name, desc string, fn func(In) (string, err
 	})
 }
 
-// toolAdapter 将 typed handler func(In)(string,error) 适配为 mcp.ToolHandler。
+// toolAdapter 将 typed handler func(In)(ToolOutput,error) 适配为 mcp.ToolHandler。
 // 自动完成：JSON 反序列化 → 调用 handler → 包装为 MCP CallToolResult。
-func toolAdapter[In any](fn func(In) (string, error)) func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+//
+// 内容消息按类型映射：text → mcp.TextContent，image → mcp.ImageContent，
+// 保证通过 MCP 传输层调用时也能把图片内容完整带出。
+func toolAdapter[In any](fn func(In) (service.ToolOutput, error)) func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var in In
 		if req.Params.Arguments != nil {
@@ -94,7 +111,7 @@ func toolAdapter[In any](fn func(In) (string, error)) func(context.Context, *mcp
 				}, nil
 			}
 		}
-		text, err := fn(in)
+		out, err := fn(in)
 		if err != nil {
 			return &mcp.CallToolResult{
 				IsError: true,
@@ -102,9 +119,35 @@ func toolAdapter[In any](fn func(In) (string, error)) func(context.Context, *mcp
 			}, nil
 		}
 		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: text}},
+			Content: toolOutputToMcpContent(out),
 		}, nil
 	}
+}
+
+// toolOutputToMcpContent 把 ToolOutput 转为 MCP 内容块列表。
+func toolOutputToMcpContent(out service.ToolOutput) []mcp.Content {
+	contents := make([]mcp.Content, 0, len(out.Contents))
+	for _, c := range out.Contents {
+		if c.Type == service.ToolContentImage {
+			if c.Data == "" {
+				continue
+			}
+			mime := c.MimeType
+			if mime == "" {
+				mime = "image/png"
+			}
+			contents = append(contents, &mcp.ImageContent{
+				MIMEType: mime,
+				Data:     []byte(c.Data),
+			})
+			continue
+		}
+		contents = append(contents, &mcp.TextContent{Text: c.Text})
+	}
+	if len(contents) == 0 {
+		contents = append(contents, &mcp.TextContent{Text: "(空结果)"})
+	}
+	return contents
 }
 
 // ======================== 进程内直连（非 MCP）调用 ========================
@@ -115,16 +158,16 @@ func toolAdapter[In any](fn func(In) (string, error)) func(context.Context, *mcp
 // 但完全不涉及 MCP 传输层、session、JSON-RPC 报文。因此即使 MCP
 // 协议层出现 bug（序列化失败、session 断开、transport 阻塞、schema 推断异常等），
 // 关键工具依然可以正常执行。
-func localAdapter[In any](fn func(In) (string, error)) func(map[string]any) (string, error) {
-	return func(args map[string]any) (string, error) {
+func localAdapter[In any](fn func(In) (service.ToolOutput, error)) func(map[string]any) (service.ToolOutput, error) {
+	return func(args map[string]any) (service.ToolOutput, error) {
 		var in In
 		if len(args) > 0 {
 			raw, err := json.Marshal(args)
 			if err != nil {
-				return "参数解析失败: " + err.Error(), nil
+				return service.TextOutput("参数解析失败: " + err.Error()), nil
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
-				return "参数解析失败: " + err.Error(), nil
+				return service.TextOutput("参数解析失败: " + err.Error()), nil
 			}
 		}
 		return fn(in)
@@ -133,16 +176,29 @@ func localAdapter[In any](fn func(In) (string, error)) func(map[string]any) (str
 
 // InvokeLocalTool 以「进程内直连」方式调用内置工具，完全绕开 MCP 传输层。
 // 返回 (结果文本, 是否找到该工具, 错误)。
+//
+// 注意：图片内容不在此处展开（base64 会撑爆文本），只保留文字说明。
+// 需要完整内容消息（含 image content）请使用 InvokeLocalToolOutput。
 func InvokeLocalTool(name string, args map[string]any) (string, bool, error) {
+	out, found, err := InvokeLocalToolOutput(name, args)
+	if !found {
+		return "", false, err
+	}
+	return out.TextSummary(), true, err
+}
+
+// InvokeLocalToolOutput 以「进程内直连」方式调用内置工具，返回完整内容消息。
+// 返回 (内容消息, 是否找到该工具, 错误)。
+func InvokeLocalToolOutput(name string, args map[string]any) (service.ToolOutput, bool, error) {
 	fn, ok := localToolRegistry[name]
 	if !ok {
-		return "", false, nil
+		return service.ToolOutput{}, false, nil
 	}
 	if args == nil {
 		args = make(map[string]any)
 	}
-	text, err := fn(args)
-	return text, true, err
+	out, err := fn(args)
+	return out, true, err
 }
 
 // HasLocalTool 判断某工具是否支持进程内直连调用。
